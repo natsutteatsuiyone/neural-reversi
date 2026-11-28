@@ -135,6 +135,7 @@ impl BoardCtx {
         fold_addp(flip_l, flip_rr)
     }
 
+    #[cfg(test)]
     #[target_feature(enable = "neon")]
     #[inline]
     pub fn flip2(&self, x0: usize, x1: usize) -> (u64, u64) {

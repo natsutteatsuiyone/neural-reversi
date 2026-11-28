@@ -49,6 +49,14 @@ pub fn flip(sq: Square, player: Bitboard, opponent: Bitboard) -> Bitboard {
 ///
 /// Equivalent to `(flip(sq1, player, opponent), flip(sq2, player, opponent))`;
 /// SIMD backends reuse shared board broadcasts when that is profitable.
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx512cd",
+        target_feature = "avx512vl"
+    )
+))]
 #[inline(always)]
 pub fn flip2(
     sq1: Square,
@@ -85,6 +93,16 @@ pub fn flip2(
 /// Equivalent to
 /// `(flip(sq1, player, opponent), flip(sq2, player, opponent), flip(sq3, player, opponent))`;
 /// SIMD backends reuse shared board broadcasts when that is profitable.
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx512cd",
+        target_feature = "avx512vl"
+    ),
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 #[inline(always)]
 pub fn flip3(
     sq1: Square,
@@ -125,6 +143,16 @@ pub fn flip3(
 ///
 /// Equivalent to applying [`flip`] to each square; SIMD backends reuse shared
 /// board broadcasts when that is profitable.
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx512cd",
+        target_feature = "avx512vl"
+    ),
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 #[inline(always)]
 pub fn flip4(
     sq1: Square,
