@@ -11,6 +11,64 @@ pub(in crate::eval::network) use phase_adaptive_input::OUTPUT_DIMS as PA_OUTPUT_
 
 use crate::eval::util::accumulate_scalar;
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+const CHUNK_BASE_AND_STEP: [u64; crate::eval::pattern_feature::NUM_PATTERN_FEATURES / 4] = {
+    use crate::eval::pattern_feature::{NUM_PATTERN_FEATURES, PATTERN_FEATURE_OFFSETS};
+
+    let mut packed = [0u64; NUM_PATTERN_FEATURES / 4];
+    let mut chunk = 0;
+    while chunk < NUM_PATTERN_FEATURES / 4 {
+        let base = PATTERN_FEATURE_OFFSETS[chunk * 4];
+        let step = PATTERN_FEATURE_OFFSETS[chunk * 4 + 1] - base;
+        assert!(PATTERN_FEATURE_OFFSETS[chunk * 4 + 2] == base + step * 2);
+        assert!(PATTERN_FEATURE_OFFSETS[chunk * 4 + 3] == base + step * 3);
+        assert!(base <= u32::MAX as usize && step <= u32::MAX as usize);
+        packed[chunk] = (base as u64) | ((step as u64) << 32);
+        chunk += 1;
+    }
+    packed
+};
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+fn chunk_rows(
+    pattern_feature: &crate::eval::pattern_feature::PatternFeature,
+    chunk: usize,
+) -> [usize; 4] {
+    use crate::eval::pattern_feature::{NUM_PATTERN_FEATURES, PatternFeature};
+
+    const CHUNKS: usize = NUM_PATTERN_FEATURES / 4;
+    const _: () = assert!(
+        std::mem::size_of::<PatternFeature>() == NUM_PATTERN_FEATURES * 2,
+        "PatternFeature must be tightly packed [u16; 32]"
+    );
+    const _: () = assert!(
+        std::mem::align_of::<PatternFeature>() >= std::mem::align_of::<u64>(),
+        "PatternFeature must be at least 8-byte aligned"
+    );
+
+    let packed_features: &[u64; CHUNKS] = unsafe { &*std::ptr::from_ref(pattern_feature).cast() };
+    let features = packed_features[chunk];
+    let base_and_step = CHUNK_BASE_AND_STEP[chunk];
+    let base0 = (base_and_step as u32) as usize;
+    let step = (base_and_step >> 32) as usize;
+    let base1 = base0 + step;
+    let base2 = base0 + (step << 1);
+    let base3 = base1 + (step << 1);
+
+    let rows = [
+        base0 + ((features & 0xffff) as usize),
+        base1 + (((features >> 16) & 0xffff) as usize),
+        base2 + (((features >> 32) & 0xffff) as usize),
+        base3 + ((features >> 48) as usize),
+    ];
+    debug_assert_eq!(rows[0], pattern_feature.row(chunk * 4));
+    debug_assert_eq!(rows[1], pattern_feature.row(chunk * 4 + 1));
+    debug_assert_eq!(rows[2], pattern_feature.row(chunk * 4 + 2));
+    debug_assert_eq!(rows[3], pattern_feature.row(chunk * 4 + 3));
+    rows
+}
+
 #[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2")))]
 mod simd_layout {
     #[cfg(any(test, target_feature = "avx512bw"))]

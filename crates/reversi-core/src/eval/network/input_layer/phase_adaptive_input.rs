@@ -254,6 +254,7 @@ impl PhaseAdaptiveInputLayer {
         pattern_feature: &PatternFeature,
         output: &mut Align64<[u8; OUTPUT_DIMS]>,
     ) {
+        use super::chunk_rows;
         use std::arch::aarch64::*;
 
         unsafe {
@@ -277,33 +278,41 @@ impl PhaseAdaptiveInputLayer {
             let mut acc14 = vld1q_s16(bias_ptr.add(112));
             let mut acc15 = vld1q_s16(bias_ptr.add(120));
 
-            macro_rules! accumulate_feature {
-                ($feature_idx:expr) => {{
-                    let idx = pattern_feature.row($feature_idx) * OUTPUT_DIMS;
-                    let base = weights_ptr.add(idx);
-                    acc0 = vaddq_s16(acc0, vld1q_s16(base));
-                    acc1 = vaddq_s16(acc1, vld1q_s16(base.add(8)));
-                    acc2 = vaddq_s16(acc2, vld1q_s16(base.add(16)));
-                    acc3 = vaddq_s16(acc3, vld1q_s16(base.add(24)));
-                    acc4 = vaddq_s16(acc4, vld1q_s16(base.add(32)));
-                    acc5 = vaddq_s16(acc5, vld1q_s16(base.add(40)));
-                    acc6 = vaddq_s16(acc6, vld1q_s16(base.add(48)));
-                    acc7 = vaddq_s16(acc7, vld1q_s16(base.add(56)));
-                    acc8 = vaddq_s16(acc8, vld1q_s16(base.add(64)));
-                    acc9 = vaddq_s16(acc9, vld1q_s16(base.add(72)));
-                    acc10 = vaddq_s16(acc10, vld1q_s16(base.add(80)));
-                    acc11 = vaddq_s16(acc11, vld1q_s16(base.add(88)));
-                    acc12 = vaddq_s16(acc12, vld1q_s16(base.add(96)));
-                    acc13 = vaddq_s16(acc13, vld1q_s16(base.add(104)));
-                    acc14 = vaddq_s16(acc14, vld1q_s16(base.add(112)));
-                    acc15 = vaddq_s16(acc15, vld1q_s16(base.add(120)));
-                }};
-            }
+            for chunk in 0..(NUM_PATTERN_FEATURES / 4) {
+                let [row0, row1, row2, row3] = chunk_rows(pattern_feature, chunk);
 
-            let mut feature_idx = 0;
-            while feature_idx < NUM_PATTERN_FEATURES {
-                accumulate_feature!(feature_idx);
-                feature_idx += 1;
+                let base0 = weights_ptr.add(row0 * OUTPUT_DIMS);
+                let base1 = weights_ptr.add(row1 * OUTPUT_DIMS);
+                let base2 = weights_ptr.add(row2 * OUTPUT_DIMS);
+                let base3 = weights_ptr.add(row3 * OUTPUT_DIMS);
+
+                macro_rules! add_quad_pair {
+                    ($acc_a:ident, $acc_b:ident, $off:expr) => {{
+                        let a0 = vld1q_s16(base0.add($off));
+                        let b0 = vld1q_s16(base0.add($off + 8));
+                        let a1 = vld1q_s16(base1.add($off));
+                        let b1 = vld1q_s16(base1.add($off + 8));
+                        let s01_a = vaddq_s16(a0, a1);
+                        let s01_b = vaddq_s16(b0, b1);
+                        let a2 = vld1q_s16(base2.add($off));
+                        let b2 = vld1q_s16(base2.add($off + 8));
+                        let a3 = vld1q_s16(base3.add($off));
+                        let b3 = vld1q_s16(base3.add($off + 8));
+                        let s23_a = vaddq_s16(a2, a3);
+                        let s23_b = vaddq_s16(b2, b3);
+                        $acc_a = vaddq_s16($acc_a, vaddq_s16(s01_a, s23_a));
+                        $acc_b = vaddq_s16($acc_b, vaddq_s16(s01_b, s23_b));
+                    }};
+                }
+
+                add_quad_pair!(acc0, acc1, 0);
+                add_quad_pair!(acc2, acc3, 16);
+                add_quad_pair!(acc4, acc5, 32);
+                add_quad_pair!(acc6, acc7, 48);
+                add_quad_pair!(acc8, acc9, 64);
+                add_quad_pair!(acc10, acc11, 80);
+                add_quad_pair!(acc12, acc13, 96);
+                add_quad_pair!(acc14, acc15, 112);
             }
 
             let one = vdupq_n_s16(ACTIVATION_MAX);
@@ -320,7 +329,7 @@ impl PhaseAdaptiveInputLayer {
                     let b = vqdmulhq_s16(vreinterpretq_s16_u16(vqshluq_n_s16::<5>(b_min)), b_min);
                     vst1q_u8(
                         output_ptr.add($dst * 16),
-                        vcombine_u8(vqmovun_s16(a), vqmovun_s16(b)),
+                        vqmovun_high_s16(vqmovun_s16(a), b),
                     );
                 }};
             }
@@ -543,6 +552,25 @@ mod tests {
         unsafe { layer.forward_neon(&pattern_feature, &mut actual) };
 
         assert_eq!(actual.as_ref(), &expected);
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn forward_neon_matches_scalar_at_pattern_index_bounds() {
+        let mut min_pattern = PatternFeature::new();
+        let mut max_pattern = PatternFeature::new();
+        for idx in 0..NUM_PATTERN_FEATURES {
+            min_pattern.set(idx, 0);
+            max_pattern.set(idx, (calc_pattern_size(idx) - 1) as u16);
+        }
+
+        for (seed, pattern) in [(17, &min_pattern), (53, &max_pattern)] {
+            let layer = build_layer(pattern, seed);
+            let expected = reference_forward(&layer, pattern);
+            let mut actual = Align64([0xAA; OUTPUT_DIMS]);
+            unsafe { layer.forward_neon(pattern, &mut actual) };
+            assert_eq!(actual.as_ref(), &expected, "seed {seed}");
+        }
     }
 
     #[test]

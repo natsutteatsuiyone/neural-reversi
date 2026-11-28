@@ -170,6 +170,18 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
         unsafe { (self.forward_fn)(self, seg0, seg1) }
     }
 
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn bias(&self) -> i32 {
+        self.bias
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn i8mm_weights_ptr(&self) -> *const u8 {
+        self.i8mm_weights.as_ptr()
+    }
+
     /// Computes the forward pass using the scalar fallback.
     ///
     /// # Safety

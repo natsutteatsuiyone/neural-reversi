@@ -9,6 +9,8 @@ use std::path::Path;
 
 use byteorder::{LittleEndian, ReadBytesExt};
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+use crate::eval::pattern_feature::PATTERN_FEATURE_OFFSETS;
 use crate::eval::pattern_feature::{INPUT_FEATURE_DIMS, NUM_PATTERN_FEATURES, PatternFeature};
 use crate::eval::util::{accumulate_scalar, expect_end_of_weights};
 use crate::score::Score;
@@ -36,6 +38,22 @@ const INPUT_LAYER_SEGMENT_SIZE: usize = NUM_OUTPUT_LAYERS / NUM_INPUT_LAYERS;
 
 /// Maximum value for clamped ReLU activation (10-bit precision, 2^10 - 1).
 const ACTIVATION_CLAMP_MAX: i16 = 1023;
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+const CHUNK_OFFSET_META: [u64; NUM_PATTERN_FEATURES / 4] = {
+    let mut meta = [0u64; NUM_PATTERN_FEATURES / 4];
+    let mut chunk = 0;
+    while chunk < NUM_PATTERN_FEATURES / 4 {
+        let base = PATTERN_FEATURE_OFFSETS[chunk * 4];
+        let step = PATTERN_FEATURE_OFFSETS[chunk * 4 + 1] - base;
+        assert!(PATTERN_FEATURE_OFFSETS[chunk * 4 + 2] == base + step * 2);
+        assert!(PATTERN_FEATURE_OFFSETS[chunk * 4 + 3] == base + step * 3);
+        assert!(base <= u32::MAX as usize && step <= u32::MAX as usize);
+        meta[chunk] = (base as u64) | ((step as u64) << 32);
+        chunk += 1;
+    }
+    meta
+};
 
 /// Input layer for the small network.
 #[derive(Debug)]
@@ -547,23 +565,6 @@ impl NetworkSmall {
     }
 
     /// Computes the forward pass using the NEON implementation.
-    ///
-    /// # Algorithm
-    ///
-    /// 1. Accumulate input weights based on pattern features in two 64-unit halves
-    /// 2. Clamp values to [0, 1023] (10-bit range)
-    /// 3. Apply squared activation: `(v * v) >> 10` via `sqdmulh((v << 5), v)`
-    ///    (mathematically identical to the x86 `mulhi_epu16((v<<6), v)` form)
-    /// 4. Compute dot products with output weights using two `int32x4_t`
-    ///    accumulators per half, then reduce each half to a scalar
-    ///
-    /// # Load strategy
-    ///
-    /// Keeping all 16 i16×8 accumulators live at once causes LLVM to spill on
-    /// Apple AArch64. This path processes two 8-register halves and dots each
-    /// half immediately, trading repeated feature-index loads for lower
-    /// register pressure. Plain `vld1q_s16` loads with explicit element offsets
-    /// still let LLVM fuse pairs into `ldp` where profitable.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     #[inline]
@@ -580,8 +581,92 @@ impl NetworkSmall {
 
         let weights_ptr = input_layer.weights.as_ptr();
         let bias_ptr = input_layer.biases.as_ptr();
+        let out_w_ptr = output_layer.weights.as_ptr();
 
         unsafe {
+            let mut acc0 = vld1q_s16(bias_ptr);
+            let mut acc1 = vld1q_s16(bias_ptr.add(8));
+            let mut acc2 = vld1q_s16(bias_ptr.add(16));
+            let mut acc3 = vld1q_s16(bias_ptr.add(24));
+            let mut acc4 = vld1q_s16(bias_ptr.add(32));
+            let mut acc5 = vld1q_s16(bias_ptr.add(40));
+            let mut acc6 = vld1q_s16(bias_ptr.add(48));
+            let mut acc7 = vld1q_s16(bias_ptr.add(56));
+            let mut acc8 = vld1q_s16(bias_ptr.add(64));
+            let mut acc9 = vld1q_s16(bias_ptr.add(72));
+            let mut acc10 = vld1q_s16(bias_ptr.add(80));
+            let mut acc11 = vld1q_s16(bias_ptr.add(88));
+            let mut acc12 = vld1q_s16(bias_ptr.add(96));
+            let mut acc13 = vld1q_s16(bias_ptr.add(104));
+            let mut acc14 = vld1q_s16(bias_ptr.add(112));
+            let mut acc15 = vld1q_s16(bias_ptr.add(120));
+
+            const _: () = assert!(
+                std::mem::size_of::<PatternFeature>() == NUM_PATTERN_FEATURES * 2,
+                "PatternFeature must be tightly packed [u16; 32]"
+            );
+            const _: () = assert!(
+                std::mem::align_of::<PatternFeature>() >= std::mem::align_of::<u64>(),
+                "PatternFeature must be at least 8-byte aligned"
+            );
+
+            let pf_u64_ptr = std::ptr::from_ref(pattern_feature).cast::<u64>();
+            let meta_ptr = CHUNK_OFFSET_META.as_ptr();
+
+            for chunk in 0..(NUM_PATTERN_FEATURES / 4) {
+                let pf4 = *pf_u64_ptr.add(chunk);
+                let meta = *meta_ptr.add(chunk);
+
+                let off0 = (meta as u32) as usize;
+                let step = (meta >> 32) as usize;
+                let off1 = off0 + step;
+                let off2 = off0 + (step << 1);
+                let off3 = off1 + (step << 1);
+
+                let row0 = off0 + ((pf4 & 0xffff) as usize);
+                let row1 = off1 + (((pf4 >> 16) & 0xffff) as usize);
+                let row2 = off2 + (((pf4 >> 32) & 0xffff) as usize);
+                let row3 = off3 + ((pf4 >> 48) as usize);
+
+                debug_assert_eq!(row0, pattern_feature.row(chunk * 4));
+                debug_assert_eq!(row1, pattern_feature.row(chunk * 4 + 1));
+                debug_assert_eq!(row2, pattern_feature.row(chunk * 4 + 2));
+                debug_assert_eq!(row3, pattern_feature.row(chunk * 4 + 3));
+
+                let base0 = weights_ptr.add(row0 * PA_OUTPUT_DIMS);
+                let base1 = weights_ptr.add(row1 * PA_OUTPUT_DIMS);
+                let base2 = weights_ptr.add(row2 * PA_OUTPUT_DIMS);
+                let base3 = weights_ptr.add(row3 * PA_OUTPUT_DIMS);
+
+                macro_rules! add_quad_pair {
+                    ($acc_a:ident, $acc_b:ident, $off:expr) => {{
+                        let a0 = vld1q_s16(base0.add($off));
+                        let b0 = vld1q_s16(base0.add($off + 8));
+                        let a1 = vld1q_s16(base1.add($off));
+                        let b1 = vld1q_s16(base1.add($off + 8));
+                        let s01_a = vaddq_s16(a0, a1);
+                        let s01_b = vaddq_s16(b0, b1);
+                        let a2 = vld1q_s16(base2.add($off));
+                        let b2 = vld1q_s16(base2.add($off + 8));
+                        let a3 = vld1q_s16(base3.add($off));
+                        let b3 = vld1q_s16(base3.add($off + 8));
+                        let s23_a = vaddq_s16(a2, a3);
+                        let s23_b = vaddq_s16(b2, b3);
+                        $acc_a = vaddq_s16($acc_a, vaddq_s16(s01_a, s23_a));
+                        $acc_b = vaddq_s16($acc_b, vaddq_s16(s01_b, s23_b));
+                    }};
+                }
+
+                add_quad_pair!(acc0, acc1, 0);
+                add_quad_pair!(acc2, acc3, 16);
+                add_quad_pair!(acc4, acc5, 32);
+                add_quad_pair!(acc6, acc7, 48);
+                add_quad_pair!(acc8, acc9, 64);
+                add_quad_pair!(acc10, acc11, 80);
+                add_quad_pair!(acc12, acc13, 96);
+                add_quad_pair!(acc14, acc15, 112);
+            }
+
             let clamp_max = vdupq_n_s16(ACTIVATION_CLAMP_MAX);
 
             // Squared activation v² >> 10. SQSHLU<5> fuses clamp-to-non-negative
@@ -594,126 +679,49 @@ impl NetworkSmall {
                 }};
             }
 
-            let out_w_ptr = output_layer.weights.as_ptr();
-
-            macro_rules! accumulate_half {
-                ($lane_base:expr) => {{
-                    let mut acc0 = vld1q_s16(bias_ptr.add($lane_base));
-                    let mut acc1 = vld1q_s16(bias_ptr.add($lane_base + 8));
-                    let mut acc2 = vld1q_s16(bias_ptr.add($lane_base + 16));
-                    let mut acc3 = vld1q_s16(bias_ptr.add($lane_base + 24));
-                    let mut acc4 = vld1q_s16(bias_ptr.add($lane_base + 32));
-                    let mut acc5 = vld1q_s16(bias_ptr.add($lane_base + 40));
-                    let mut acc6 = vld1q_s16(bias_ptr.add($lane_base + 48));
-                    let mut acc7 = vld1q_s16(bias_ptr.add($lane_base + 56));
-
-                    // Fully unrolled so PATTERN_FEATURE_OFFSETS[feat] constant-folds
-                    // into each load's immediate; a runtime loop regresses by ~5%.
-                    macro_rules! accumulate_feature {
-                        ($feat:expr) => {{
-                            let idx = pattern_feature.row($feat) * PA_OUTPUT_DIMS + $lane_base;
-                            let base = weights_ptr.add(idx);
-                            acc0 = vaddq_s16(acc0, vld1q_s16(base));
-                            acc1 = vaddq_s16(acc1, vld1q_s16(base.add(8)));
-                            acc2 = vaddq_s16(acc2, vld1q_s16(base.add(16)));
-                            acc3 = vaddq_s16(acc3, vld1q_s16(base.add(24)));
-                            acc4 = vaddq_s16(acc4, vld1q_s16(base.add(32)));
-                            acc5 = vaddq_s16(acc5, vld1q_s16(base.add(40)));
-                            acc6 = vaddq_s16(acc6, vld1q_s16(base.add(48)));
-                            acc7 = vaddq_s16(acc7, vld1q_s16(base.add(56)));
-                        }};
-                    }
-
-                    accumulate_feature!(0);
-                    accumulate_feature!(1);
-                    accumulate_feature!(2);
-                    accumulate_feature!(3);
-                    accumulate_feature!(4);
-                    accumulate_feature!(5);
-                    accumulate_feature!(6);
-                    accumulate_feature!(7);
-                    accumulate_feature!(8);
-                    accumulate_feature!(9);
-                    accumulate_feature!(10);
-                    accumulate_feature!(11);
-                    accumulate_feature!(12);
-                    accumulate_feature!(13);
-                    accumulate_feature!(14);
-                    accumulate_feature!(15);
-                    accumulate_feature!(16);
-                    accumulate_feature!(17);
-                    accumulate_feature!(18);
-                    accumulate_feature!(19);
-                    accumulate_feature!(20);
-                    accumulate_feature!(21);
-                    accumulate_feature!(22);
-                    accumulate_feature!(23);
-                    accumulate_feature!(24);
-                    accumulate_feature!(25);
-                    accumulate_feature!(26);
-                    accumulate_feature!(27);
-                    accumulate_feature!(28);
-                    accumulate_feature!(29);
-                    accumulate_feature!(30);
-                    accumulate_feature!(31);
-
-                    (acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7)
+            macro_rules! dot_start {
+                ($acc:ident, $off:expr) => {{
+                    let act = clamp_and_square!($acc);
+                    let ow = vld1q_s16(out_w_ptr.add($off));
+                    let p = vmull_s16(vget_low_s16(act), vget_low_s16(ow));
+                    vmlal_high_s16(p, act, ow)
                 }};
             }
 
-            macro_rules! reduce_dot_sum {
-                ($s0:ident, $s1:ident) => {{ vaddvq_s32(vaddq_s32($s0, $s1)) }};
-            }
-
-            macro_rules! dot_block {
-                (
-                    $out_base:expr,
-                    $s0:ident,
-                    $s1:ident,
-                    $a0:ident,
-                    $a1:ident,
-                    $a2:ident,
-                    $a3:ident
-                ) => {{
-                    let act0 = clamp_and_square!($a0);
-                    let act1 = clamp_and_square!($a1);
-                    let act2 = clamp_and_square!($a2);
-                    let act3 = clamp_and_square!($a3);
-                    let ow0 = vld1q_s16(out_w_ptr.add($out_base));
-                    let ow1 = vld1q_s16(out_w_ptr.add($out_base + 8));
-                    let ow2 = vld1q_s16(out_w_ptr.add($out_base + 16));
-                    let ow3 = vld1q_s16(out_w_ptr.add($out_base + 24));
-                    $s0 = vmlal_s16($s0, vget_low_s16(act0), vget_low_s16(ow0));
-                    $s0 = vmlal_high_s16($s0, act0, ow0);
-                    $s1 = vmlal_s16($s1, vget_low_s16(act1), vget_low_s16(ow1));
-                    $s1 = vmlal_high_s16($s1, act1, ow1);
-                    $s0 = vmlal_s16($s0, vget_low_s16(act2), vget_low_s16(ow2));
-                    $s0 = vmlal_high_s16($s0, act2, ow2);
-                    $s1 = vmlal_s16($s1, vget_low_s16(act3), vget_low_s16(ow3));
-                    $s1 = vmlal_high_s16($s1, act3, ow3);
+            macro_rules! dot_accum {
+                ($s:ident, $acc:ident, $off:expr) => {{
+                    let act = clamp_and_square!($acc);
+                    let ow = vld1q_s16(out_w_ptr.add($off));
+                    $s = vmlal_s16($s, vget_low_s16(act), vget_low_s16(ow));
+                    $s = vmlal_high_s16($s, act, ow);
                 }};
             }
 
-            let first_half = {
-                let mut s0 = vdupq_n_s32(0);
-                let mut s1 = vdupq_n_s32(0);
+            let mut s0 = dot_start!(acc0, 0);
+            let mut s1 = dot_start!(acc1, 8);
+            let mut s2 = dot_start!(acc2, 16);
+            let mut s3 = dot_start!(acc3, 24);
+            let mut s4 = dot_start!(acc4, 32);
+            let mut s5 = dot_start!(acc5, 40);
+            let mut s6 = dot_start!(acc6, 48);
+            let mut s7 = dot_start!(acc7, 56);
 
-                let (acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7) = accumulate_half!(0);
-                dot_block!(0, s0, s1, acc0, acc1, acc2, acc3);
-                dot_block!(32, s0, s1, acc4, acc5, acc6, acc7);
-                reduce_dot_sum!(s0, s1)
-            };
-            let second_half = {
-                let mut s0 = vdupq_n_s32(0);
-                let mut s1 = vdupq_n_s32(0);
+            dot_accum!(s0, acc8, 64);
+            dot_accum!(s1, acc9, 72);
+            dot_accum!(s2, acc10, 80);
+            dot_accum!(s3, acc11, 88);
+            dot_accum!(s4, acc12, 96);
+            dot_accum!(s5, acc13, 104);
+            dot_accum!(s6, acc14, 112);
+            dot_accum!(s7, acc15, 120);
 
-                let (acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7) = accumulate_half!(64);
-                dot_block!(64, s0, s1, acc0, acc1, acc2, acc3);
-                dot_block!(96, s0, s1, acc4, acc5, acc6, acc7);
-                reduce_dot_sum!(s0, s1)
-            };
-
-            first_half.wrapping_add(second_half)
+            let s01 = vpaddq_s32(s0, s1);
+            let s23 = vpaddq_s32(s2, s3);
+            let s45 = vpaddq_s32(s4, s5);
+            let s67 = vpaddq_s32(s6, s7);
+            let lo = vpaddq_s32(s01, s23);
+            let hi = vpaddq_s32(s45, s67);
+            vaddvq_s32(vpaddq_s32(lo, hi))
         }
     }
 }
@@ -1081,5 +1089,36 @@ mod tests {
             unsafe { NetworkSmall::forward_neon(&pattern_feature, &input_layer, &output_layer) };
 
         assert_eq!(neon, scalar);
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn forward_neon_matches_scalar_at_pattern_index_bounds() {
+        let (_, mut input_layer, output_layer, _) = build_forward_fixture();
+
+        let mut min_pattern = PatternFeature::new();
+        let mut max_pattern = PatternFeature::new();
+        for feature_idx in 0..NUM_PATTERN_FEATURES {
+            min_pattern.set(feature_idx, 0);
+            max_pattern.set(feature_idx, (calc_pattern_size(feature_idx) - 1) as u16);
+        }
+
+        for pattern in [&min_pattern, &max_pattern] {
+            {
+                let weights = input_layer.weights.as_mut_slice();
+                for feature_idx in 0..NUM_PATTERN_FEATURES {
+                    let offset = pattern.row(feature_idx) * PA_OUTPUT_DIMS;
+                    for (lane, weight) in weights[offset..offset + PA_OUTPUT_DIMS]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        *weight = (((feature_idx * 29 + lane * 11) % 31) as i16) - 15;
+                    }
+                }
+            }
+            let scalar = NetworkSmall::forward_scalar(pattern, &input_layer, &output_layer);
+            let neon = unsafe { NetworkSmall::forward_neon(pattern, &input_layer, &output_layer) };
+            assert_eq!(neon, scalar);
+        }
     }
 }

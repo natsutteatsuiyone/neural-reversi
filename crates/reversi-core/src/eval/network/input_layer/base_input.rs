@@ -321,158 +321,98 @@ impl BaseInput {
         pattern_feature: &PatternFeature,
         output: &mut Align64<[u8; OUTPUT_DIMS]>,
     ) {
+        use super::chunk_rows;
         use std::arch::aarch64::*;
 
         unsafe {
             let weights_ptr = self.weights.as_ptr();
             let bias_ptr = self.biases.as_ptr();
-            let mut lo_acc = Align64([0i16; OUTPUT_DIMS]);
-            let lo_acc_ptr = lo_acc.as_mut_ptr() as *mut i16;
-
-            let mut acc0 = vld1q_s16(bias_ptr);
-            let mut acc1 = vld1q_s16(bias_ptr.add(8));
-            let mut acc2 = vld1q_s16(bias_ptr.add(16));
-            let mut acc3 = vld1q_s16(bias_ptr.add(24));
-            let mut acc4 = vld1q_s16(bias_ptr.add(32));
-            let mut acc5 = vld1q_s16(bias_ptr.add(40));
-            let mut acc6 = vld1q_s16(bias_ptr.add(48));
-            let mut acc7 = vld1q_s16(bias_ptr.add(56));
-            let mut acc8 = vld1q_s16(bias_ptr.add(64));
-            let mut acc9 = vld1q_s16(bias_ptr.add(72));
-            let mut acc10 = vld1q_s16(bias_ptr.add(80));
-            let mut acc11 = vld1q_s16(bias_ptr.add(88));
-            let mut acc12 = vld1q_s16(bias_ptr.add(96));
-            let mut acc13 = vld1q_s16(bias_ptr.add(104));
-            let mut acc14 = vld1q_s16(bias_ptr.add(112));
-            let mut acc15 = vld1q_s16(bias_ptr.add(120));
-
-            macro_rules! accumulate_feature_lo {
-                ($feature_idx:expr) => {{
-                    let idx = pattern_feature.row($feature_idx) * HIDDEN_DIMS;
-                    let base = weights_ptr.add(idx);
-                    acc0 = vaddq_s16(acc0, vld1q_s16(base));
-                    acc1 = vaddq_s16(acc1, vld1q_s16(base.add(8)));
-                    acc2 = vaddq_s16(acc2, vld1q_s16(base.add(16)));
-                    acc3 = vaddq_s16(acc3, vld1q_s16(base.add(24)));
-                    acc4 = vaddq_s16(acc4, vld1q_s16(base.add(32)));
-                    acc5 = vaddq_s16(acc5, vld1q_s16(base.add(40)));
-                    acc6 = vaddq_s16(acc6, vld1q_s16(base.add(48)));
-                    acc7 = vaddq_s16(acc7, vld1q_s16(base.add(56)));
-                    acc8 = vaddq_s16(acc8, vld1q_s16(base.add(64)));
-                    acc9 = vaddq_s16(acc9, vld1q_s16(base.add(72)));
-                    acc10 = vaddq_s16(acc10, vld1q_s16(base.add(80)));
-                    acc11 = vaddq_s16(acc11, vld1q_s16(base.add(88)));
-                    acc12 = vaddq_s16(acc12, vld1q_s16(base.add(96)));
-                    acc13 = vaddq_s16(acc13, vld1q_s16(base.add(104)));
-                    acc14 = vaddq_s16(acc14, vld1q_s16(base.add(112)));
-                    acc15 = vaddq_s16(acc15, vld1q_s16(base.add(120)));
-                }};
-            }
-
-            let mut feature_idx = 0;
-            while feature_idx < NUM_PATTERN_FEATURES {
-                accumulate_feature_lo!(feature_idx);
-                feature_idx += 1;
-            }
-
-            vst1q_s16(lo_acc_ptr, acc0);
-            vst1q_s16(lo_acc_ptr.add(8), acc1);
-            vst1q_s16(lo_acc_ptr.add(16), acc2);
-            vst1q_s16(lo_acc_ptr.add(24), acc3);
-            vst1q_s16(lo_acc_ptr.add(32), acc4);
-            vst1q_s16(lo_acc_ptr.add(40), acc5);
-            vst1q_s16(lo_acc_ptr.add(48), acc6);
-            vst1q_s16(lo_acc_ptr.add(56), acc7);
-            vst1q_s16(lo_acc_ptr.add(64), acc8);
-            vst1q_s16(lo_acc_ptr.add(72), acc9);
-            vst1q_s16(lo_acc_ptr.add(80), acc10);
-            vst1q_s16(lo_acc_ptr.add(88), acc11);
-            vst1q_s16(lo_acc_ptr.add(96), acc12);
-            vst1q_s16(lo_acc_ptr.add(104), acc13);
-            vst1q_s16(lo_acc_ptr.add(112), acc14);
-            vst1q_s16(lo_acc_ptr.add(120), acc15);
-
-            let mut acc0 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS));
-            let mut acc1 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 8));
-            let mut acc2 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 16));
-            let mut acc3 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 24));
-            let mut acc4 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 32));
-            let mut acc5 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 40));
-            let mut acc6 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 48));
-            let mut acc7 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 56));
-            let mut acc8 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 64));
-            let mut acc9 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 72));
-            let mut acc10 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 80));
-            let mut acc11 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 88));
-            let mut acc12 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 96));
-            let mut acc13 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 104));
-            let mut acc14 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 112));
-            let mut acc15 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + 120));
-
-            macro_rules! accumulate_feature_hi {
-                ($feature_idx:expr) => {{
-                    let idx = pattern_feature.row($feature_idx) * HIDDEN_DIMS + OUTPUT_DIMS;
-                    let base = weights_ptr.add(idx);
-                    acc0 = vaddq_s16(acc0, vld1q_s16(base));
-                    acc1 = vaddq_s16(acc1, vld1q_s16(base.add(8)));
-                    acc2 = vaddq_s16(acc2, vld1q_s16(base.add(16)));
-                    acc3 = vaddq_s16(acc3, vld1q_s16(base.add(24)));
-                    acc4 = vaddq_s16(acc4, vld1q_s16(base.add(32)));
-                    acc5 = vaddq_s16(acc5, vld1q_s16(base.add(40)));
-                    acc6 = vaddq_s16(acc6, vld1q_s16(base.add(48)));
-                    acc7 = vaddq_s16(acc7, vld1q_s16(base.add(56)));
-                    acc8 = vaddq_s16(acc8, vld1q_s16(base.add(64)));
-                    acc9 = vaddq_s16(acc9, vld1q_s16(base.add(72)));
-                    acc10 = vaddq_s16(acc10, vld1q_s16(base.add(80)));
-                    acc11 = vaddq_s16(acc11, vld1q_s16(base.add(88)));
-                    acc12 = vaddq_s16(acc12, vld1q_s16(base.add(96)));
-                    acc13 = vaddq_s16(acc13, vld1q_s16(base.add(104)));
-                    acc14 = vaddq_s16(acc14, vld1q_s16(base.add(112)));
-                    acc15 = vaddq_s16(acc15, vld1q_s16(base.add(120)));
-                }};
-            }
-
-            feature_idx = 0;
-            while feature_idx < NUM_PATTERN_FEATURES {
-                accumulate_feature_hi!(feature_idx);
-                feature_idx += 1;
-            }
-
-            let one = vdupq_n_s16(ACTIVATION_MAX);
             let output_ptr = output.0.as_mut_ptr();
+            let one = vdupq_n_s16(ACTIVATION_MAX);
 
-            // SQSHLU fuses clamp-to-non-negative with the <<5 step:
-            // negative inputs saturate to 0, and after `vminq_s16(_, one)`
-            // the post-shift max is 510<<5 = 16320, well within u16.
-            macro_rules! activate_pair {
-                ($lo_idx:expr, $hi0:ident, $hi1:ident, $dst:expr) => {{
-                    let lo0 = vreinterpretq_s16_u16(vqshluq_n_s16::<5>(vminq_s16(
-                        vld1q_s16(lo_acc_ptr.add($lo_idx)),
-                        one,
-                    )));
-                    let lo1 = vreinterpretq_s16_u16(vqshluq_n_s16::<5>(vminq_s16(
-                        vld1q_s16(lo_acc_ptr.add($lo_idx + 8)),
-                        one,
-                    )));
-                    let hi0 = vminq_s16($hi0, one);
-                    let hi1 = vminq_s16($hi1, one);
-                    let out0 = vqdmulhq_s16(lo0, hi0);
-                    let out1 = vqdmulhq_s16(lo1, hi1);
-                    vst1q_u8(
-                        output_ptr.add($dst * 16),
-                        vcombine_u8(vqmovun_s16(out0), vqmovun_s16(out1)),
-                    );
+            macro_rules! process_half {
+                ($half:expr) => {{
+                    let mut lo0 = vld1q_s16(bias_ptr.add($half));
+                    let mut lo1 = vld1q_s16(bias_ptr.add($half + 8));
+                    let mut lo2 = vld1q_s16(bias_ptr.add($half + 16));
+                    let mut lo3 = vld1q_s16(bias_ptr.add($half + 24));
+                    let mut lo4 = vld1q_s16(bias_ptr.add($half + 32));
+                    let mut lo5 = vld1q_s16(bias_ptr.add($half + 40));
+                    let mut lo6 = vld1q_s16(bias_ptr.add($half + 48));
+                    let mut lo7 = vld1q_s16(bias_ptr.add($half + 56));
+
+                    let mut hi0 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half));
+                    let mut hi1 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 8));
+                    let mut hi2 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 16));
+                    let mut hi3 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 24));
+                    let mut hi4 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 32));
+                    let mut hi5 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 40));
+                    let mut hi6 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 48));
+                    let mut hi7 = vld1q_s16(bias_ptr.add(OUTPUT_DIMS + $half + 56));
+
+                    let half_weights = weights_ptr.add($half);
+
+                    for chunk in 0..(NUM_PATTERN_FEATURES / 4) {
+                        let [row0, row1, row2, row3] = chunk_rows(pattern_feature, chunk);
+
+                        let base0 = half_weights.add(row0 * HIDDEN_DIMS);
+                        let base1 = half_weights.add(row1 * HIDDEN_DIMS);
+                        let base2 = half_weights.add(row2 * HIDDEN_DIMS);
+                        let base3 = half_weights.add(row3 * HIDDEN_DIMS);
+
+                        macro_rules! add_quad_pair {
+                            ($acc_a:ident, $acc_b:ident, $off:expr) => {{
+                                let a0 = vld1q_s16(base0.add($off));
+                                let b0 = vld1q_s16(base0.add($off + 8));
+                                let a1 = vld1q_s16(base1.add($off));
+                                let b1 = vld1q_s16(base1.add($off + 8));
+                                let s01_a = vaddq_s16(a0, a1);
+                                let s01_b = vaddq_s16(b0, b1);
+                                let a2 = vld1q_s16(base2.add($off));
+                                let b2 = vld1q_s16(base2.add($off + 8));
+                                let a3 = vld1q_s16(base3.add($off));
+                                let b3 = vld1q_s16(base3.add($off + 8));
+                                let s23_a = vaddq_s16(a2, a3);
+                                let s23_b = vaddq_s16(b2, b3);
+                                $acc_a = vaddq_s16($acc_a, vaddq_s16(s01_a, s23_a));
+                                $acc_b = vaddq_s16($acc_b, vaddq_s16(s01_b, s23_b));
+                            }};
+                        }
+
+                        add_quad_pair!(lo0, lo1, 0);
+                        add_quad_pair!(lo2, lo3, 16);
+                        add_quad_pair!(lo4, lo5, 32);
+                        add_quad_pair!(lo6, lo7, 48);
+                        add_quad_pair!(hi0, hi1, OUTPUT_DIMS);
+                        add_quad_pair!(hi2, hi3, OUTPUT_DIMS + 16);
+                        add_quad_pair!(hi4, hi5, OUTPUT_DIMS + 32);
+                        add_quad_pair!(hi6, hi7, OUTPUT_DIMS + 48);
+                    }
+
+                    macro_rules! activate_pair {
+                        ($l0:ident, $l1:ident, $h0:ident, $h1:ident, $dst:expr) => {{
+                            let l0 = vreinterpretq_s16_u16(vqshluq_n_s16::<5>(vminq_s16($l0, one)));
+                            let l1 = vreinterpretq_s16_u16(vqshluq_n_s16::<5>(vminq_s16($l1, one)));
+                            let h0 = vminq_s16($h0, one);
+                            let h1 = vminq_s16($h1, one);
+                            let out0 = vqdmulhq_s16(l0, h0);
+                            let out1 = vqdmulhq_s16(l1, h1);
+                            vst1q_u8(
+                                output_ptr.add($half + $dst * 16),
+                                vqmovun_high_s16(vqmovun_s16(out0), out1),
+                            );
+                        }};
+                    }
+
+                    activate_pair!(lo0, lo1, hi0, hi1, 0);
+                    activate_pair!(lo2, lo3, hi2, hi3, 1);
+                    activate_pair!(lo4, lo5, hi4, hi5, 2);
+                    activate_pair!(lo6, lo7, hi6, hi7, 3);
                 }};
             }
 
-            activate_pair!(0, acc0, acc1, 0);
-            activate_pair!(16, acc2, acc3, 1);
-            activate_pair!(32, acc4, acc5, 2);
-            activate_pair!(48, acc6, acc7, 3);
-            activate_pair!(64, acc8, acc9, 4);
-            activate_pair!(80, acc10, acc11, 5);
-            activate_pair!(96, acc12, acc13, 6);
-            activate_pair!(112, acc14, acc15, 7);
+            process_half!(0);
+            process_half!(64);
         }
     }
 }
@@ -608,6 +548,25 @@ mod tests {
         unsafe { layer.forward_neon(&pattern_feature, &mut actual) };
 
         assert_eq!(actual.as_ref(), &expected);
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn forward_neon_matches_scalar_at_pattern_index_bounds() {
+        let mut min_pattern = PatternFeature::new();
+        let mut max_pattern = PatternFeature::new();
+        for idx in 0..NUM_PATTERN_FEATURES {
+            min_pattern.set(idx, 0);
+            max_pattern.set(idx, (calc_pattern_size(idx) - 1) as u16);
+        }
+
+        for (seed, pattern) in [(17, &min_pattern), (53, &max_pattern)] {
+            let layer = build_layer(pattern, seed);
+            let expected = reference_forward(&layer, pattern);
+            let mut actual = Align64([0xAA; OUTPUT_DIMS]);
+            unsafe { layer.forward_neon(pattern, &mut actual) };
+            assert_eq!(actual.as_ref(), &expected, "seed {seed}");
+        }
     }
 
     #[test]

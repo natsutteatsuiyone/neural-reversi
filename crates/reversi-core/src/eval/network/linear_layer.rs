@@ -204,6 +204,18 @@ impl<
         unsafe { (self.forward_fn)(self, input, output) }
     }
 
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn biases_ptr(&self) -> *const i32 {
+        self.biases.as_ptr()
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn weights_ptr(&self) -> *const i8 {
+        self.weights.as_ptr()
+    }
+
     /// Wraps [`forward_scalar`](Self::forward_scalar) to match the unsafe fn signature.
     ///
     /// # Safety
@@ -617,7 +629,6 @@ impl<
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
         output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
     ) {
-        use crate::eval::util::ceil_to_multiple;
         use crate::eval::util::clone_biases;
         use crate::eval::util::neon_dpbusd_s32;
         use std::arch::aarch64::*;
@@ -629,13 +640,12 @@ impl<
             let mut acc: Align64<[i32; OUTPUT_DIMS]> = clone_biases(&self.biases);
             let acc_ptr = acc.as_mut_ptr() as *mut i32;
 
-            let num_chunks: usize = ceil_to_multiple(INPUT_DIMS, 8) / 4;
+            let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / OUTPUT_SIMD_WIDTH;
 
             let input32 = input.as_ptr() as *const i32;
             for i in 0..num_chunks {
-                let packed = *input32.add(i);
-                let in0 = vreinterpretq_u8_s32(vdupq_n_s32(packed));
+                let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
                 let col0 = self.weights.as_ptr().add(i * OUTPUT_DIMS * 4);
 
                 for j in 0..num_regs {
@@ -673,7 +683,170 @@ impl<
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
         output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
     ) {
-        use crate::eval::util::ceil_to_multiple;
+        let num_regs = OUTPUT_DIMS / 4;
+        if num_regs <= 4 {
+            self.forward_neon_dotprod_deferred_sign_fix(input, output)
+        } else if num_regs <= I8MM_MAX_REGS {
+            self.forward_neon_dotprod_register_accumulators(input, output)
+        } else {
+            self.forward_neon_dotprod_memory_accumulators(input, output)
+        }
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon,dotprod")]
+    #[inline(always)]
+    fn forward_neon_dotprod_deferred_sign_fix(
+        &self,
+        input: &Align64<[u8; PADDED_INPUT_DIMS]>,
+        output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
+    ) {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let num_chunks: usize = INPUT_DIMS.div_ceil(4);
+            let num_regs = OUTPUT_DIMS / 4;
+            let high_bit = vdupq_n_u8(0x80);
+            let weights_base = self.weights.as_ptr();
+            let input_ptr = input.as_ptr();
+            let input32 = input.as_ptr() as *const i32;
+            let bias_ptr = self.biases.as_ptr();
+            let out_ptr = output.as_mut_ptr() as *mut i32;
+            let main_end = num_chunks & !3;
+
+            let mut pos = [vdupq_n_s32(0); 4];
+            let mut neg = [vdupq_n_s32(0); 4];
+            for j in 0..num_regs {
+                pos[j] = vld1q_s32(bias_ptr.add(j * 4));
+            }
+
+            let mut i = 0;
+            while i < main_end {
+                let input16 = vld1q_u8(input_ptr.add(i * 4));
+                let a_low7_s8 = vreinterpretq_s8_u8(vbicq_u8(input16, high_bit));
+                let a_msb_i8 = vreinterpretq_s8_u8(vandq_u8(input16, high_bit));
+
+                macro_rules! accum_col {
+                    ($offset:expr, $lane:literal) => {{
+                        let col = weights_base.add((i + $offset) * OUTPUT_DIMS * 4);
+                        for j in 0..num_regs {
+                            let w = vld1q_s8(col.add(j * 16));
+                            pos[j] = vdotq_laneq_s32::<$lane>(pos[j], w, a_low7_s8);
+                            neg[j] = vdotq_laneq_s32::<$lane>(neg[j], w, a_msb_i8);
+                        }
+                    }};
+                }
+
+                accum_col!(0, 0);
+                accum_col!(1, 1);
+                accum_col!(2, 2);
+                accum_col!(3, 3);
+                i += 4;
+            }
+
+            while i < num_chunks {
+                let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
+                let a_low7_s8 = vreinterpretq_s8_u8(vbicq_u8(in0, high_bit));
+                let a_msb_i8 = vreinterpretq_s8_u8(vandq_u8(in0, high_bit));
+                let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
+                for j in 0..num_regs {
+                    let w = vld1q_s8(col0.add(j * 16));
+                    pos[j] = vdotq_s32(pos[j], w, a_low7_s8);
+                    neg[j] = vdotq_s32(neg[j], w, a_msb_i8);
+                }
+                i += 1;
+            }
+
+            for j in 0..num_regs {
+                vst1q_s32(out_ptr.add(j * 4), vsubq_s32(pos[j], neg[j]));
+            }
+        }
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon,dotprod")]
+    #[inline(always)]
+    fn forward_neon_dotprod_register_accumulators(
+        &self,
+        input: &Align64<[u8; PADDED_INPUT_DIMS]>,
+        output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
+    ) {
+        use crate::eval::util::neon_dpbusd_s32_dotprod;
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let num_chunks: usize = INPUT_DIMS.div_ceil(4);
+            let num_regs = OUTPUT_DIMS / 4;
+            let high_bit = vdupq_n_u8(0x80);
+            let weights_base = self.weights.as_ptr();
+            let input_ptr = input.as_ptr();
+            let input32 = input.as_ptr() as *const i32;
+            let bias_ptr = self.biases.as_ptr();
+            let out_ptr = output.as_mut_ptr() as *mut i32;
+            let main_end = num_chunks & !3;
+
+            let mut acc = [vdupq_n_s32(0); I8MM_MAX_REGS];
+            for j in 0..num_regs {
+                acc[j] = vld1q_s32(bias_ptr.add(j * 4));
+            }
+
+            let mut i = 0;
+            while i < main_end {
+                let input16 = vld1q_u8(input_ptr.add(i * 4));
+                let a_low7_s8 = vreinterpretq_s8_u8(vbicq_u8(input16, high_bit));
+                let a_msb_i8 = vreinterpretq_s8_u8(vandq_u8(input16, high_bit));
+
+                let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
+                let col1 = weights_base.add((i + 1) * OUTPUT_DIMS * 4);
+                let col2 = weights_base.add((i + 2) * OUTPUT_DIMS * 4);
+                let col3 = weights_base.add((i + 3) * OUTPUT_DIMS * 4);
+
+                for j in 0..num_regs {
+                    let w0 = vld1q_s8(col0.add(j * 16));
+                    let w1 = vld1q_s8(col1.add(j * 16));
+                    let w2 = vld1q_s8(col2.add(j * 16));
+                    let w3 = vld1q_s8(col3.add(j * 16));
+                    let mut pos = acc[j];
+                    let mut neg = vdupq_n_s32(0);
+                    pos = vdotq_laneq_s32::<0>(pos, w0, a_low7_s8);
+                    pos = vdotq_laneq_s32::<1>(pos, w1, a_low7_s8);
+                    pos = vdotq_laneq_s32::<2>(pos, w2, a_low7_s8);
+                    pos = vdotq_laneq_s32::<3>(pos, w3, a_low7_s8);
+                    neg = vdotq_laneq_s32::<0>(neg, w0, a_msb_i8);
+                    neg = vdotq_laneq_s32::<1>(neg, w1, a_msb_i8);
+                    neg = vdotq_laneq_s32::<2>(neg, w2, a_msb_i8);
+                    neg = vdotq_laneq_s32::<3>(neg, w3, a_msb_i8);
+                    acc[j] = vsubq_s32(pos, neg);
+                }
+                i += 4;
+            }
+
+            while i < num_chunks {
+                let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
+                let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
+                for j in 0..num_regs {
+                    let w = vld1q_s8(col0.add(j * 16));
+                    acc[j] = neon_dpbusd_s32_dotprod(acc[j], in0, w);
+                }
+                i += 1;
+            }
+
+            for j in 0..num_regs {
+                vst1q_s32(out_ptr.add(j * 4), acc[j]);
+            }
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon,dotprod")]
+    #[inline(always)]
+    fn forward_neon_dotprod_memory_accumulators(
+        &self,
+        input: &Align64<[u8; PADDED_INPUT_DIMS]>,
+        output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
+    ) {
         use crate::eval::util::clone_biases;
         use crate::eval::util::neon_dpbusd_s32_dotprod;
         use std::arch::aarch64::*;
@@ -682,17 +855,17 @@ impl<
         const OUTPUT_SIMD_WIDTH: usize = 4;
 
         unsafe {
-            let mut acc: Align64<[i32; OUTPUT_DIMS]> = clone_biases(&self.biases);
-            let acc_ptr = acc.as_mut_ptr() as *mut i32;
-
-            let num_chunks: usize = ceil_to_multiple(INPUT_DIMS, 8) / 4;
+            let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / OUTPUT_SIMD_WIDTH;
-
             let high_bit = vdupq_n_u8(0x80);
-
             let weights_base = self.weights.as_ptr();
             let input_ptr = input.as_ptr();
+            let input32 = input.as_ptr() as *const i32;
+            let out_ptr = output.as_mut_ptr() as *mut i32;
             let main_end = num_chunks & !3;
+
+            let mut acc: Align64<[i32; OUTPUT_DIMS]> = clone_biases(&self.biases);
+            let acc_ptr = acc.as_mut_ptr() as *mut i32;
 
             let mut i = 0;
             while i < main_end {
@@ -726,10 +899,8 @@ impl<
                 i += 4;
             }
 
-            let input32 = input.as_ptr() as *const i32;
             while i < num_chunks {
-                let packed = *input32.add(i);
-                let in0 = vreinterpretq_u8_s32(vdupq_n_s32(packed));
+                let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
                 let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
                 for j in 0..num_regs {
                     let a_ptr = acc_ptr.add(j * OUTPUT_SIMD_WIDTH);
@@ -740,20 +911,11 @@ impl<
                 i += 1;
             }
 
-            copy_nonoverlapping(
-                acc_ptr as *const i32,
-                output.as_mut_ptr() as *mut i32,
-                OUTPUT_DIMS,
-            );
+            copy_nonoverlapping(acc_ptr as *const i32, out_ptr, OUTPUT_DIMS);
         }
     }
 
     /// Runs the ARM NEON forward pass using the `USDOT` instruction via FEAT_I8MM.
-    ///
-    /// Fuses four chunks per `j` register (one 16-byte input load + four laneq
-    /// `usdot`s) and keeps accumulators register-resident for the whole pass. For
-    /// `num_regs <= 4` the four `usdot`s target independent per-lane partials to
-    /// break the latency chain, summed with the bias at the end.
     // Index loops are deliberate: `iter_mut().enumerate()` defeats register
     // promotion here (~2% slower), and the index drives the pointer math.
     #[allow(clippy::needless_range_loop)]
@@ -765,13 +927,12 @@ impl<
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
         output: &mut Align64<[i32; PADDED_OUTPUT_DIMS]>,
     ) {
-        use crate::eval::util::ceil_to_multiple;
         use crate::eval::util::neon_dpbusd_s32_i8mm;
         use std::arch::aarch64::*;
 
         const OUTPUT_SIMD_WIDTH: usize = 4;
         unsafe {
-            let num_chunks: usize = ceil_to_multiple(INPUT_DIMS, 8) / 4;
+            let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / OUTPUT_SIMD_WIDTH;
             debug_assert!(num_regs <= I8MM_MAX_REGS);
 
@@ -783,9 +944,10 @@ impl<
             let main_end = num_chunks & !3;
 
             if num_regs <= 4 {
-                // Shape A: four independent per-lane partials per register break
-                // the `usdot` latency chain; bias is folded in at the end.
                 let mut p = [vdupq_n_s32(0); I8MM_MAX_REGS];
+                for j in 0..num_regs {
+                    p[j * 4] = vld1q_s32(bias_ptr.add(j * 4));
+                }
 
                 let mut i = 0;
                 while i < main_end {
@@ -808,11 +970,26 @@ impl<
                 }
 
                 while i < num_chunks {
-                    let in0 = vreinterpretq_u8_s32(vdupq_n_s32(*input32.add(i)));
                     let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
-                    for j in 0..num_regs {
-                        let w = vld1q_s8(col0.add(j * 16));
-                        p[j * 4] = neon_dpbusd_s32_i8mm(p[j * 4], in0, w);
+                    if i * 4 + 16 <= PADDED_INPUT_DIMS {
+                        let input16 = vld1q_u8(input_ptr.add(i * 4));
+                        let mut j = 0;
+                        while j + 1 < num_regs {
+                            let w = vld1q_s8_x2(col0.add(j * 16));
+                            p[j * 4] = vsudotq_laneq_s32::<0>(p[j * 4], w.0, input16);
+                            p[(j + 1) * 4] = vsudotq_laneq_s32::<0>(p[(j + 1) * 4], w.1, input16);
+                            j += 2;
+                        }
+                        if j < num_regs {
+                            let w = vld1q_s8(col0.add(j * 16));
+                            p[j * 4] = vsudotq_laneq_s32::<0>(p[j * 4], w, input16);
+                        }
+                    } else {
+                        let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
+                        for j in 0..num_regs {
+                            let w = vld1q_s8(col0.add(j * 16));
+                            p[j * 4] = neon_dpbusd_s32_i8mm(p[j * 4], in0, w);
+                        }
                     }
                     i += 1;
                 }
@@ -822,12 +999,9 @@ impl<
                         vaddq_s32(p[j * 4], p[j * 4 + 1]),
                         vaddq_s32(p[j * 4 + 2], p[j * 4 + 3]),
                     );
-                    let b = vld1q_s32(bias_ptr.add(j * 4));
-                    vst1q_s32(out_ptr.add(j * 4), vaddq_s32(b, s));
+                    vst1q_s32(out_ptr.add(j * 4), s);
                 }
             } else {
-                // Shape B: one resident accumulator per register — per-lane
-                // partials would need 4x the vectors and spill.
                 let mut acc = [vdupq_n_s32(0); I8MM_MAX_REGS];
                 for j in 0..num_regs {
                     acc[j] = vld1q_s32(bias_ptr.add(j * 4));
@@ -836,26 +1010,32 @@ impl<
                 let mut i = 0;
                 while i < main_end {
                     let input16 = vld1q_u8(input_ptr.add(i * 4));
-                    let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
-                    let col1 = weights_base.add((i + 1) * OUTPUT_DIMS * 4);
-                    let col2 = weights_base.add((i + 2) * OUTPUT_DIMS * 4);
-                    let col3 = weights_base.add((i + 3) * OUTPUT_DIMS * 4);
-                    for j in 0..num_regs {
-                        let w0 = vld1q_s8(col0.add(j * 16));
-                        let w1 = vld1q_s8(col1.add(j * 16));
-                        let w2 = vld1q_s8(col2.add(j * 16));
-                        let w3 = vld1q_s8(col3.add(j * 16));
-                        acc[j] = vsudotq_laneq_s32::<0>(acc[j], w0, input16);
-                        acc[j] = vsudotq_laneq_s32::<1>(acc[j], w1, input16);
-                        acc[j] = vsudotq_laneq_s32::<2>(acc[j], w2, input16);
-                        acc[j] = vsudotq_laneq_s32::<3>(acc[j], w3, input16);
+                    macro_rules! accum_col {
+                        ($offset:expr, $lane:literal) => {{
+                            let col = weights_base.add((i + $offset) * OUTPUT_DIMS * 4);
+                            let mut j = 0;
+                            while j + 1 < num_regs {
+                                let w = vld1q_s8_x2(col.add(j * 16));
+                                acc[j] = vsudotq_laneq_s32::<$lane>(acc[j], w.0, input16);
+                                acc[j + 1] = vsudotq_laneq_s32::<$lane>(acc[j + 1], w.1, input16);
+                                j += 2;
+                            }
+                            if j < num_regs {
+                                let w = vld1q_s8(col.add(j * 16));
+                                acc[j] = vsudotq_laneq_s32::<$lane>(acc[j], w, input16);
+                            }
+                        }};
                     }
+                    accum_col!(0, 0);
+                    accum_col!(1, 1);
+                    accum_col!(2, 2);
+                    accum_col!(3, 3);
                     i += 4;
                 }
 
                 while i < num_chunks {
-                    let in0 = vreinterpretq_u8_s32(vdupq_n_s32(*input32.add(i)));
                     let col0 = weights_base.add(i * OUTPUT_DIMS * 4);
+                    let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
                     for j in 0..num_regs {
                         let w = vld1q_s8(col0.add(j * 16));
                         acc[j] = neon_dpbusd_s32_i8mm(acc[j], in0, w);
@@ -1183,7 +1363,12 @@ mod tests {
         }
 
         run::<18, 8, 24, 8>(23, 5);
+        run::<18, 12, 24, 12>(31, 9);
+        run::<18, 12, 32, 12>(37, 11);
         run::<64, 16, 64, 16>(71, 13);
+        run::<257, 16, 288, 32>(103, 17);
+        run::<32, 20, 32, 20>(41, 19);
+        run::<18, 20, 24, 20>(47, 23);
         run::<32, 64, 32, 64>(51, 7);
         run::<18, 64, 24, 64>(89, 3);
     }
