@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import multiprocessing
 import os
 from pathlib import Path
 
@@ -385,7 +386,12 @@ def check_inputs(dump, repo, write=False, *, probe_futures=None, proc_pool=None,
     _apply_probe_state(probe_state)
 
     if own_pool:
-        proc_pool = ProcessPoolExecutor(max_workers=workers)
+        # Use spawn explicitly: on Linux (Python <3.14), default fork() deadlocks in children
+        # when spawned alongside probe_pool / local_pool / background cleanup threads.
+        proc_pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+        )
     try:
         # Wave 1: dispatch all non-crate-wide pre-checks, extractors, and early mutants to worker
         # processes immediately while the main process preloads the crate-wide MIR cache.
@@ -566,7 +572,13 @@ def main():
         "built&transposition_table::",
     )
     workers = min(6, max(2, os.cpu_count() or 4))
-    with ThreadPoolExecutor(max_workers=2) as probe_pool, ProcessPoolExecutor(max_workers=workers) as proc_pool:
+    # Use spawn explicitly so worker startup never forks while probe_pool threads are active
+    # (default fork() on Linux Python <3.14 can deadlock in child processes).
+    mp_ctx = multiprocessing.get_context("spawn")
+    with (
+        ThreadPoolExecutor(max_workers=2) as probe_pool,
+        ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as proc_pool,
+    ):
         probe_futures = _warm_rustc_probes(probe_pool, repo)
         warmup_futs = [proc_pool.submit(_worker_warmup) for _ in range(workers)]
         with dump_mir(repo, names) as dump:
