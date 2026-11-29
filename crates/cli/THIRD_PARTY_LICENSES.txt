@@ -1289,10 +1289,10 @@ Apache License 2.0
 ================================================================
 
 Applies to:
-  * clap 4.6.7
-  * clap_builder 4.6.7
-  * clap_derive 4.6.7
-  * clap_lex 1.1.1
+  * clap 4.6.10
+  * clap_builder 4.6.10
+  * clap_derive 4.6.9
+  * clap_lex 1.1.2
 ----------------------------------------------------------------
 
                                  Apache License
@@ -2574,7 +2574,7 @@ Applies to:
   * either 1.19.0
   * equivalent 1.0.3
   * errno 0.3.15
-  * hashbrown 0.17.1
+  * hashbrown 0.17.2
   * heck 0.5.0
   * itertools 0.14.0
   * linux-raw-sys 0.12.1
@@ -2587,7 +2587,7 @@ Applies to:
   * signal-hook-mio 0.2.5
   * signal-hook-registry 1.4.8
   * signal-hook 0.3.18
-  * smallvec 1.16.5
+  * smallvec 1.16.6
   * unicode-segmentation 1.13.3
   * unicode-truncate 2.0.1
   * unicode-width 0.2.3
@@ -2802,13 +2802,13 @@ Apache License 2.0
 ================================================================
 
 Applies to:
-  * allocator-api2 0.2.21
+  * allocator-api2 0.2.22
   * document-features 0.2.12
   * ident_case 1.0.1
   * indoc 2.0.8
   * itoa 1.0.19
   * libc 0.2.191
-  * litrs 1.0.1
+  * litrs 1.1.0
   * num-conv 0.2.2
   * proc-macro2 1.0.107
   * quote 1.0.47
@@ -2910,9 +2910,9 @@ BSD 3-Clause "New" or "Revised" License
 ================================================================
 
 Applies to:
-  * zstd-safe 8.3.0
-  * zstd-sys 2.1.3+zstd.1.5.7
-  * zstd 0.14.4
+  * zstd-safe 8.4.0
+  * zstd-sys 2.2.0+zstd.1.6.0
+  * zstd 0.14.5
 ----------------------------------------------------------------
 
 BSD 3-Clause License
@@ -2950,7 +2950,7 @@ BSD 3-Clause "New" or "Revised" License
 ================================================================
 
 Applies to:
-  * zstd-sys 2.1.3+zstd.1.5.7
+  * zstd-sys 2.2.0+zstd.1.6.0
 ----------------------------------------------------------------
 
 BSD License
@@ -2990,9 +2990,9 @@ GNU General Public License v3.0 or later
 ================================================================
 
 Applies to:
-  * cli 6.3.0
-  * eval-weights 6.3.0
-  * reversi-core 6.3.0
+  * cli 6.4.0
+  * eval-weights 6.4.0
+  * reversi-core 6.4.0
 ----------------------------------------------------------------
 
 GNU GENERAL PUBLIC LICENSE
