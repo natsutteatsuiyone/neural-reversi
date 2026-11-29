@@ -13,10 +13,10 @@ This is an experimental project to develop a highly accurate neural network eval
 - High-performance multi-threaded search
 - Supports CLI and a native desktop GUI (NSH)
 
-## Benchmarks (v6.3.0)
+## Benchmarks (v6.4.0)
 
 Full results, including other machines and the comparison with the previous
-version: [docs/6.3.0/benchmarks.md](docs/6.3.0/benchmarks.md).
+version: [docs/6.4.0/benchmarks.md](docs/6.4.0/benchmarks.md).
 
 ### Environment
 
@@ -29,20 +29,20 @@ version: [docs/6.3.0/benchmarks.md](docs/6.3.0/benchmarks.md).
 
 | Test | Problems | Depth | Time | Nodes | NPS | Best Move | Score ±3 | MAE |
 |:--|:-:|:-:|--:|--:|--:|--:|--:|--:|
-| [Hard-30](docs/6.3.0/benchmarks/hard-30-depth15.md) | 289 | 15 | 2.448s | 130,053,393 | 53,124,216 | 80.3% | 85.5% | 1.67 |
+| [Hard-30](docs/6.4.0/benchmarks/hard-30-depth15.md) | 289 | 15 | 2.435s | 672,296,566 | 276,051,805 | 79.6% | 87.9% | 1.56 |
 
 ### Endgame Solving
 
 | Test | Problems | Depth | Time | Nodes | NPS |
 |:--|:-:|:-:|--:|--:|--:|
-| [FFO #40–59](docs/6.3.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 6.029s | 12,791,069,853 | 2,121,636,861 |
-| [FFO #40–59 (CPB Enabled)](docs/6.3.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 5.370s | 12,736,659,249 | 2,371,617,478 |
-| [FFO #60–79](docs/6.3.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 184.418s | 334,416,880,379 | 1,813,367,928 |
-| [FFO #60–79 (CPB Enabled)](docs/6.3.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 164.525s | 332,545,645,155 | 2,021,247,959 |
-| [Hard-20](docs/6.3.0/benchmarks/hard-20.md) | 276 | 20 | 1.795s | 1,493,278,814 | 831,810,015 |
-| [Hard-25](docs/6.3.0/benchmarks/hard-25.md) | 311 | 25 | 24.473s | 46,422,669,177 | 1,896,910,314 |
-| [Hard-30](docs/6.3.0/benchmarks/hard-30.md) | 289 | 30 | 746.719s | 1,501,762,723,900 | 2,011,149,287 |
-| [Small-35](docs/6.3.0/benchmarks/small-35.md) | 30 | 35 | 8,314.563s | 14,770,436,809,931 | 1,776,453,780 |
+| [FFO #40–59](docs/6.4.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 5.691s | 12,018,856,184 | 2,111,902,286 |
+| [FFO #40–59 (CPB Enabled)](docs/6.4.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 5.123s | 12,064,947,514 | 2,354,899,823 |
+| [FFO #60–79](docs/6.4.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 156.469s | 272,542,786,419 | 1,741,824,318 |
+| [FFO #60–79 (CPB Enabled)](docs/6.4.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 141.210s | 272,996,892,253 | 1,933,263,445 |
+| [Hard-20](docs/6.4.0/benchmarks/hard-20.md) | 276 | 20 | 1.680s | 1,322,594,071 | 786,888,913 |
+| [Hard-25](docs/6.4.0/benchmarks/hard-25.md) | 311 | 25 | 22.182s | 40,800,149,211 | 1,839,310,249 |
+| [Hard-30](docs/6.4.0/benchmarks/hard-30.md) | 289 | 30 | 649.831s | 1,298,861,103,032 | 1,998,767,321 |
+| [Small-35](docs/6.4.0/benchmarks/small-35.md) | 30 | 35 | 7,462.711s | 12,916,969,525,788 | 1,730,868,130 |
 
 ## Getting Started
 
