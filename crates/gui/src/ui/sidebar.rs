@@ -21,7 +21,7 @@ enum HistoryRow {
 }
 
 pub(super) fn render_sidebar(ui: Ui) -> impl IntoElement {
-    let desktop = computed(move || ui.read(|app| app.viewport.width.0 >= 1024.));
+    let desktop = computed(|| super::current_viewport().width.0 >= 1024.);
     let players = view()
         .flex_col()
         .flex_shrink_0()
@@ -425,6 +425,7 @@ fn history_row(ui: Ui, index: usize) -> impl IntoElement {
     button()
         .element_ref(&focus)
         .disabled(move || !enabled())
+        .style_when(enabled, |s| s.cursor_pointer())
         .accessibility_label(move || {
             ui.read(|app| {
                 app.session

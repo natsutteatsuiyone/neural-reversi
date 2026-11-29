@@ -81,6 +81,7 @@ pub(super) fn control(
     });
     let enabled = Rc::new(enabled);
     let can_focus = enabled.clone();
+    let is_enabled = enabled.clone();
     let keyboard_action = action.clone();
     let element = focusable(
         ui,
@@ -97,6 +98,7 @@ pub(super) fn control(
         .element_ref(&element)
         .accessibility_label(move || Some(title.get()))
         .disabled(move || !enabled())
+        .style_when(move || is_enabled(), |s| s.cursor_pointer())
         .h(px(28.))
         .flex_shrink_0()
         .w(move || {

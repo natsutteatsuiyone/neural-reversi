@@ -8,9 +8,9 @@
 //! state. Initialize completes with `Ready`; all search requests complete with
 //! `Finished`. Dropping the handle cancels without joining engine threads.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,7 @@ pub struct Engine {
     errors: Sender<Event>,
     generation: Arc<AtomicU64>,
     /// Stops the latest submitted job; `None` once it is cancelled.
-    current_stop: Mutex<Option<StopToken>>,
+    current_stop: Option<StopToken>,
 }
 
 impl Engine {
@@ -135,18 +135,18 @@ impl Engine {
             events,
             errors,
             generation,
-            current_stop: Mutex::new(None),
+            current_stop: None,
         }
     }
 
     /// Supersedes any previous job and returns this request's generation.
-    pub fn submit(&self, request: Request) -> u64 {
+    pub fn submit(&mut self, request: Request) -> u64 {
         let id = self
             .generation
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
         let stop = StopToken::new();
-        if let Some(previous) = self.current_stop.lock().unwrap().replace(stop.clone()) {
+        if let Some(previous) = self.current_stop.replace(stop.clone()) {
             previous.stop();
         }
         if self.requests.send(Job { id, request, stop }).is_err() {
@@ -159,9 +159,9 @@ impl Engine {
     }
 
     /// Invalidates queued events immediately and stops the current job.
-    pub fn cancel(&self) {
+    pub fn cancel(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Some(stop) = self.current_stop.lock().unwrap().take() {
+        if let Some(stop) = self.current_stop.take() {
             stop.stop();
         }
     }
@@ -169,8 +169,8 @@ impl Engine {
     /// Stops thinking but preserves the current generation and its best-so-far
     /// `Finished` result. Unlike `cancel`, this is suitable for an AI Move's
     /// Stop button. The core supplies a legal shallow move if no iteration ended.
-    pub fn stop(&self) {
-        if let Some(stop) = &*self.current_stop.lock().unwrap() {
+    pub fn stop(&mut self) {
+        if let Some(stop) = &self.current_stop {
             stop.stop();
         }
     }
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn stop_before_the_worker_reaches_the_job_still_ends_its_search() {
-        let engine = Engine::new(1);
+        let mut engine = Engine::new(1);
         let board = Board::new().make_move(Square::D3);
         // The worker is still initializing, so this stop lands before the
         // search begins; a lost stop would leave a level-max search running.

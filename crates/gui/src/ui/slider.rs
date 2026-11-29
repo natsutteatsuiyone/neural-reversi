@@ -96,8 +96,10 @@ impl SliderKind {
         let rounded = min + ((self.value(app) - min) / step).round() * step;
         let increment = if shift { 10. * step } else { step };
         let next = match key {
-            "right" | "up" => rounded + increment,
-            "left" | "down" => rounded - increment,
+            "right" => rounded + increment,
+            "left" => rounded - increment,
+            "up" if self != Self::HintLevel => rounded + increment,
+            "down" if self != Self::HintLevel => rounded - increment,
             "pageup" => rounded + 10. * step,
             "pagedown" => rounded - 10. * step,
             "home" => min,
@@ -188,12 +190,14 @@ pub(super) fn render_slider(ui: Ui, kind: SliderKind) -> impl IntoElement {
                         .top(px(-12.))
                         .h(px(28.))
                         .justify_center()
+                        .cursor_pointer()
                 })
                 .indicator_style(|s| s.w_full().h(px(4.)).rounded_full().bg(rgba(0xffffff0a)))
                 .range_style(|s| s.h_full().rounded_full().bg(color(ACCENT)))
                 .thumb_style(move |s| {
                     s.size(px(12.))
                         .rounded_full()
+                        .cursor_pointer()
                         .border_1()
                         .border_color(color(ACCENT))
                         .bg(color(0xffffff))

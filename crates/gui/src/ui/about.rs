@@ -166,7 +166,7 @@ pub(super) fn render_about_dialog(ui: Ui) -> View {
                 .relative()
                 .w_full()
                 .min_w_0()
-                .h(move || ui.read(|a| px(a.viewport.height.0 * 0.6)))
+                .h(move || px(super::current_viewport().height.0 * 0.6))
                 .flex_shrink_0()
                 .border_1()
                 .border_color(rgba(0xffffff1a))

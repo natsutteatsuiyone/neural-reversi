@@ -1,6 +1,7 @@
 use nsh_base::{radio, radio_group};
 use nsh_core::prelude::*;
 use reversi_core::probcut::{ENDGAME_STEPS, Selectivity};
+use reversi_core::square::Square;
 
 use super::analysis::activity_icon;
 use super::assets::icon;
@@ -48,11 +49,12 @@ pub(super) fn render_solver(ui: Ui) -> impl IntoElement {
                     },|error|app.format_error(error).0.into())))
                         .px_4().py_6().text_center().text_color(color(SECONDARY))))
                 .child(view().flex_col().gap_1().px_2().pb_3()
-                    .child(each(move||ui.read(|app|app.session.candidates().iter().filter_map(|p|p.square.map(|s|s.index())).collect::<Vec<_>>()),|square|*square,move|square,_|candidate_row(ui,square.get_untracked()))))))
+                    .child(each(move||ui.read(|app|app.session.candidates().iter().filter_map(|p|p.square).collect::<Vec<_>>()),|square|*square,move|square,_|candidate_row(ui,square.get_untracked()))))))
 }
 
-fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
-    let id = format!("candidate-{square}");
+fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
+    let index = square.index();
+    let id = format!("candidate-{index}");
     let focus = focusable(ui, &id, || true, move || ui.action(Action::Cell(square)));
     let focus_id = id;
     let best = computed(move || {
@@ -61,7 +63,7 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
                 .session
                 .candidates()
                 .iter()
-                .find(|p| p.square.is_some_and(|s| s.index() == square));
+                .find(|p| p.square == Some(square));
             candidate.is_some_and(|candidate| {
                 app.session
                     .candidates()
@@ -72,19 +74,15 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
     });
     nsh_base::button()
         .element_ref(&focus)
+        .cursor_pointer()
         .accessibility_label(move || {
             ui.read(|app| {
                 app.session
                     .candidates()
                     .iter()
-                    .find(|p| p.square.is_some_and(|s| s.index() == square))
+                    .find(|p| p.square == Some(square))
                     .map_or_else(SharedString::default, |p| {
-                        format!(
-                            "{} {}",
-                            p.square.expect("candidate has its square"),
-                            display_score(p.score, ScorePrecision::Whole)
-                        )
-                        .into()
+                        format!("{square} {}", display_score(p.score, ScorePrecision::Whole)).into()
                     })
             })
         })
@@ -108,26 +106,22 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
         )
         .hover(|s| s.bg(rgba(0xffffff0d)))
         .on_press(move || {
-            ui.focus(&format!("candidate-{square}"));
+            ui.focus(&format!("candidate-{index}"));
             ui.action(Action::Cell(square));
         })
         .child(
-            text(
-                reversi_core::square::Square::from_u8(square as u8)
-                    .expect("candidate square")
-                    .to_string(),
-            )
-            .w_12()
-            .flex_shrink_0()
-            .font_family("Consolas")
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(move || {
-                if best.get() {
-                    color(ACCENT)
-                } else {
-                    rgba(0xffffffeb)
-                }
-            }),
+            text(square.to_string())
+                .w_12()
+                .flex_shrink_0()
+                .font_family("Consolas")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || {
+                    if best.get() {
+                        color(ACCENT)
+                    } else {
+                        rgba(0xffffffeb)
+                    }
+                }),
         )
         .child(
             text(move || {
@@ -135,7 +129,7 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
                     app.session
                         .candidates()
                         .iter()
-                        .find(|p| p.square.is_some_and(|s| s.index() == square))
+                        .find(|p| p.square == Some(square))
                         .map_or_else(String::new, |p| {
                             display_score(p.score, ScorePrecision::Whole)
                         })
@@ -159,7 +153,7 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
                     app.session
                         .candidates()
                         .iter()
-                        .find(|p| p.square.is_some_and(|s| s.index() == square))
+                        .find(|p| p.square == Some(square))
                         .map_or_else(String::new, |p| p.selectivity.to_string())
                 })
             })
@@ -176,7 +170,7 @@ fn candidate_row(ui: Ui, square: usize) -> impl IntoElement {
                     app.session
                         .candidates()
                         .iter()
-                        .find(|p| p.square.is_some_and(|s| s.index() == square))
+                        .find(|p| p.square == Some(square))
                         .map_or_else(String::new, |p| {
                             let end =
                                 p.pv.match_indices(' ')
@@ -246,6 +240,7 @@ pub(super) fn solver_options(ui: Ui, draft: bool) -> impl IntoElement {
                                 radio()
                                     .element_ref(&focus)
                                     .checked(selected)
+                                    .cursor_pointer()
                                     .style_when(
                                         move || ui.is_focus_visible(&focus_id),
                                         |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
@@ -303,6 +298,7 @@ pub(super) fn solver_options(ui: Ui, draft: bool) -> impl IntoElement {
                             radio()
                                 .element_ref(&focus)
                                 .checked(selected)
+                                .cursor_pointer()
                                 .style_when(
                                     move || ui.is_focus_visible(&focus_id),
                                     |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
@@ -362,6 +358,7 @@ fn pause_button(ui: Ui, searching: Memo<bool>) -> impl IntoElement {
     );
     nsh_base::button()
         .element_ref(&focus)
+        .cursor_pointer()
         .accessibility_label(move || {
             if searching.get() {
                 tr!("stop")

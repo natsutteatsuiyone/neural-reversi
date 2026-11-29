@@ -427,3 +427,207 @@ fn headless_unmounting_board_does_not_panic() -> Result<(), Box<dyn std::error::
     drop(app);
     std::process::exit(UNMOUNTED);
 }
+
+#[test]
+fn headless_hint_level_slider_allows_vertical_navigation() -> Result<(), String> {
+    let _locale = lock_locale();
+    let mut app = Headless::start(headless_config()).map_err(|error| error.to_string())?;
+    wait_for_engine(&mut app, "role:button[Settings]", Duration::from_secs(60))?;
+
+    app.press("role:button[Settings]")?;
+    app.wait_for("text:Hint Level")?;
+    app.run_for(Duration::from_millis(20))?;
+
+    app.press_key("right")?;
+    app.wait_for("text:Lv.1")?;
+    app.run_for(Duration::from_millis(20))?;
+    app.press_key("right")?;
+    app.wait_for("text:Lv.2")?;
+
+    app.press_key("down")?;
+    app.wait_for_gone("text:Lv.2", Duration::from_secs(2))?;
+    app.press_key("right")?;
+    app.wait_for("text:64 MB")?;
+
+    app.press_key("left")?;
+    app.wait_for_gone("text:64 MB", Duration::from_secs(2))?;
+    app.press_key("up")?;
+    app.press_key("right")?;
+    app.wait_for("text:Lv.2")?;
+    app.run_for(Duration::from_millis(20))?;
+
+    app.press_key("up")?;
+    app.wait_for_gone("text:Lv.2", Duration::from_secs(2))?;
+    app.press_key("enter")?;
+    app.wait_for("role:tab[License]")?;
+    Ok(())
+}
+
+#[test]
+fn headless_setup_tab_order_preserves_visual_order_after_switching_tabs() -> Result<(), String> {
+    let _locale = lock_locale();
+    let mut app = Headless::start(headless_config()).map_err(|error| error.to_string())?;
+    wait_for_engine(&mut app, "role:button[New Game]", Duration::from_secs(60))?;
+
+    app.press("role:button[New Game]")?;
+    app.press("role:button[Board Setup]")?;
+    app.wait_for("role:tab[Transcript]")?;
+
+    // Unmount and remount `setup-clear` / `setup-initial` after footer buttons exist.
+    app.press("role:tab[Transcript]")?;
+    app.press("role:tab[Manual]")?;
+    app.wait_for("role:button[Clear]")?;
+
+    // From `setup-tab-manual`: Transcript -> Board -> Grid -> Black -> White -> Clear.
+    for _ in 0..6 {
+        app.press_key("tab")?;
+    }
+    app.press_key("enter")?;
+
+    // Clear stays in the dialog and removes all four initial stones.
+    app.wait_for("role:button[Start Game]")?;
+    app.wait_for("label:D4 Empty")?;
+    app.wait_for("label:E4 Empty")?;
+    Ok(())
+}
+
+#[component]
+fn SettingsLoadErrorApp() -> impl IntoElement {
+    let settings = Settings {
+        game_mode: GameMode::Human,
+        language: Language::English,
+        hash_size: 16,
+        ..Settings::default()
+    };
+    let ui = Ui::with_settings(settings, Some("corrupt settings file".into()), |_| Ok(()));
+    view().relative().size_full().flex_col().child(ui.render())
+}
+
+#[test]
+fn headless_error_notification_survives_opening_and_closing_settings() -> Result<(), String> {
+    let _locale = lock_locale();
+    let mut app = Headless::start(headless_config_with_motion(
+        windowed_root::<SettingsLoadErrorApp>(),
+        true,
+    ))
+    .map_err(|error| error.to_string())?;
+    wait_for_engine(&mut app, "role:button[Settings]", Duration::from_secs(60))?;
+    app.wait_for("text:corrupt settings file")?;
+
+    app.press("role:button[Settings]")?;
+    app.wait_for("text:Language")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("text:Language", Duration::from_secs(2))?;
+    assert!(app.screen().matches("text:corrupt settings file")?);
+
+    app.press("role:button[Close]")?;
+    app.wait_for_gone("text:corrupt settings file", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[component]
+fn RapidFlipTestApp() -> impl IntoElement {
+    let settings = Settings {
+        game_mode: GameMode::Human,
+        language: Language::English,
+        hash_size: 16,
+        ..Settings::default()
+    };
+    let ui = Ui::with_settings(settings, None, |_| Ok(()));
+    let second_played = signal(false);
+    let first_played = computed(move || ui.read(|app| app.session.game().history.len() == 1));
+    effect(move || {
+        if first_played.get() {
+            set_timeout(Duration::from_millis(120), move || {
+                ui.action(super::Action::Cell(reversi_core::square::Square::C3));
+                second_played.set(true);
+            });
+        }
+    });
+    view()
+        .relative()
+        .size_full()
+        .flex_col()
+        .child(ui.render())
+        .child(when(
+            move || second_played.get(),
+            || {
+                view()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .size(px(1.))
+                    .pointer_events(PointerEvents::None)
+                    .test_id("test-second-played")
+            },
+        ))
+}
+
+#[test]
+fn headless_rapid_second_move_cancels_previous_flip_animation() -> Result<(), String> {
+    let _locale = lock_locale();
+    let mut app = Headless::start(headless_config_with_motion(
+        windowed_root::<RapidFlipTestApp>(),
+        false,
+    ))
+    .map_err(|error| error.to_string())?;
+    wait_for_engine(&mut app, "role:button[New Game]", Duration::from_secs(60))?;
+
+    let (images, updates) = mpsc::channel();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::Image { id, source, .. } = item {
+                images.send((*id, source.clone())).unwrap();
+            }
+        }
+    });
+
+    // Move 1 (Black D3) flips D4 White -> Black; 120ms later Move 2 (White C3)
+    // flips D4 Black -> White while Move 1's 400ms flip is still in flight.
+    app.press("id:board-cell-19")?;
+    app.wait_for("id:test-second-played")?;
+    app.run_for(Duration::from_millis(450))?;
+
+    let d4 = disc_image(&app, "id:board-cell-27")?;
+    let colors: Vec<&str> = updates
+        .try_iter()
+        .filter(|(id, _)| *id == d4.id)
+        .filter_map(|(_, source)| {
+            let data = source?.data?;
+            if data.bytes() == include_bytes!("../../assets/board/disc-black.png") {
+                Some("black")
+            } else if data.bytes() == include_bytes!("../../assets/board/disc-white.png") {
+                Some("white")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        colors.last().copied(),
+        Some("white"),
+        "D4 did not finish flipping to White: {colors:?}"
+    );
+    // Once Move 2 flips D4 from Black to White, a stale Move 1 task must never
+    // oscillate it back to Black.
+    let first_black = colors
+        .iter()
+        .position(|&c| c == "black")
+        .ok_or_else(|| format!("expected D4 to show Black at start of Move 2: {colors:?}"))?;
+    let flipped_to_white = colors[first_black..]
+        .iter()
+        .position(|&c| c == "white")
+        .ok_or_else(|| format!("expected D4 to flip to White during Move 2: {colors:?}"))?;
+    assert!(
+        colors[first_black + flipped_to_white..]
+            .iter()
+            .all(|&c| c == "white"),
+        "stale first-move animation oscillated D4 back to Black: {colors:?}"
+    );
+    assert!(
+        (d4.bounds.size.height.0 - d4.bounds.size.width.0).abs() < 0.01,
+        "expected D4 flip to settle circular, got {:?}",
+        d4.bounds.size
+    );
+    Ok(())
+}

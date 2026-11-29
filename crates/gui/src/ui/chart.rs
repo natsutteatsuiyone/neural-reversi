@@ -74,6 +74,18 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
         .border_1()
         .border_color(rgba(0xffffff1a))
         .bg(rgba(0xffffff0d))
+        .style_when(
+            move || {
+                ui.read(|app| {
+                    app.analysis_view.hover.is_some()
+                        && !matches!(
+                            app.session.activity(),
+                            Some(Activity::Move | Activity::Analysis)
+                        )
+                })
+            },
+            |s| s.cursor_pointer(),
+        )
         .on_layout(move |bounds: &Bounds<Points>| chart_size.set(bounds.size))
         .on_mouse_move(move |event: &MouseEvent| {
             let plot_width = (chart_size.get_untracked().width.0 - 70.).max(1.);
@@ -382,9 +394,11 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                                                 }
                                             });
                                         score.map_or_else(String::new, |score| {
+                                            let Some(square) = record.square else {
+                                                return String::new();
+                                            };
                                             format!(
-                                                "{}: {}",
-                                                record.square.expect("chart only includes moves"),
+                                                "{square}: {}",
                                                 display_score(score, ScorePrecision::Tenth)
                                             )
                                         })

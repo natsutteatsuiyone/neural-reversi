@@ -12,6 +12,9 @@ use super::{ACCENT, Action, BACKGROUND, GOLD, Modal, PANEL, SECONDARY, Ui, color
 use crate::settings::Language;
 
 pub(super) fn render_header(ui: Ui) -> impl IntoElement {
+    let wide_pad = computed(|| super::current_viewport().width.0 >= 640.);
+    let hide_labels = computed(|| super::current_viewport().width.0 <= 420.);
+    let show_hint_label = computed(|| super::current_viewport().width.0 > 520.);
     view()
         .h(px(48.))
         .min_h(px(48.))
@@ -19,13 +22,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_between()
-        .px(move || {
-            px(if ui.read(|app| app.viewport.width.0) >= 640. {
-                16.
-            } else {
-                12.
-            })
-        })
+        .px(move || px(if wide_pad.get() { 16. } else { 12. }))
         .bg(color(PANEL))
         .border_b_1()
         .border_color(rgba(0xffffff1a))
@@ -40,7 +37,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                         "new-game",
                         "play.svg",
                         move || {
-                            if ui.read(|app| app.viewport.width.0) <= 420. {
+                            if hide_labels.get() {
                                 "".into()
                             } else {
                                 tr!("new_game")
@@ -57,7 +54,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                         "solver",
                         "calculator.svg",
                         move || {
-                            if ui.read(|app| app.viewport.width.0) <= 420. {
+                            if hide_labels.get() {
                                 "".into()
                             } else {
                                 tr!("solver")
@@ -123,6 +120,10 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                                 .disabled(move || {
                                     ui.read(|app| app.session.live_position().game_over())
                                 })
+                                .style_when(
+                                    move || ui.read(|app| !app.session.live_position().game_over()),
+                                    |s| s.cursor_pointer(),
+                                )
                                 .on_change(move |_: &bool| {
                                     ui.focus("hint-control");
                                     ui.action(Action::Hint);
@@ -151,15 +152,12 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                                         .bg(color(BACKGROUND))
                                         .checked(|s| s.translate_x(px(14.)))
                                 })
-                                .child(when(
-                                    move || ui.read(|app| app.viewport.width.0) > 520.,
-                                    move || {
-                                        single_line_text(move || tr!("hint"), DIALOG_LINE_HEIGHT)
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgba(0xffffff99))
-                                    },
-                                )),
+                                .child(when(show_hint_label, move || {
+                                    single_line_text(move || tr!("hint"), DIALOG_LINE_HEIGHT)
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgba(0xffffff99))
+                                })),
                         ),
                 )
                 .child(settings_menu(ui))
@@ -219,6 +217,7 @@ fn settings_contents(ui: Ui) -> impl IntoElement {
             menu_item()
                 .element_ref(&reference)
                 .close_on_select(false)
+                .cursor_pointer()
                 .h(px(DIALOG_LINE_HEIGHT + 8.))
                 .px_1p5()
                 .rounded(px(8.))
@@ -347,6 +346,7 @@ fn section(
     menu_item()
         .element_ref(&reference)
         .close_on_select(false)
+        .cursor_pointer()
         .h(px(DIALOG_LINE_HEIGHT + 8.))
         .px_1p5()
         .rounded(px(8.))
@@ -403,6 +403,7 @@ fn choice(
     let ring_id = id.to_owned();
     menu_item()
         .element_ref(&reference)
+        .cursor_pointer()
         .h(px(DIALOG_LINE_HEIGHT + 8.))
         .relative()
         .flex_row()
@@ -458,6 +459,14 @@ pub(super) fn focused_key(ui: Ui, key: &str) -> bool {
     }
     const SECTIONS: [&str; 3] = ["menu-hint", "menu-hash", "menu-language"];
     match key {
+        "up" | "down" if ui.is_focused("slider-hint-level") => {
+            ui.action(Action::MenuSection(None));
+            ui.focus(if key == "up" {
+                "menu-about"
+            } else {
+                "menu-hash"
+            });
+        }
         "up" => ui.focus_step(true),
         "down" => ui.focus_step(false),
         "left" => {

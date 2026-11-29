@@ -191,6 +191,7 @@ fn player_color(ui: Ui, disc: PlayerColor, mode: GameMode, id: &'static str) -> 
         .element_ref(&reference)
         .checked(move || ui.read(|a| a.draft.game_mode == mode))
         .accessibility_label(move || Some(ui.read(|a| a.color(disc))))
+        .cursor_pointer()
         .on_change(move |checked: &bool| {
             if *checked {
                 ui.focus(id);

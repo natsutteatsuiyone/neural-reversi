@@ -53,6 +53,12 @@ impl Notification {
         };
     }
 
+    pub(super) fn clear_transient(&mut self) {
+        if !self.is_dismissible() {
+            self.clear();
+        }
+    }
+
     pub(super) fn show_error(&mut self, message: String, description: String) {
         let height = if self.is_visible() {
             self.height
@@ -127,15 +133,13 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
             let visible = animated_value(0.);
             let offset = animated_value(0.);
             let generation = stored(None::<u64>);
-            let width = computed(move || {
-                ui.read(|app| {
-                    let width = app.viewport.width.0;
-                    if width <= 600. {
-                        (width - 32.).max(0.)
-                    } else {
-                        356.
-                    }
-                })
+            let width = computed(|| {
+                let width = super::current_viewport().width.0;
+                if width <= 600. {
+                    (width - 32.).max(0.)
+                } else {
+                    356.
+                }
             });
             let transition = computed(move || {
                 ui.read(|app| {
@@ -172,14 +176,12 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                 .left(percentage(0.5))
                 .ml(move || px(-width.get() * 0.5))
                 .w(move || px(width.get()))
-                .top(move || {
-                    px(ui.read(|app| {
-                        if app.viewport.width.0 <= 600. {
-                            16.
-                        } else {
-                            24.
-                        }
-                    }))
+                .top(|| {
+                    px(if super::current_viewport().width.0 <= 600. {
+                        16.
+                    } else {
+                        24.
+                    })
                 })
                 .bind_opacity(&visible)
                 .bind_translate_y(&offset)
@@ -275,6 +277,7 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                                 button()
                                     .element_ref(&focus)
                                     .accessibility_label(move || Some(tr!("close")))
+                                    .cursor_pointer()
                                     .size_6()
                                     .flex_shrink_0()
                                     .items_center()

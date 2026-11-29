@@ -67,16 +67,14 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
         .overflow_hidden()
         .rounded(px(14.))
         .w(move || {
-            ui.read(|a| {
-                let width = a.viewport.width.0;
-                px(if width < 640. {
-                    (width - 32.).max(0.)
-                } else {
-                    preferred.min(width)
-                })
+            let width = super::current_viewport().width.0;
+            px(if width < 640. {
+                (width - 32.).max(0.)
+            } else {
+                preferred.min(width)
             })
         })
-        .max_h(move || ui.read(|a| px((a.viewport.height.0 - 32.).max(0.))))
+        .max_h(move || px((super::current_viewport().height.0 - 32.).max(0.)))
         .bg(color(PANEL))
         .shadow([BoxShadow {
             offset_x: px(0.),
@@ -108,6 +106,7 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
                 Action::Close,
                 || true,
             )
+            .accessibility_label(move || Some(tr!("close")))
             .absolute()
             .top(px(8.))
             .right(px(8.)),
@@ -228,6 +227,7 @@ pub(super) fn dialog_tab(
         .element_ref(&reference)
         .accessibility_label(move || Some(label.get()))
         .selected(selected)
+        .cursor_pointer()
         .group()
         .on_press(move || {
             ui.focus(id);
@@ -319,6 +319,7 @@ pub(super) fn dialog_button(
         .element_ref(&reference)
         .accessibility_label(move || Some(label.get()))
         .disabled(move || !enabled.get())
+        .style_when(move || enabled.get(), |s| s.cursor_pointer())
         .group()
         .on_press(activate)
         .h(px(32.))

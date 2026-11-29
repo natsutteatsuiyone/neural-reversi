@@ -1,10 +1,11 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use nsh_core::element::desktop::{self, current_window};
+use nsh_core::element::desktop;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use reversi_core::player_color::PlayerColor;
+use reversi_core::square::Square;
 
 use crate::engine::EngineError;
 use crate::game::PlayError;
@@ -93,7 +94,7 @@ enum Action {
     Turn(PlayerColor),
     ClearBoard,
     InitialBoard,
-    Cell(usize),
+    Cell(Square),
     Chart(bool),
     Slider(SliderKind, f32),
     SetupTranscript(String),
@@ -122,7 +123,6 @@ struct ReversiApp {
     setup_cursor: usize,
     compact_layout: bool,
     compact_analysis_open: bool,
-    viewport: Size<Points>,
 }
 
 #[derive(Clone)]
@@ -204,7 +204,6 @@ impl Ui {
                 setup_cursor: 0,
                 compact_layout: viewport.width.0 < 1024.,
                 compact_analysis_open: false,
-                viewport,
             }),
             changed: signal(0),
             locale_revision,
@@ -267,13 +266,19 @@ impl Ui {
         let entries = self
             .focus_registry
             .with(|registry| registry.entries.clone());
-        let entries: Vec<_> = entries
+        let mut entries: Vec<_> = entries
             .into_iter()
             .filter(|entry| entry.scope == scope && (entry.enabled)())
             .collect();
         if entries.is_empty() {
             return;
         }
+        self.app.with(|app| {
+            entries.sort_by_key(|entry| {
+                let (group, sub) = focus_order(&entry.id, app);
+                (group, sub, entry.token)
+            });
+        });
         let current = self.focused.get_untracked();
         let index = entries
             .iter()
@@ -373,6 +378,7 @@ impl Ui {
                 KeyOptions {
                     when: When::NotEditing,
                     repeat: true,
+                    over_focused: true,
                     ..Default::default()
                 },
                 move |key| {
@@ -421,9 +427,10 @@ impl Ui {
 }
 
 pub(super) fn current_viewport() -> Size<Points> {
-    current_window()
-        .state()
-        .map_or_else(window, |state| state.content_bounds.size)
+    // Use `window()` rather than `current_window().state()`: on Windows, window state
+    // reports are suppressed while dragging a resize border and debounced afterward,
+    // whereas `window()` updates on every `WM_SIZE`.
+    window()
 }
 
 #[component]
@@ -440,19 +447,21 @@ impl Ui {
         let ui = self;
         ui.bind_keys();
         set_interval(Duration::from_millis(40), move || ui.tick());
+        let compact = computed(|| current_viewport().width.0 < 1024.);
         effect(move || {
-            let viewport = current_viewport();
-            ui.update(|app| {
-                let was_open = app.analysis_open();
-                app.viewport = viewport;
-                app.compact_layout = viewport.width.0 < 1024.;
-                if !app.compact_layout {
-                    app.compact_analysis_open = false;
-                }
-                if was_open && !app.analysis_open() {
-                    app.analysis_view.close();
-                }
-            });
+            let is_compact = compact.get();
+            if ui.app.with(|app| app.compact_layout != is_compact) {
+                ui.update(|app| {
+                    let was_open = app.analysis_open();
+                    app.compact_layout = is_compact;
+                    if !is_compact {
+                        app.compact_analysis_open = false;
+                    }
+                    if was_open && !app.analysis_open() {
+                        app.analysis_view.close();
+                    }
+                });
+            }
         });
         layout::render(ui)
     }
@@ -467,6 +476,7 @@ pub fn run() -> impl std::process::Termination {
     use nsh_platform_windows as platform;
 
     let root = platform::Root::of::<App>()
+        .appearance(nsh_core::platform::Appearance::Dark)
         .font(include_bytes!("../assets/fonts/NotoSans-Regular.ttf").as_slice())
         .tokens(
             nsh_base::Theme::from_json(theme::TOKENS)
@@ -483,6 +493,95 @@ pub fn run() -> impl std::process::Termination {
             ..Default::default()
         },
     )
+}
+
+fn focus_order(id: &str, app: &ReversiApp) -> (u16, usize) {
+    match id {
+        // Main window
+        "new-game" => (10, 0),
+        "solver" => (11, 0),
+        "hint-control" => (12, 0),
+        "settings" => (13, 0),
+        "notification-close" => (15, 0),
+        "board-grid" => (20, 0),
+        "ai-control-black" => (30, 0),
+        "ai-control-white" => (31, 0),
+        "copy" => (32, 0),
+        "history-first" => (33, 0),
+        "undo" => (34, 0),
+        "redo" => (35, 0),
+        "history-last" => (36, 0),
+        "ai-resume" => (41, 0),
+        "solver-exit" => (50, 0),
+        "solver-back" => (51, 0),
+        "solver-pause" => (52, 0),
+        "solver-multi-false" => (60, 0),
+        "solver-multi-true" => (61, 0),
+        "analysis-panel" => (80, 0),
+        "log-tab" => (81, 0),
+        "chart-tab" => (82, 0),
+        "analysis-level" => (83, 0),
+        "slider-analysis-level" => (84, 0),
+        "analyze" => (85, 0),
+        // Modals
+        "mode-ai" | "setup-tab-manual" | "menu-hint" | "license-main" => (10, 0),
+        "mode-human" | "setup-tab-transcript" | "license-third-party" => (11, 0),
+        "slider-hint-level" => (11, 0),
+        "setup-tab-board" => (12, 0),
+        "game-color-black" | "setup-grid" | "menu-hash" => (20, 0),
+        "game-color-white" => (21, 0),
+        "timed-mode" | "setup-transcript-input" | "menu-language" => (30, 0),
+        "level-mode" | "setup-board-input" | "menu-language-auto" => (31, 0),
+        "menu-language-english" => (32, 0),
+        "menu-language-japanese" => (33, 0),
+        "slider-game-time" | "slider-ai-level" | "setup-turn-black" | "menu-about" => (40, 0),
+        "setup-turn-white" => (41, 0),
+        "setup-clear" => (50, 0),
+        "setup-initial" => (51, 0),
+        "draft-multi-false" => (70, 0),
+        "draft-multi-true" => (71, 0),
+        "modal-cancel" | "modal-close" => (90, 0),
+        "new-position" | "setup-back" => (91, 0),
+        "modal-start" => (92, 0),
+        _ => {
+            if let Some(index) = id.strip_prefix("history-").and_then(|s| s.parse().ok()) {
+                let group = if index < app.session.game().cursor {
+                    40
+                } else {
+                    42
+                };
+                return (group, index);
+            }
+            if let Some(index) = id
+                .strip_prefix("solver-selectivity-")
+                .and_then(|s| s.parse().ok())
+            {
+                return (55, index);
+            }
+            if let Some(index) = id
+                .strip_prefix("draft-selectivity-")
+                .and_then(|s| s.parse().ok())
+            {
+                return (65, index);
+            }
+            if let Some(size) = id.strip_prefix("hash-size-").and_then(|s| s.parse().ok()) {
+                return (21, size);
+            }
+            if let Some(square) = id
+                .strip_prefix("candidate-")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                let rank = app
+                    .session
+                    .candidates()
+                    .iter()
+                    .position(|candidate| candidate.square.is_some_and(|s| s.index() == square))
+                    .unwrap_or(square);
+                return (70, rank);
+            }
+            (u16::MAX, 0)
+        }
+    }
 }
 
 fn startup_game_mode(mode: GameMode) -> GameMode {

@@ -4,6 +4,7 @@ use nsh_core::prelude::*;
 use reversi_core::board::Board;
 use reversi_core::disc::Disc;
 use reversi_core::player_color::PlayerColor;
+use reversi_core::square::Square;
 
 use super::dialogs::{dialog_button, dialog_error, dialog_label, dialog_tab, dialog_tabs};
 use super::widgets::{flat_stone, focusable, move_board_cursor};
@@ -303,21 +304,17 @@ fn setup_input(ui: Ui, tab: SetupTab) -> View {
                 .rounded(px(8.))
                 .font_family("Consolas")
                 .text_size(move || {
-                    ui.read(|a| {
-                        px(if transcript && a.viewport.width.0 < 768. {
-                            13.
-                        } else {
-                            12.
-                        })
+                    px(if transcript && super::current_viewport().width.0 < 768. {
+                        13.
+                    } else {
+                        12.
                     })
                 })
                 .line_height(move || {
-                    ui.read(|a| {
-                        px(if transcript && a.viewport.width.0 < 768. {
-                            19.5
-                        } else {
-                            12. * 20. / 14.
-                        })
+                    px(if transcript && super::current_viewport().width.0 < 768. {
+                        19.5
+                    } else {
+                        12. * 20. / 14.
                     })
                 })
                 .text_color(rgba(0xffffffeb))
@@ -344,6 +341,7 @@ fn turn_control(ui: Ui, disc: PlayerColor, id: &'static str) -> impl IntoElement
         .element_ref(&reference)
         .checked(selected)
         .disabled(read_only)
+        .style_when(move || !read_only.get(), |s| s.cursor_pointer())
         .accessibility_label(move || Some(ui.read(|a| a.color(disc))))
         .on_change(move |checked: &bool| {
             if *checked {
@@ -425,26 +423,33 @@ fn turn_control(ui: Ui, disc: PlayerColor, id: &'static str) -> impl IntoElement
 }
 
 fn render_setup_board(ui: Ui) -> View {
-    let scale = pixel_ratio();
-    let border = scale.floor().max(1.) / scale;
-    let side = 228. + 2. * border;
-    let step = side / 8.;
+    let border = computed(|| {
+        let scale = pixel_ratio();
+        scale.floor().max(1.) / scale
+    });
+    let side = computed(move || 228. + 2. * border.get());
+    let step = computed(move || side.get() / 8.);
     let reference = focusable(
         ui,
         "setup-grid",
         move || ui.read(|a| a.setup.tab == SetupTab::Manual),
-        move || ui.action(Action::Cell(ui.read(|a| a.setup_cursor))),
+        move || {
+            let cursor = ui.read(|a| a.setup_cursor);
+            let square = Square::from_u8(cursor as u8).expect("setup cursor is a valid square");
+            ui.action(Action::Cell(square));
+        },
     );
     let mut frame = view()
         .absolute()
         .left(px(20.))
         .top(px(16.))
-        .size(px(side))
+        .size(move || px(side.get()))
         .rounded(px(8.))
-        .border(px(border))
+        .border(move || px(border.get()))
         .border_color(color(0x143d2e))
         .bg(color(0x1a4d3a));
     for index in 0..64 {
+        let square = Square::from_u8(index as u8).expect("board index is a valid square");
         let manual = move || ui.read(|a| a.setup.tab == SetupTab::Manual);
         frame = frame.child(
             view()
@@ -468,9 +473,10 @@ fn render_setup_board(ui: Ui) -> View {
                 .items_center()
                 .justify_center()
                 .bg(color(0x236b4e))
-                .border_r(px(border))
-                .border_b(px(border))
+                .border_r(move || px(border.get()))
+                .border_b(move || px(border.get()))
                 .border_color(color(0x1a4d3a))
+                .style_when(manual, |s| s.cursor_pointer())
                 .style_when(
                     move || {
                         ui.is_focus_visible("setup-grid") && ui.read(|a| a.setup_cursor == index)
@@ -490,7 +496,7 @@ fn render_setup_board(ui: Ui) -> View {
                     if manual() {
                         ui.update(|a| a.setup_cursor = index);
                         ui.focus("setup-grid");
-                        ui.action(Action::Cell(index));
+                        ui.action(Action::Cell(square));
                     }
                 })
                 .child(when(
@@ -509,8 +515,8 @@ fn render_setup_board(ui: Ui) -> View {
         .label(move || tr!("board_setup"))
         .accessibility_description(move || tr!("manual_help"))
         .relative()
-        .w(px(20. + side))
-        .h(px(16. + side))
+        .w(move || px(20. + side.get()))
+        .h(move || px(16. + side.get()))
         .flex_shrink_0()
         .child(frame);
     for (index, (column, row)) in ["A", "B", "C", "D", "E", "F", "G", "H"]
@@ -518,31 +524,29 @@ fn render_setup_board(ui: Ui) -> View {
         .zip(["1", "2", "3", "4", "5", "6", "7", "8"])
         .enumerate()
     {
-        let label = |label: &'static str, width: f32, height: f32| {
-            view()
-                .absolute()
-                .w(px(width))
-                .h(px(height))
-                .items_center()
-                .justify_center()
-                .child(
-                    text(label)
-                        .font_family("Noto Sans")
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(11.))
-                        .text_color(color(SECONDARY)),
-                )
+        let label = |label: &'static str| {
+            view().absolute().items_center().justify_center().child(
+                text(label)
+                    .font_family("Noto Sans")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(11.))
+                    .text_color(color(SECONDARY)),
+            )
         };
         board = board
             .child(
-                label(column, step, 16.)
-                    .left(px(20. + index as f32 * step))
+                label(column)
+                    .w(move || px(step.get()))
+                    .h(px(16.))
+                    .left(move || px(20. + index as f32 * step.get()))
                     .top(px(0.)),
             )
             .child(
-                label(row, 20., step)
+                label(row)
+                    .w(px(20.))
+                    .h(move || px(step.get()))
                     .left(px(0.))
-                    .top(px(16. + index as f32 * step)),
+                    .top(move || px(16. + index as f32 * step.get())),
             );
     }
     board

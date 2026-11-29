@@ -18,6 +18,7 @@ use crate::session::Activity;
 
 const TOTAL_SIZE: f32 = 9.5;
 const BOARD_SIZE: f32 = 8.;
+const RIM_CELLS: f32 = (TOTAL_SIZE - BOARD_SIZE) / 2.;
 const FRAME_WIDTH: f32 = 0.15;
 const BOARD_GRID: u32 = 0x042c1a;
 
@@ -154,27 +155,37 @@ fn presentation(app: &ReversiApp) -> BoardPresentation {
 pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
     let state = computed(move || ui.read(presentation));
     let cell_side = computed(move || side.get() / TOTAL_SIZE);
-    let rim = computed(move || (side.get() - cell_side.get() * BOARD_SIZE) / 2.);
     let groove =
         computed(move || (cell_side.get() * 0.03 * pixel_ratio()).round().max(1.) / pixel_ratio());
-    let diameter =
-        computed(move || (cell_side.get() * 0.84 * pixel_ratio()).round() / pixel_ratio());
+    // Quantize disc and font sizes to whole points so discs stay circular under Taffy's
+    // per-axis edge rounding and avoid redundant updates on sub-pixel resizes.
+    let disc_size = computed(move || (cell_side.get() * 0.8).round());
     let ring = computed(move || (cell_side.get() * 0.05 * pixel_ratio()).round() / pixel_ratio());
+    let score_font = computed(move || (cell_side.get() * 0.34).clamp(11., 18.).round());
+    let label_font = computed(move || (cell_side.get() * 0.3).round());
     let progress = signal(1_f32);
     let motion_trigger =
         computed(move || state.with(|state| (state.last_key, state.motion.is_some())));
     let identity = stored(None::<(Position, usize)>);
+    let animation_generation = stored(0_u64);
     // Shadow blur and spread are not channels of NSH's native animation graph.
     effect(move || {
         let (key, animate) = motion_trigger.get();
         if identity.get() != key {
             identity.replace(key);
+            let generation = animation_generation.with(|current| {
+                *current = current.wrapping_add(1);
+                *current
+            });
             if animate && key.is_some() && !reduce_motion() {
                 let begin = nsh_core::time::now();
                 progress.set(0.);
                 spawn(async move {
                     loop {
                         next_frame().await;
+                        if animation_generation.get() != generation {
+                            break;
+                        }
                         if reduce_motion() {
                             progress.set(1.);
                             break;
@@ -194,6 +205,7 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 progress.set(1.);
             }
         } else if !animate || reduce_motion() {
+            animation_generation.with(|current| *current = current.wrapping_add(1));
             progress.set(1.);
         }
     });
@@ -215,23 +227,27 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
         .accessibility_description(move || tr!("board_keyboard_help"))
         .w(move || layout_px(side.get()))
         .h(move || layout_px(side.get()));
+    let frame_inset = (RIM_CELLS - FRAME_WIDTH) / TOTAL_SIZE;
+    let frame_span = (BOARD_SIZE + FRAME_WIDTH * 2.) / TOTAL_SIZE;
     board = board.child(
         view()
             .absolute()
-            .left(move || layout_px(rim.get() - cell_side.get() * FRAME_WIDTH))
-            .top(move || layout_px(rim.get() - cell_side.get() * FRAME_WIDTH))
-            .w(move || layout_px(cell_side.get() * (BOARD_SIZE + FRAME_WIDTH * 2.)))
-            .h(move || layout_px(cell_side.get() * (BOARD_SIZE + FRAME_WIDTH * 2.)))
+            .left(percentage(frame_inset))
+            .top(percentage(frame_inset))
+            .w(percentage(frame_span))
+            .h(percentage(frame_span))
             .bg(color(0x010102))
             .border(move || stroke_px(cell_side.get() * 0.01))
             .border_color(color(0x040407)),
     );
+    let field_inset = RIM_CELLS / TOTAL_SIZE;
+    let field_span = BOARD_SIZE / TOTAL_SIZE;
     let mut cells = view()
         .absolute()
-        .left(move || layout_px(rim.get()))
-        .top(move || layout_px(rim.get()))
-        .w(move || layout_px(cell_side.get() * BOARD_SIZE))
-        .h(move || layout_px(cell_side.get() * BOARD_SIZE))
+        .left(percentage(field_inset))
+        .top(percentage(field_inset))
+        .w(percentage(field_span))
+        .h(percentage(field_span))
         .child(
             image(assets::image("board/felt.png"))
                 .absolute()
@@ -240,11 +256,13 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 .object_fit(ResizeMode::Stretch),
         );
     for line in 0..=8 {
+        let fraction = line as f32 / BOARD_SIZE;
         cells = cells
             .child(
                 view()
                     .absolute()
-                    .left(move || layout_px(line as f32 * cell_side.get() - groove.get() / 2.))
+                    .left(percentage(fraction))
+                    .ml(move || layout_px(-groove.get() / 2.))
                     .top_0()
                     .w(move || layout_px(groove.get()))
                     .h_full()
@@ -254,26 +272,29 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 view()
                     .absolute()
                     .left_0()
-                    .top(move || layout_px(line as f32 * cell_side.get() - groove.get() / 2.))
+                    .top(percentage(fraction))
+                    .mt(move || layout_px(-groove.get() / 2.))
                     .w_full()
                     .h(move || layout_px(groove.get()))
                     .bg(color(BOARD_GRID)),
             );
     }
+    let star_span = 0.12 / BOARD_SIZE;
     for row in [2., 6.] {
         for column in [2., 6.] {
             cells = cells.child(
                 view()
                     .absolute()
-                    .left(move || layout_px((column - 0.06) * cell_side.get()))
-                    .top(move || layout_px((row - 0.06) * cell_side.get()))
-                    .w(move || layout_px(cell_side.get() * 0.12))
-                    .h(move || layout_px(cell_side.get() * 0.12))
+                    .left(percentage((column - 0.06) / BOARD_SIZE))
+                    .top(percentage((row - 0.06) / BOARD_SIZE))
+                    .w(percentage(star_span))
+                    .h(percentage(star_span))
                     .rounded_full()
                     .bg(color(0x1a1a1a)),
             );
         }
     }
+    let cell_pct = 1. / BOARD_SIZE;
     for index in 0..64 {
         let cell = computed(move || state.with(|state| state.cells[index].clone()));
         let clickable = move || state.with(|state| state.playable && state.cells[index].legal);
@@ -303,10 +324,10 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 selected: ui.is_focused("board-grid") && ui.read(|app| app.board_cursor == index),
                 ..AccessibilityState::default()
             })
-            .left(move || layout_px((index % 8) as f32 * cell_side.get()))
-            .top(move || layout_px((index / 8) as f32 * cell_side.get()))
-            .w(move || layout_px(cell_side.get()))
-            .h(move || layout_px(cell_side.get()))
+            .left(percentage((index % 8) as f32 / BOARD_SIZE))
+            .top(percentage((index / 8) as f32 / BOARD_SIZE))
+            .w(percentage(cell_pct))
+            .h(percentage(cell_pct))
             .items_center()
             .justify_center()
             .focusable(false)
@@ -321,16 +342,17 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 if clickable() {
                     ui.update(|app| app.board_cursor = index);
                     ui.focus("board-grid");
-                    ui.action(Action::Cell(index));
+                    ui.action(Action::Cell(square));
                 } else if state.with(|state| state.ai_waiting) {
                     ui.update(ReversiApp::show_ai_paused_hint);
                 }
             });
+        // disc must remain the first child of each cell
         let disc = view()
             .relative()
             .flex_shrink_0()
             .rounded_full()
-            .w(move || layout_px(diameter.get()))
+            .w(move || px(disc_size.get()))
             .h(move || {
                 let after = cell.with(|cell| cell.disc);
                 let before =
@@ -340,32 +362,41 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                     .map_or(1., |_| {
                         (std::f32::consts::PI * progress.get()).cos().abs().max(0.1)
                     });
-                layout_px(diameter.get() * scale)
+                px(disc_size.get() * scale)
             })
             .style_when(
                 move || cell.with(|cell| cell.disc == Disc::Empty),
                 |style| style.hidden(),
             )
             .style_with(move |style| {
-                let side = cell_side.get();
                 let dropping = state.with(|state| {
                     state
                         .motion
                         .is_some_and(|(_, _, before)| before.cell(index) == Disc::Empty)
                 });
-                let height = if dropping {
-                    (1. - progress.get()).powi(3) * side * 0.12
+                let lift = if dropping {
+                    (1. - progress.get()).powi(3) * 6.
                 } else {
                     0.
                 };
-                style.shadow([BoxShadow {
-                    offset_x: px(-side * 0.04 - height),
-                    offset_y: px(-side * 0.03 - height),
-                    blur: px(side * 0.035 + height * 0.4),
-                    spread: px(-side * 0.025),
-                    color: color(0x000000).opacity(77. / 255.).into(),
-                    inset: false,
-                }])
+                style.shadow([
+                    BoxShadow {
+                        offset_x: px(0.),
+                        offset_y: px(1.),
+                        blur: px(1.8 + lift * 0.2),
+                        spread: px(0.),
+                        color: color(0x000000).opacity(0.42).into(),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        offset_x: px(1.4 + lift),
+                        offset_y: px(2.6 + lift),
+                        blur: px(4.5 + lift * 0.45),
+                        spread: px(-0.8),
+                        color: color(0x000000).opacity(0.36).into(),
+                        inset: false,
+                    },
+                ])
             })
             .child(
                 image(move || {
@@ -409,7 +440,7 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                                     .unwrap_or_default()
                             })
                         })
-                        .text_size(move || px((cell_side.get() * 0.34).clamp(11., 18.)))
+                        .text_size(move || px(score_font.get()))
                         .line_height(nsh_core::LineHeight::Multiple(1.4))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || {
@@ -427,7 +458,7 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                         }),
                     )
                     .child(
-                        search_bar(cell_side, move || {
+                        search_bar(move || {
                             cell.with(|cell| {
                                 cell.candidate
                                     .as_ref()
@@ -451,8 +482,8 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                 view()
                     .rounded_full()
                     .bg(color(0xffffff).opacity(77. / 255.))
-                    .w(move || layout_px(cell_side.get() * 0.26))
-                    .h(move || layout_px(cell_side.get() * 0.26))
+                    .w(percentage(0.26))
+                    .h(percentage(0.26))
                     .style_when(
                         move || {
                             !state.with(|state| {
@@ -469,7 +500,10 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
             .child(
                 view()
                     .absolute()
-                    .mt(px(2.))
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .pt(px(2.))
                     .style_when(
                         move || {
                             !state.with(|state| {
@@ -481,15 +515,15 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
                         },
                         |style| style.hidden(),
                     )
-                    .child(search_bar(cell_side, || 0.)),
+                    .child(search_bar(|| 0.)),
             )
             .child(
                 view()
                     .absolute()
                     .rounded_full()
                     .border_color(color(GOLD))
-                    .w(move || layout_px(diameter.get() + 2. * ring.get()))
-                    .h(move || layout_px(diameter.get() + 2. * ring.get()))
+                    .w(percentage(0.9))
+                    .h(percentage(0.9))
                     .border(move || stroke_px(ring.get()))
                     .style_when(move || !cell.with(|cell| cell.last), |style| style.hidden()),
             )
@@ -515,36 +549,40 @@ pub(super) fn render_board(ui: Ui, side: Memo<f32>) -> View {
         cells = cells.child(element);
     }
     board = board.child(cells);
+    let cell_fraction = 1. / TOTAL_SIZE;
+    let label_offset = (RIM_CELLS - 0.65) / TOTAL_SIZE;
+    let label_span = 0.3 / TOTAL_SIZE;
     for (index, (column, row)) in ["A", "B", "C", "D", "E", "F", "G", "H"]
         .into_iter()
         .zip(["1", "2", "3", "4", "5", "6", "7", "8"])
         .enumerate()
     {
+        let offset = (RIM_CELLS + index as f32) / TOTAL_SIZE;
         board = board
             .child(
                 board_label()
-                    .left(move || layout_px(rim.get() + index as f32 * cell_side.get()))
-                    .top(move || layout_px(rim.get() - cell_side.get() * 0.65))
-                    .w(move || layout_px(cell_side.get()))
-                    .h(move || layout_px(cell_side.get() * 0.3))
+                    .left(percentage(offset))
+                    .top(percentage(label_offset))
+                    .w(percentage(cell_fraction))
+                    .h(percentage(label_span))
                     .child(
                         text(column)
                             .font_family("Noto Sans")
-                            .text_size(move || px(cell_side.get() * 0.3))
-                            .line_height(move || px(cell_side.get() * 0.3)),
+                            .text_size(move || px(label_font.get()))
+                            .line_height(move || px(label_font.get())),
                     ),
             )
             .child(
                 board_label()
-                    .left(move || layout_px(rim.get() - cell_side.get() * 0.65))
-                    .top(move || layout_px(rim.get() + index as f32 * cell_side.get()))
-                    .w(move || layout_px(cell_side.get() * 0.3))
-                    .h(move || layout_px(cell_side.get()))
+                    .left(percentage(label_offset))
+                    .top(percentage(offset))
+                    .w(percentage(label_span))
+                    .h(percentage(cell_fraction))
                     .child(
                         text(row)
                             .font_family("Noto Sans")
-                            .text_size(move || px(cell_side.get() * 0.3))
-                            .line_height(move || px(cell_side.get())),
+                            .text_size(move || px(label_font.get()))
+                            .line_height(move || px(label_font.get())),
                     ),
             );
     }
@@ -559,7 +597,8 @@ pub(super) fn board_key(ui: Ui, key: &str) -> bool {
     } else if matches!(key, "enter" | "space") {
         let state = ui.read(presentation);
         if state.playable && state.cells[index].legal {
-            ui.action(Action::Cell(index));
+            let square = Square::from_u8(index as u8).expect("board cursor is a valid square");
+            ui.action(Action::Cell(square));
         } else if state.ai_waiting {
             ui.update(ReversiApp::show_ai_paused_hint);
         }
@@ -666,9 +705,9 @@ fn candidate_progress(candidate: &Progress) -> f32 {
     }
 }
 
-fn search_bar(cell_side: Memo<f32>, progress: impl Fn() -> f32 + 'static) -> View {
+fn search_bar(progress: impl Fn() -> f32 + 'static) -> View {
     view()
-        .w(move || px((cell_side.get() - 8.).max(0.) * 0.7))
+        .w(percentage(0.7))
         .h(px(4.))
         .rounded_full()
         .overflow_hidden()
@@ -676,7 +715,7 @@ fn search_bar(cell_side: Memo<f32>, progress: impl Fn() -> f32 + 'static) -> Vie
         .child(
             view()
                 .h_full()
-                .w(move || px((cell_side.get() - 8.).max(0.) * 0.7 * progress()))
+                .w(move || percentage(progress()))
                 .rounded_full()
                 .bg(color(BLUE)),
         )

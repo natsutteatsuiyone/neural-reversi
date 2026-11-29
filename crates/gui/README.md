@@ -1,42 +1,31 @@
 # Reversi GUI
 
-A native Rust desktop application for playing and analyzing Reversi (Othello), built with Native Shell (NSH) 0.6.1. The `gui` package and binary live in `crates/gui/Cargo.toml`.
+Desktop application for playing and analyzing Reversi (Othello). It is a single native Rust binary: the UI is built with [Native Shell (NSH)](https://nsh.dev) and calls `reversi-core` in-process on a background worker thread.
 
-## Architecture and functionality
+## Features
 
-NSH renders the board, game controls, move history, analysis, solver, and settings directly. The Rust game model owns positions and history. A background engine worker calls `reversi-core` directly and delivers search progress/results over channels, keeping searches off the UI thread. There is no browser frontend, IPC bridge, JavaScript runtime, or substitute AI implementation.
+- Play against the engine as either color, or two people on one machine.
+- Engine strength by level or by a per-game time limit. **Stop** plays the best move found so far.
+- Move history with undo/redo (left/right arrow keys) and transcript copy. Playing a move from an earlier position replaces the moves after it.
+- Board setup by placing discs, or by pasting a transcript or a 64-character board string.
+- Move hints, the engine's search log, and a per-move evaluation chart of the whole game (from Black's point of view).
+- Endgame solver with selectable selectivity and best-move or all-moves output. It has its own history, and leaving it restores the game.
+- English and Japanese UI.
 
-- Play against the engine as either color, or play locally with two people.
-- Choose level-based or time-limited play; stop and resume engine activity.
-- Navigate move history, undo/redo, and copy game transcripts.
-- Set up positions manually or import transcripts and board strings.
-- Inspect move hints, search progress, principal variations, and game analysis.
-- Explore positions in the solver with selectable search modes and selectivity.
-- Adjust language, engine/search settings, and view application and third-party license information.
-
-The interface has a neutral palette, compact toolbar, vertically stacked player cards, tabbed analysis area, and header settings menu. The top-down board renders textured wood/felt materials with native placement and flip animations; the setup editor uses a flat preview. AI turns run automatically. **Stop** commits the best move found so far. Left/right arrow keys browse the retained history when no game search is active; a new move after undo replaces the discarded continuation. Hints can be interrupted by playing a move.
-
-Modal backgrounds use a translucent dim overlay, and the floating history toolbar uses a near-opaque panel. Board coordinates use embedded Noto Sans glyphs, and setup previews and player cards use flat stone icons.
-
-Setup input validates transcripts and board strings as they are edited. Invalid text shows its localized error without discarding the last valid preview, and prevents starting that position. Slider controls support pointer dragging and the original arrow, Home/End, and Page Up/Down keyboard behavior.
-
-The solver has its own position history and completed-result cache; history navigation includes automatic passes in the preceding move. Stop/resume, candidate selection, and selectivity changes invalidate older search results immediately. Exiting restores the live game's position, history, and analysis. The analysis chart uses the black player's perspective and links back to the move history. Desktop panel proportions are adjusted by dragging the vertical and horizontal dividers and are saved automatically. Below 1024px, the sidebar stacks beneath the board.
-
-The WebAssembly application in `crates/web` is separate and continues to use Bun/Vite.
+Below a window width of 1024 px the sidebar moves under the board. The divider positions between the board, sidebar and analysis panel are saved.
 
 ## Prerequisites
 
-- Rust via [rustup](https://rustup.rs/), plus the native build tools for your OS.
-- Download `eval-*.zst` and `eval_sm-*.zst` from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases/latest), placing them in the repository root **before compiling**. The engine embeds its weights in the executable; distributed binaries do not need separate weight files.
-- A graphical desktop session to launch the application. Headless UI tests exercise the retained element tree and event handling, but do not verify native window rendering.
+- Rust via [rustup](https://rustup.rs/) and the native build tools for your OS.
+- `eval-*.zst` and `eval_sm-*.zst` from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases/latest) in the repository root before compiling. They are embedded in the executable.
 
 ### Windows
 
-Use Windows 10 version 1809 or later, the MSVC Rust toolchain, and Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK. NSH uses Win32, Direct2D, and DirectWrite. The GUI does not create web views and does not need a WebView2 runtime.
+Windows 10 version 1809 or later, the MSVC toolchain, and Visual Studio Build Tools with the "Desktop development with C++" workload and a Windows SDK.
 
 ### Linux
 
-NSH requires GTK 4.14 or later. On Ubuntu 24.04, install:
+GTK 4.14 or later and GStreamer (the NSH Linux backend links it). On Ubuntu 24.04:
 
 ```bash
 sudo apt-get update
@@ -45,55 +34,43 @@ sudo apt-get install -y \
   libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 ```
 
-CI installs the same dependencies through `.github/actions/setup-rust`. Other distributions need the equivalent development packages and GTK version. NSH's Linux backend links GStreamer even though the GUI does not use media controls. The GUI disables NSH's optional `webview` feature, so WebKitGTK development packages are not required.
-
-At runtime, use an X11 or Wayland desktop session with GTK 4.14 or later and GStreamer. The binary is dynamically linked to system libraries. It is not a self-contained AppImage and may not run on systems older than its build environment.
+The binary links these system libraries dynamically, so it needs them at runtime too.
 
 ### macOS
 
-Use macOS 14 or later and install Xcode's command line tools with `xcode-select --install`. NSH uses AppKit, Core Animation, and CoreText. The distribution task currently targets Apple Silicon (`aarch64-apple-darwin`). It does not provide Intel macOS builds. Packaging additionally uses the system `codesign`, `ditto`, and `hdiutil` commands.
+macOS 14 or later with the Xcode command line tools (`xcode-select --install`). Packaging also uses `codesign`, `ditto` and `hdiutil`.
 
 ## Development
 
-Run these commands from the repository root:
+From the repository root:
 
 ```bash
-cargo run -p gui
 cargo run -p gui --release
+cargo test -p gui
+cargo make lint
 ```
 
-Build the native executable without launching a window:
+A debug build works, but the engine is much slower in it.
 
-```bash
-cargo build -p gui --release
-```
+The tests cover the game model, the engine worker, and UI flows through NSH's headless engine. Headless tests do not draw anything, so check layout and rendering changes in the running app.
 
-The result is `target/release/gui.exe` on Windows and `target/release/gui` on Linux/macOS. No frontend dependency installation or development server is needed.
+## Settings
 
-### Checks and tests
+Preferences are saved as `neural-reversi/native-settings.json` in the user's data directory:
 
-```bash
-cargo check -p gui --all-targets
-cargo test -p gui --all-targets
-cargo clippy -p gui --all-targets -- -D warnings
-cargo fmt --all -- --check
-```
+| OS | Path |
+|---|---|
+| Windows | `%APPDATA%\neural-reversi\native-settings.json` |
+| Linux | `$XDG_DATA_HOME/neural-reversi/native-settings.json` (default `~/.local/share`) |
+| macOS | `~/Library/Application Support/neural-reversi/native-settings.json` |
 
-CI tests the workspace, including the GUI, on Windows and Linux. Workspace linting also includes the GUI. The tests cover the Rust model, engine integration, and NSH headless UI flows. Headless tests do not verify native drawing, fonts, text input, or clipboard integration. To check those behaviors, launch `cargo run -p gui`, play a legal move, start and stop a search, navigate history, copy a transcript, and open setup/settings on an actual desktop. macOS builds and native rendering need separate verification.
+The file holds the game mode, AI level or time limit, hint and analysis levels, hash size, language, solver options and panel sizes. Games are not saved. The user always starts as Black, so a saved "AI plays Black" mode starts as "AI plays White".
 
-## Configuration persistence
+If `native-settings.json` does not exist, a `settings.json` left in the same directory by the earlier Tauri version is imported once and left in place. If the settings file cannot be read, the app starts with the defaults, reports the error, and does not overwrite the file.
 
-Settings are saved to `neural-reversi/native-settings.json` beneath the user's application data directory:
+## Distribution
 
-- Windows: `%APPDATA%\neural-reversi\native-settings.json`.
-- Linux: `$XDG_DATA_HOME/neural-reversi/native-settings.json`, or `~/.local/share/neural-reversi/native-settings.json` when unset.
-- macOS: `~/Library/Application Support/neural-reversi/native-settings.json`.
-
-Saved preferences include game mode (the user always plays Black at startup, so a saved AI-as-Black mode starts as AI-as-White), AI level or time limit, hint/analysis levels, hash size, analysis visibility, language, solver mode/selectivity, and panel sizes. Settings are not a saved-game file. On first load, the native application imports the neighboring legacy `settings.json` when available (including the former versioned frontend settings envelope), leaving that file untouched. Invalid settings or filesystem errors are surfaced by the application rather than silently discarding preferences. The automatic language setting uses the OS locale.
-
-## Distribution and platform notes
-
-Install [cargo-make](https://github.com/sagiegurari/cargo-make), then build on the destination OS:
+With [cargo-make](https://github.com/sagiegurari/cargo-make), on the target OS:
 
 ```bash
 cargo make build-dist gui windows x86-64-v3
@@ -101,22 +78,22 @@ cargo make build-dist gui linux x86-64-v3
 cargo make build-dist gui macos apple-m1
 ```
 
-The task builds `cargo build --release -p gui --bin gui --target ...` and writes versioned artifacts to `dist/`:
+Artifacts are written to `dist/`:
 
-- Windows: `neural-reversi-gui-<version>-windows-x86_64-<tier>.exe` (or `neural-reversi-gui-<version>-windows-native.exe` for `native`).
-- Linux: `neural-reversi-gui-<version>-linux-x86_64-<tier>` (or `neural-reversi-gui-<version>-linux-native` for `native`).
-- macOS: `Neural Reversi.app` and `neural-reversi-gui-<version>-aarch64-apple-darwin.dmg` (or `neural-reversi-gui-<version>-macos-native.dmg` for `native`). The app contains `Contents/MacOS/gui`, `Contents/Info.plist`, and `Contents/Resources/icon.icns`; the disk image includes an Applications shortcut.
+| OS | Artifact |
+|---|---|
+| Windows | `neural-reversi-gui-<version>-windows-x86_64-<tier>.exe` |
+| Linux | `neural-reversi-gui-<version>-linux-x86_64-<tier>` |
+| macOS | `Neural Reversi.app` and `neural-reversi-gui-<version>-aarch64-apple-darwin.dmg` |
 
-`native` targets the build machine's CPU. `portable` builds the x86-64-v2/v3/v4 variants on Windows/Linux and Apple Silicon on macOS. Select an executable compatible with the destination CPU; v3 needs AVX2 and v4 needs AVX-512. Platform SDKs and cross-compilers are not installed by this task, so selecting `all` platforms is not a substitute for building on each OS.
+The last argument selects the CPU target: `x86-64-v2`, `x86-64-v3` (needs AVX2), `x86-64-v4` (needs AVX-512), `apple-m1`, `native` (the build machine's CPU), or `portable` (all tiers for the platform). macOS builds are Apple Silicon only.
 
-macOS bundles are ad-hoc signed, **not Developer ID signed or notarized**. Gatekeeper may require explicit approval of downloaded builds. Release signing/notarization and Windows installer/signing are not part of the distribution task. Native build CI is not evidence that window rendering was tested on every GPU or display server.
+The macOS bundle is ad-hoc signed and not notarized, so Gatekeeper asks for approval on first launch. The Windows executable is unsigned.
 
 ### Third-party licenses
-
-Install [cargo-about](https://github.com/EmbarkStudios/cargo-about), then regenerate the Rust dependency notices:
 
 ```bash
 cargo make licenses-gui
 ```
 
-This runs cargo-about against `crates/gui/Cargo.toml` and writes `crates/gui/THIRD_PARTY_LICENSES.txt`. There is no JavaScript runtime or license bundle. The retained Lucide SVG assets have their upstream license in `assets/icons/LICENSE`; the embedded Noto Sans font is covered by the SIL Open Font License in `assets/fonts/LICENSE`. The application's Third-Party tab includes both notices alongside the Rust dependency notices. Regenerate the Rust notices after changing dependencies before distributing the GUI.
+This runs [cargo-about](https://github.com/EmbarkStudios/cargo-about) and writes `THIRD_PARTY_LICENSES.txt`; run it after changing dependencies. The Lucide icons and the Noto Sans font carry their own licenses in `assets/icons/LICENSE` and `assets/fonts/LICENSE`. The About dialog shows all three.

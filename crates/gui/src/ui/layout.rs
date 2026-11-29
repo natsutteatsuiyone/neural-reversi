@@ -4,8 +4,16 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::prelude::*;
 
 use super::assets::icon;
-use super::{BACKGROUND, PANEL, PanelDrag, SECONDARY, Ui, color, rgba};
+use super::{BACKGROUND, PANEL, PanelDrag, SECONDARY, Ui, color, current_viewport, rgba};
 use super::{analysis, board, dialogs, header, notification, sidebar, solver};
+
+#[derive(Clone, Copy, PartialEq)]
+struct LayoutInputs {
+    solver: bool,
+    analysis_open: bool,
+    right_panel_size: f32,
+    bottom_panel_size: f32,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Geometry {
@@ -19,68 +27,99 @@ struct Geometry {
     padding: f32,
 }
 
-fn geometry(ui: Ui) -> Geometry {
-    ui.read(|app| {
-        let width = app.viewport.width.0;
-        let height = app.viewport.height.0;
-        let desktop = width >= 1024.;
-        let solver = app.session.is_solving();
-        let body_height = (height - 48. - if solver { 0. } else { 40. }).max(0.);
-        let analysis_height = if app.analysis_open() && !solver {
-            if desktop {
-                ((body_height - 1.).max(0.) * app.settings.bottom_panel_size / 100.).max(260.)
-            } else {
-                280.
-            }
+const HEADER_HEIGHT: f32 = 48.;
+const ANALYSIS_BAR_HEIGHT: f32 = 40.;
+
+fn compute_geometry(viewport: Size<Points>, inputs: LayoutInputs) -> Geometry {
+    let width = viewport.width.0;
+    let height = viewport.height.0;
+    let desktop = width >= 1024.;
+    let solver = inputs.solver;
+    let body_height =
+        (height - HEADER_HEIGHT - if solver { 0. } else { ANALYSIS_BAR_HEIGHT }).max(0.);
+    let analysis_height = if inputs.analysis_open && !solver {
+        if desktop {
+            ((body_height - 1.).max(0.) * inputs.bottom_panel_size / 100.).max(260.)
         } else {
-            0.
-        };
-        let sidebar_width = (width - 1.) * app.settings.right_panel_size / 100.;
-        let sidebar_height = if width >= 640. { 320. } else { 288. };
-        let padding = if desktop {
-            48.
-        } else if width >= 640. {
-            32.
-        } else {
-            24.
-        };
-        let available_width = if desktop {
-            width - sidebar_width - 49.
-        } else {
-            width - padding
-        };
-        let available_height = if desktop {
-            body_height - analysis_height - 1. - padding
-        } else {
-            body_height - sidebar_height - padding
-        };
-        let board_side = available_width.min(available_height).max(304.);
-        let top_height = if desktop {
-            (body_height - analysis_height - if analysis_height > 0. { 1. } else { 0. })
-                .max(board_side + padding)
-        } else {
-            board_side + padding + sidebar_height
-        };
-        Geometry {
-            desktop,
-            solver,
-            board_side,
-            top_height,
-            analysis_height,
-            sidebar_width,
-            sidebar_height,
-            padding,
+            280.
         }
-    })
+    } else {
+        0.
+    };
+    let sidebar_width = (width - 1.) * inputs.right_panel_size / 100.;
+    let sidebar_height = if width >= 640. { 320. } else { 288. };
+    let padding = if desktop {
+        48.
+    } else if width >= 640. {
+        32.
+    } else {
+        24.
+    };
+    let available_width = if desktop {
+        width - sidebar_width - padding - 1.
+    } else {
+        width - padding
+    };
+    let available_height = if desktop {
+        body_height - analysis_height - if analysis_height > 0. { 1. } else { 0. } - padding
+    } else {
+        body_height - sidebar_height - padding
+    };
+    let board_side = available_width.min(available_height).max(304.);
+    let top_height = if desktop {
+        (body_height - analysis_height - if analysis_height > 0. { 1. } else { 0. })
+            .max(board_side + padding)
+    } else {
+        board_side + padding + sidebar_height
+    };
+    Geometry {
+        desktop,
+        solver,
+        board_side,
+        top_height,
+        analysis_height,
+        sidebar_width,
+        sidebar_height,
+        padding,
+    }
 }
 
 pub(super) fn render(ui: Ui) -> impl IntoElement {
     let mut attributes = WindowAttributes::default();
     attributes.min_size = Some(Some(size(px(480.), px(620.))));
     current_window().set(attributes);
-    let geometry = computed(move || geometry(ui));
+    let inputs = computed(move || {
+        ui.read(|app| LayoutInputs {
+            solver: app.session.is_solving(),
+            analysis_open: app.analysis_open(),
+            right_panel_size: app.settings.right_panel_size,
+            bottom_panel_size: app.settings.bottom_panel_size,
+        })
+    });
+    let geometry = computed(move || compute_geometry(current_viewport(), inputs.get()));
+    let desktop = computed(move || geometry.get().desktop);
+    let solver_mode = computed(move || geometry.get().solver);
     let board_side = computed(move || geometry.get().board_side);
+    let top_height = computed(move || geometry.get().top_height);
     let analysis_height = computed(move || geometry.get().analysis_height);
+    let analysis_visible = computed(move || analysis_height.get() > 0.);
+    let board_stage_height = computed(move || {
+        let g = geometry.get();
+        if g.desktop {
+            g.top_height
+        } else {
+            g.board_side + g.padding
+        }
+    });
+    let sidebar_w = computed(move || geometry.get().sidebar_width);
+    let sidebar_h = computed(move || {
+        let g = geometry.get();
+        if g.desktop {
+            g.top_height
+        } else {
+            g.sidebar_height
+        }
+    });
     view()
         .relative()
         .flex_1()
@@ -113,18 +152,15 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
                                     .flex_col()
                                     .child(
                                         view()
-                                            .h(move || px(geometry.get().top_height))
+                                            .h(move || px(top_height.get()))
                                             .flex_shrink_0()
                                             .flex_row()
-                                            .style_when(
-                                                move || !geometry.get().desktop,
-                                                |s| s.flex_col(),
-                                            )
+                                            .style_when(move || !desktop.get(), |s| s.flex_col())
                                             .child(
                                                 view()
                                                     .flex_1()
                                                     .basis(move || {
-                                                        if geometry.get().desktop {
+                                                        if desktop.get() {
                                                             px(0.).into()
                                                         } else {
                                                             Length::Auto
@@ -134,72 +170,50 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
                                                     .items_center()
                                                     .justify_center()
                                                     .style_when(
-                                                        move || !geometry.get().desktop,
+                                                        move || !desktop.get(),
                                                         |s| s.flex_none(),
                                                     )
-                                                    .h(move || {
-                                                        px(if geometry.get().desktop {
-                                                            geometry.get().top_height
-                                                        } else {
-                                                            geometry.get().board_side
-                                                                + geometry.get().padding
-                                                        })
-                                                    })
+                                                    .h(move || px(board_stage_height.get()))
                                                     .child(board::render_board(ui, board_side)),
                                             )
-                                            .child(when(
-                                                move || geometry.get().desktop,
-                                                move || splitter(ui, PanelDrag::Right),
-                                            ))
+                                            .child(when(desktop, move || {
+                                                splitter(ui, PanelDrag::Right)
+                                            }))
                                             .child(
                                                 view()
                                                     .flex_shrink_0()
                                                     .min_h_0()
                                                     .overflow_hidden()
-                                                    .w(move || {
-                                                        px(if geometry.get().desktop {
-                                                            geometry.get().sidebar_width
+                                                    .w(move || -> Length {
+                                                        if desktop.get() {
+                                                            px(sidebar_w.get()).into()
                                                         } else {
-                                                            ui.read(|app| app.viewport.width.0)
-                                                        })
+                                                            relative(1.).into()
+                                                        }
                                                     })
-                                                    .h(move || {
-                                                        px(if geometry.get().desktop {
-                                                            geometry.get().top_height
-                                                        } else {
-                                                            geometry.get().sidebar_height
-                                                        })
-                                                    })
+                                                    .h(move || px(sidebar_h.get()))
                                                     .child(
-                                                        when(
-                                                            move || geometry.get().solver,
-                                                            move || solver::render_solver(ui),
-                                                        )
+                                                        when(solver_mode, move || {
+                                                            solver::render_solver(ui)
+                                                        })
                                                         .otherwise(move || {
                                                             sidebar::render_sidebar(ui)
                                                         }),
                                                     ),
                                             ),
                                     )
-                                    .child(when(
-                                        move || geometry.get().analysis_height > 0.,
-                                        move || {
-                                            view()
-                                                .flex_col()
-                                                .child(when(
-                                                    move || geometry.get().desktop,
-                                                    move || splitter(ui, PanelDrag::Bottom),
-                                                ))
-                                                .child(analysis::render_analysis(
-                                                    ui,
-                                                    analysis_height,
-                                                ))
-                                        },
-                                    )),
+                                    .child(when(analysis_visible, move || {
+                                        view()
+                                            .flex_col()
+                                            .child(when(desktop, move || {
+                                                splitter(ui, PanelDrag::Bottom)
+                                            }))
+                                            .child(analysis::render_analysis(ui, analysis_height))
+                                    })),
                             ),
                         )
                         .child(when(
-                            move || !geometry.get().solver,
+                            move || !solver_mode.get(),
                             move || analysis::render_analysis_header(ui),
                         ))
                 },
@@ -335,18 +349,27 @@ fn splitter(ui: Ui, axis: PanelDrag) -> View {
 }
 
 fn resize(ui: Ui, axis: PanelDrag, position: Point<Points>) {
+    let viewport = current_viewport();
     ui.update(|app| {
-        let width = app.viewport.width.0;
-        let height = app.viewport.height.0;
+        let width = viewport.width.0;
+        let height = viewport.height.0;
         match axis {
             PanelDrag::Right => {
                 app.settings.right_panel_size =
                     ((width - position.x.0) / (width - 1.).max(1.) * 100.).clamp(18., 45.)
             }
             PanelDrag::Bottom => {
-                let body = (height - 48. - if app.session.is_solving() { 0. } else { 40. }).max(0.);
+                let body = (height
+                    - HEADER_HEIGHT
+                    - if app.session.is_solving() {
+                        0.
+                    } else {
+                        ANALYSIS_BAR_HEIGHT
+                    })
+                .max(0.);
                 app.settings.bottom_panel_size =
-                    ((height - 40. - position.y.0) / (body - 1.).max(1.) * 100.).clamp(18., 70.);
+                    ((height - ANALYSIS_BAR_HEIGHT - position.y.0) / (body - 1.).max(1.) * 100.)
+                        .clamp(18., 70.);
             }
         }
     });

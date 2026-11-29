@@ -250,7 +250,11 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
         computed(move || ui.read(|app| app.session.activity() == Some(Activity::Analysis)));
     let can_analyze = move || {
         ui.read(|app| {
-            !app.session.game().history.is_empty() && app.session.activity() != Some(Activity::Move)
+            !app.session.game().history.is_empty()
+                && !matches!(
+                    app.session.activity(),
+                    Some(Activity::Initializing | Activity::Move)
+                )
         })
     };
     view()
@@ -291,6 +295,7 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                         .selected(move || {
                                             ui.read(|app| app.analysis_view.chart == chart)
                                         })
+                                        .cursor_pointer()
                                         .h_7()
                                         .px(px(6.))
                                         .border_1()
@@ -408,6 +413,11 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                                 .on_press(move || ui.focus("analysis-level"))
                                                 .accessibility_label(move || tr!("analysis_level"))
                                                 .disabled(analyzing)
+                                                .disabled_style(|s| s.opacity(0.5))
+                                                .style_when(
+                                                    move || !analyzing.get(),
+                                                    |s| s.cursor_pointer(),
+                                                )
                                                 .style_when(
                                                     move || ui.is_focus_visible("analysis-level"),
                                                     |s| {
@@ -713,6 +723,7 @@ fn analysis_button(
     button()
         .element_ref(&focus)
         .disabled(move || !enabled())
+        .style_when(enabled, |s| s.cursor_pointer())
         .accessibility_label(move || {
             if analyzing.get() {
                 tr!("abort")

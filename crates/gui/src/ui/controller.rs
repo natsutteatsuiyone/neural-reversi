@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
 use reversi_core::disc::Disc;
-use reversi_core::square::Square;
 
 use super::setup::SetupTab;
 use super::{Action, Modal, ReversiApp, Ui};
@@ -112,7 +111,7 @@ impl ReversiApp {
         for update in self.session.take_updates() {
             match update {
                 Update::Played => {
-                    self.notification.clear();
+                    self.notification.clear_transient();
                     self.analysis_view.hover = None;
                     self.analysis_view.pointer = None;
                     effects.push(ScrollUpdate::HistoryEnd);
@@ -133,7 +132,7 @@ impl ReversiApp {
                     Instant::now() + Duration::from_millis(1500),
                 ),
                 Update::Navigated => {
-                    self.notification.clear();
+                    self.notification.clear_transient();
                     effects.push(ScrollUpdate::HistoryAt(
                         self.session.game().cursor.saturating_sub(1),
                     ));
@@ -187,7 +186,7 @@ impl ReversiApp {
                 } else {
                     Modal::NewGame
                 });
-                self.notification.clear();
+                self.notification.clear_transient();
             }
             Action::Setup => self.modal = Some(Modal::Setup),
             Action::Back => self.modal = Some(Modal::NewGame),
@@ -225,7 +224,7 @@ impl ReversiApp {
                 self.modal = None;
                 self.license.end_drag();
                 self.menu_section = None;
-                self.notification.clear();
+                self.notification.clear_transient();
             }
             Action::Settings => {
                 self.analysis_view.level_menu = false;
@@ -323,19 +322,18 @@ impl ReversiApp {
                 self.setup.error = None;
             }
             Action::InitialBoard => self.setup.show(Position::initial()),
-            Action::Cell(index) => {
+            Action::Cell(square) => {
                 if matches!(self.modal, Some(Modal::Setup | Modal::SolverSetup))
                     && self.setup.tab == SetupTab::Manual
                 {
+                    let index = square.index();
                     self.setup.cells[index] = match self.setup.cells[index] {
                         Disc::Empty => Disc::Black,
                         Disc::Black => Disc::White,
                         Disc::White => Disc::Empty,
                     };
                     self.setup.error = None;
-                } else if self.modal.is_none()
-                    && let Some(square) = Square::from_u8(index as u8)
-                {
+                } else if self.modal.is_none() {
                     self.session.play_move(square, &self.settings);
                 }
             }
