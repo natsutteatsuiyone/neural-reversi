@@ -23,6 +23,7 @@ cargo make verify-lean                             # wrapper around check.py
 3. Runs `lake build NeuralReversi revmodel` (with `-DwarningAsError=true -M4096`), including [`Audit.lean`](Audit.lean), [`CSimpAuditRegression.lean`](CSimpAuditRegression.lean), and [`AuditOwnershipRegression.lean`](AuditOwnershipRegression.lean).
 4. Runs [`scripts/check_policy_lean_regression.py`](scripts/check_policy_lean_regression.py) alongside the Rust differential checks.
 5. Unless `--lean-only` is set, builds and runs [`difftest/`](difftest/Cargo.toml) (without `.zst` neural weights) and checks its outputs against [`revmodel`](DiffMain.lean), then runs `crates/reversi-core/build.rs` for little- and big-endian targets to verify generated pattern-table bytes and stale-output cleanup.
+   This also runs the [engine source harness](scripts/check_engine_turn.py), rejects its 18 control-flow mutations, and compares all 128 shared-table split cases with the Lean model.
 
 ### CI and platform-specific checks
 
@@ -138,6 +139,77 @@ Build the corresponding Lean modules with `lake build` first if not already buil
     -- eval-e6bbc4f6.zst eval_sm-e6bbc4f6.zst > target/verify-lean/weight-files.txt
   verification/lean/.lake/build/bin/revmodel weight-stream-cases target/verify-lean/weight-files.txt
   ```
+
+## Engine turn, shared-table and stop-token lifetimes
+
+The engine's games share a thread pool and may temporarily share a transposition
+table. `SharedTable::split_off` calls the table's non-atomic `duplicate` operation
+while holding the owning engine's turn. The existing duplicate proofs cover the
+copy and its ordering conditions; the following additions cover the engine
+control protocol on which those conditions depend.
+
+| Module | Proven property |
+| --- | --- |
+| [`Engine/Turn.lean`](NeuralReversi/Engine/Turn.lean) | For every accepted finite history and arbitrary request identities, `busy` is true exactly when a turn is held, and at most one request holds it. Cancellation and wakeups do not grant a turn. A second acquisition requires an intervening release by the previous holder. |
+| [`Engine/SharedTable.lean`](NeuralReversi/Engine/SharedTable.lean) | Any finite operation history preserves the two-member admission bound. Divergence is permanent and invokes duplication at most once, even if the weak source expires. Foreign-engine turns are rejected. |
+| [`Threading/StopTokenLifecycle.lean`](NeuralReversi/Threading/StopTokenLifecycle.lean) | Token registrations correspond to live attachments through arbitrary serialized-run histories. After detachment, an old token cannot change the pool's abort word until explicitly attached there again, including when the actual 32-bit generation wraps or repeats. |
+
+These are induction proofs over arbitrary finite histories, rather than checks
+restricted to two threads or a fixed number of searches. Request identities in
+the turn model name individual guard acquisitions, not reusable worker indices.
+The shared-table model intentionally retains the production limit of two games.
+Its natural-number member counter is proved to remain at most two, so the modeled
+increment cannot overflow the production `u32` field.
+
+### Connection to the source
+
+[`check_engine_turn.py`](scripts/check_engine_turn.py) compiles the actual
+`engine/turn.rs` and `engine/shared_table.rs` method bodies in a temporary
+directory under `target/verify-lean`. The harness checks that acquisition sets
+`busy` with the guard that observed a free turn and that release clears `busy`
+before `notify_all`. It also checks stop-before-acquire order, cancellation by
+timeout while the holder stays busy, repeated spurious wakeups, owner identity,
+admission, weak-source expiration and permanent divergence.
+Each of the 18 broken source variants must compile and fail with
+its expected assertion diagnostic.
+
+The turn harness supplies deterministic mutex/condvar replies. `Arc`,
+`StopToken` and `AbortState` retain their real implementations; `SharedTable`
+uses the standard mutex, opaque board equality and a counting copy stub. The
+128 split observations cover every combination of its seven Boolean inputs and
+are checked by [`Engine/SourceCases.lean`](NeuralReversi/Engine/SourceCases.lean)
+through `revmodel engine-shared-table-cases`. Missing or duplicate input rows
+are rejected. These checks run in the normal `check.py` gate without neural
+weight files.
+
+The existing [`stop_token_cases.rs`](difftest/src/bin/stop_token_cases.rs) also
+exercises generation tags `0`, `u32::MAX` and `17` with the real abort/token
+methods. A fixture-only word seed skips billions of irrelevant increments;
+`begin_search` still performs the boundary transition. Detaching the guard
+prevents cancellation after tag reuse, retaining it deliberately demonstrates
+the ABA failure, and explicitly reattaching a stopped token still cancels.
+The Lean `leaked_registration_aborts` witness makes the same lifetime
+requirement visible in the proof model.
+
+### Precise limits
+
+- Mutex/condvar semantics, `Arc` identity, affine guard lifetimes and properly
+  scoped token attachments are the primitive/model boundary. Fair scheduling,
+  native weak-memory refinement and all panic/unwind paths are not established.
+- `Turn.duplicate_ordering` composes arbitrary-length mutex handoff chains with
+  the existing duplicate ordering theorem. It explicitly requires each helper's
+  writes to finish and synchronize before its owning turn is released, plus
+  sequencing of accesses within the copying turn. Exclusive turn ownership
+  alone does not prove that its own helpers have stopped.
+- The stop-token lifecycle follows `start_thinking` transferring the attachment
+  to `main_thread_loop`, which drops it before sending the result, and the caller
+  receiving the result before releasing its turn. That source order is reviewed;
+  this addition does not prove a refinement of every native worker execution or
+  the timer protocol. Reusing a token by explicit reattachment is intentionally
+  allowed to cancel a later search.
+- Copied bytes, allocation/pointer validity and complete TT memory safety remain
+  separate obligations. The source harness checks control flow, not the internals
+  of the native copy implementation.
 
 ## Where things live
 

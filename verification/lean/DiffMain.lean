@@ -13,6 +13,7 @@ public import NeuralReversi.Empties
 public import NeuralReversi.EndgameProbCutModel
 public import NeuralReversi.EndgameProgress
 public import NeuralReversi.EndgameTiming
+public import NeuralReversi.Engine.SourceCases
 public import NeuralReversi.Eval.Activations
 public import NeuralReversi.Eval.PatternUpdate.Storage
 public import NeuralReversi.Eval.WeightStream
@@ -504,6 +505,10 @@ private def checkStopTimeline (state : Threading.StopToken.FixtureState) :
 private def checkStopTokenCase (line : String) : Except String Unit :=
   (checkStopTimeline Threading.StopToken.fixtureStart (line.trimAscii.toString.splitOn " ")).mapError
     fun error => s!"{error} in {line}"
+
+private def runEngineSharedTableCases (path : String) : IO CaseOutput := do
+  IO.ofExcept (Engine.SourceCases.check (← IO.FS.lines path))
+  return { exitCode := 0, stdout := "128 engine shared-table cases, 0 mismatches\n" }
 
 private def checkInFlightCase (line : String) : Except String Unit := do
   let [first, second, dropFirst, observed] := line.splitOn " " |
@@ -1164,6 +1169,7 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("stability-cases", runStabilityCases),
   ("sync-primitive-cases", runSyncPrimitiveCases),
   ("stop-token-cases", runCaseFile "stop token" checkStopTokenCase),
+  ("engine-shared-table-cases", runEngineSharedTableCases),
   ("in-flight-cases", runCaseFileWith "in-flight" checkInFlightCase none
     (some "in-flight slot cases")),
   ("endgame-probcut-cases", runCaseFile "endgame ProbCut" checkEndgameProbCutCase),

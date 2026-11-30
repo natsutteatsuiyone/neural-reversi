@@ -16,7 +16,9 @@ Steps:
    Lazy SMP, LMR, stop token, in-flight claims, time settings, score range, evaluation cache,
    TT saves and snapshots, aligned-buffer, Windows large-page calls, weight streams, pattern-feature, and search counter routines,
    plus generated pattern-table bytes.
-   revmodel compares them with the Lean models.
+   revmodel compares them with the Lean models. The engine turn/shared-table
+   source harness also checks control-flow mutations and emits all 128 split
+   cases for comparison with the Lean sharing model.
 Exit status 0 only when all steps pass.
 """
 
@@ -276,6 +278,16 @@ def prepare_differential_cases() -> list[tuple[str, Path]] | None:
                 failed = True
             else:
                 case_files.append((name, path))
+    engine_cases = WORK / "engine-shared-table-cases.txt"
+    engine_cmd = [sys.executable, str(SCRIPTS_DIR / "check_engine_turn.py"),
+                  "--cases-output", str(engine_cases)]
+    engine_result = run_captured(engine_cmd, REPO)
+    emit_captured(engine_cmd, engine_result)
+    if engine_result.returncode != 0:
+        print("FAIL: engine turn/shared-table source checks", flush=True)
+        failed = True
+    else:
+        case_files.append(("engine-shared-table-cases", engine_cases))
     return None if failed else case_files
 
 

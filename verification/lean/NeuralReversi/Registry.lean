@@ -8,6 +8,9 @@ public import NeuralReversi.GameAnalysis
 public import NeuralReversi.Perft
 public import NeuralReversi.Obf
 public import NeuralReversi.Threading.StopToken
+public import NeuralReversi.Threading.StopTokenLifecycle
+public import NeuralReversi.Engine.Turn
+public import NeuralReversi.Engine.SharedTable
 public import NeuralReversi.RootDispatch
 public import NeuralReversi.TimeSettings
 public import NeuralReversi.Eval.Activations

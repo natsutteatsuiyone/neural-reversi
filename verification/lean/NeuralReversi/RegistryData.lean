@@ -6,6 +6,30 @@ public section
 namespace NeuralReversi
 
 def entries : List Entry := [
+{ id := "engine.turn-exclusion"
+  functions := ["TurnState::wait", "TurnState::wait_unless_stopped", "SearchTurn::drop"]
+  status := "proven"
+  property := "NeuralReversi.Engine.Turn.Contract"
+  theoremName := "NeuralReversi.Engine.Turn.contract_proven"
+  notes := "Arbitrary finite mutex/condvar histories preserve busy iff a turn is held, and at most one request holds it. Stops, spurious wakeups and notify_all never grant ownership. Assumes standard synchronization primitives and affine guard lifetimes; no fairness or native memory refinement claim." },
+{ id := "engine.shared-table-lifecycle"
+  functions := ["SharedTable::join", "SharedTable::record_move", "SharedTable::split_off", "SharedTable::dissolve"]
+  status := "proven"
+  property := "NeuralReversi.Engine.SharedTable.SharingContract"
+  theoremName := "NeuralReversi.Engine.SharedTable.sharingContract_proven"
+  notes := "Arbitrary operation histories preserve the two-member bound, make divergence permanent, and invoke duplication at most once, including an expired weak source. A foreign engine turn is rejected. Opaque identity/equality and mutex-critical-section model; copied bytes and helper completion are outside this contract." },
+{ id := "threading.stop-token-lifecycle"
+  functions := ["ThreadPool::start_thinking", "main_thread_loop", "StopToken::attach", "StopAttachment::drop", "StopToken::stop"]
+  status := "proven"
+  property := "NeuralReversi.Threading.StopTokenLifecycle.LifecycleContract"
+  theoremName := "NeuralReversi.Threading.StopTokenLifecycle.lifecycleContract_proven"
+  notes := "For arbitrary pools, tokens and finite serialized-run histories, token registrations correspond to current live attachments. Real wrapping generation words are retained. Requires attachment drop before run completion and token/atomic operations at their synchronization points; native execution refinement remains outside the model." },
+{ id := "threading.stop-token-detached-generation-reuse"
+  functions := ["StopAttachment::drop", "StopToken::stop", "AbortState::begin_search"]
+  status := "proven"
+  property := "NeuralReversi.Threading.StopTokenLifecycle.DetachedContract"
+  theoremName := "NeuralReversi.Threading.StopTokenLifecycle.detachedContract_proven"
+  notes := "After detachment, any valid later history without explicit reattachment leaves the old token unable to change that pool's abort word, even when the 32-bit generation is reused. A concrete leaked-registration counterexample and native seeded rollover cases show why the lifetime premise is necessary." },
 { id := "stability.edge-move"
   functions := ["apply_edge_move"]
   status := "proven"

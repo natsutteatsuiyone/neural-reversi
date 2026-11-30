@@ -2,8 +2,17 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 #[allow(dead_code)]
-#[path = "../../../../../crates/reversi-core/src/search/threading/abort.rs"]
-mod abort;
+mod abort {
+    include!("../../../../../crates/reversi-core/src/search/threading/abort.rs");
+
+    pub(super) fn seed_before_generation(state: &AbortState, next: u32) {
+        let previous = next.wrapping_sub(1);
+        state.0.store(
+            (u64::from(previous) << 32) | u64::from(next),
+            Ordering::Relaxed,
+        );
+    }
+}
 #[path = "../../../../../crates/reversi-core/src/search/stop.rs"]
 mod stop;
 
@@ -20,6 +29,42 @@ enum Action {
     Attach(usize),
     Detach(usize),
     Stop,
+}
+
+fn check_generation_boundaries() {
+    for reused in [0, u32::MAX, 17] {
+        for detach in [true, false] {
+            let pool = Arc::new(AbortState::new());
+            let other = Arc::new(AbortState::new());
+            for state in [&pool, &other] {
+                abort::seed_before_generation(state, reused);
+                assert_eq!(state.begin_search(), reused);
+                assert!(!state.is_aborted());
+            }
+            let token = StopToken::new();
+            assert!(!token.is_stopped());
+            let mut held = Some(token.attach(&pool, reused));
+            if detach {
+                drop(held.take());
+            }
+
+            abort::seed_before_generation(&pool, reused);
+            assert_eq!(pool.begin_search(), reused);
+            assert!(!pool.is_aborted());
+            token.stop();
+            assert!(token.is_stopped());
+            assert_eq!(pool.is_aborted(), !detach, "generation {reused}");
+            assert!(!other.is_aborted());
+            drop(held);
+
+            let attached = token.attach(&other, reused);
+            assert!(other.is_aborted());
+            drop(attached);
+            assert_eq!(pool.begin_search(), reused.wrapping_add(1));
+            token.stop();
+            assert!(!pool.is_aborted());
+        }
+    }
 }
 
 fn write_case(out: &mut impl Write, actions: &[Action]) -> io::Result<()> {
@@ -82,6 +127,7 @@ fn interleavings(
 fn main() -> io::Result<()> {
     use Action::{Attach, Begin, Detach, Stop};
 
+    check_generation_boundaries();
     flip_scalar_difftest::run_buffered(|out| {
         let full = |p| {
             [
