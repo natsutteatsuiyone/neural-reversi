@@ -73,7 +73,7 @@ class Walker:
         if m:=re.fullmatch(r"const (\d+)_(?:i32|u32|usize|u64)(?: as u32 \(IntToInt\))?",s): return int(m[1])
         Known={"const true":True,"const ()":UNIT,"const score::DISC_SCORE_INF":INF,"const EMPTIES":EMPTIES,
                    "const search::endgame::shallow_search::<EMPTIES>::{constant#0}":UNIT,
-                   "&mut ((*_1).12: search::counters::SearchStats)":STATS,"Option::<DiscScore>::None":"none"}
+                   "&mut ((*_1).10: search::counters::SearchStats)":STATS,"Option::<DiscScore>::None":"none"}
         if s in Known:return Known[s]
         if m:=re.fullmatch(r"Option::<DiscScore>::Some\((.+)\)",s):return ("some",self.read(m[1]))
         if m:=re.fullmatch(r"ShallowNode \{ empties: (.+), odd_quadrants: (.+), beta: (.+) \}",s):

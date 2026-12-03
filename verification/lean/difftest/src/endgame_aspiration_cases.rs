@@ -1,5 +1,4 @@
 use std::io::{self, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::aspiration::widen_aspiration_window;
@@ -65,7 +64,7 @@ impl Workers<'_> {
         board: &Board,
         alpha: Score,
         beta: Score,
-        thread: &Arc<Thread>,
+        thread: &Thread,
     ) -> Score {
         let n_empties = ctx.n_empties;
         search::<Root, EndGameStrategy>(ctx, board, n_empties, alpha, beta, thread, false)
@@ -90,9 +89,9 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                             trials: Vec::new(),
                         };
                         let board = Board;
-                        let thread = Arc::new(Thread {
+                        let thread = Thread {
                             aborted: AtomicBool::new(false),
-                        });
+                        };
                         let mut alpha = Score::from_raw(lo);
                         let mut beta = Score::from_raw(hi);
                         let workers = Workers(std::marker::PhantomData);

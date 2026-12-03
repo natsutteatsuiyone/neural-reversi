@@ -35,11 +35,9 @@ impl AbortState {
 
     /// Records an abort request for the current search generation.
     pub(crate) fn request_abort(&self) {
-        let _ = self
-            .0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                Some((state & SEARCH_GEN_MASK) | (state >> 32))
-            });
+        self.0.update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            (state & SEARCH_GEN_MASK) | (state >> 32)
+        });
     }
 
     /// Records an abort request for `generation`, or does nothing once a later

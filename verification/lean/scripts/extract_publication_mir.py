@@ -62,7 +62,7 @@ class Value:
 # MIR field numbers for the production types. A source-layout check below binds
 # these numbers to their Rust names (two adjacent fields have the same Score type).
 FIELDS = {
-    "context": {1: ("rows", "rows"), 7: ("sel", "selectivity"), 5: ("tt", "tt")},
+    "context": {11: ("rows", "rows"), 5: ("sel", "selectivity"), 3: ("tt", "tt")},
     "roots": {0: ("rows", "rows")},
     "row": {0: ("square", "square"), 1: ("score", "score"), 2: ("score", "average"), 4: ("pv", "pv")},
     "iter": {0: ("rows", "rows"), 1: ("depth", "depth"), 2: ("sel", "selectivity"), 3: ("bool", "endgame")},
@@ -181,9 +181,7 @@ def translate(blocks, method, inputs, variant=None):
             return Value("output", "(build " + " ".join(args) + ")")
         if name == "<std::slice::Iter<'_, RootMove> as Iterator>::map::<PvMove, CLOSURE>":
             return Value("pvRows", f"({args[0]}.map {args[1]})")
-        if name in ("std::sync::Mutex::<Vec<RootMove>>::lock",
-                    "Result::<std::sync::MutexGuard<'_, Vec<RootMove>>, PoisonError<std::sync::MutexGuard<'_, Vec<RootMove>>>>::unwrap",
-                    "<std::sync::MutexGuard<'_, Vec<RootMove>> as Deref>::deref", "<Vec<RootMove> as Clone>::clone",
+        if name in ("<Vec<RootMove> as Clone>::clone",
                     "<Vec<RootMove> as Deref>::deref", "<Vec<RootMove> as DerefMut>::deref_mut",
                     "core::slice::<impl [RootMove]>::iter", "<Vec<Square> as Clone>::clone",
                     "<Map<std::slice::Iter<'_, RootMove>, CLOSURE> as Iterator>::collect::<Vec<PvMove>>"):
@@ -238,7 +236,7 @@ def verify_layout(repo):
     checked(fields("search/result.rs","Iteration") == ["root_moves","depth","selectivity","is_endgame"]
             and fields("search/result.rs","CompletedState") == ["lines","last"], "iteration/state fields")
     context = fields("search/context.rs","SearchContext")
-    checked((context[1], context[5], context[7]) == ("root_moves","tt","selectivity"), "context fields")
+    checked((context[11], context[3], context[5]) == ("root_moves","tt","selectivity"), "context fields")
     result = re.sub(r"//[^\n]*", "", (src/"search/result.rs").read_text(encoding="utf-8"))
     checked(re.search(r"pub enum SearchResult\s*\{\s*BestMove\s*\{\s*sq: Square,\s*score: Score,"
                       r"[^{}]*\},\s*NoLegalMove,\s*\}", result),

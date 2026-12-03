@@ -67,7 +67,7 @@ mod transposition_table {
 #[path = "../../../../../crates/reversi-core/src/search"]
 mod search {
     #[allow(dead_code)]
-    #[path = "endgame/ancestors.rs"]
+    #[path = "pvs/ancestors.rs"]
     mod ancestors;
 
     use std::io::{self, Write};

@@ -22,9 +22,9 @@ def positive(body, traits, cut, mobile, opponent, wipes, to_owner=None):
             return traits[s]
         if m := re.fullmatch(r"(?:copy|move) (_\d+)|&(?:mut )?\(\*(_\d+)\)|&(_\d+)", s):
             return env[m[1] or m[2] or m[3]]
-        if s == "&(*((*_1).5: &transposition_table::TranspositionTable))":
+        if s == "&(*((*_1).3: &transposition_table::TranspositionTable))":
             return "tt"
-        if s == "copy ((*_1).10: u32)":
+        if s == "copy ((*_1).8: u32)":
             return "empties"
         if m := re.fullmatch(r"Eq\(move (_\d+), const 0_(usize|u32)\)", s):
             if m[2] == "usize":

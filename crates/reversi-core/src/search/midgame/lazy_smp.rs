@@ -35,7 +35,7 @@ use policy::{Ballot, skips_depth, winner};
 
 /// A Lazy SMP helper thread, identified by its index in the pool.
 #[derive(Clone, Copy)]
-pub(in crate::search) struct Helper(NonZeroUsize);
+struct Helper(NonZeroUsize);
 
 impl Helper {
     /// Returns whether this helper skips the iteration whose depth plus root
@@ -48,22 +48,23 @@ impl Helper {
         skips_depth(self.0, depth_ply)
     }
 
-    pub(super) fn index(self) -> usize {
+    fn index(self) -> usize {
         self.0.get()
     }
 }
 
-/// The helper threads of one midgame search, aborted when dropped.
-pub(super) struct Helpers<'a> {
-    /// Pool running the helpers; `None` once stopped or without other threads.
-    pool: Option<&'a ThreadPool>,
+struct ActiveHelpers<'a> {
+    pool: &'a ThreadPool,
     report: Arc<HelperReport>,
 }
+
+/// The helper threads of one midgame search, aborted when dropped.
+pub(super) struct Helpers<'a>(Option<ActiveHelpers<'a>>);
 
 /// What the helper threads of one search hand back to the main thread.
 #[derive(Default)]
 struct HelperReport {
-    /// Nodes of the helpers' finished iterations, for progress reports.
+    /// Nodes published when a helper returns from an iteration, including interrupted work.
     nodes: AtomicU64,
     /// Work of the helpers that have ended.
     results: Mutex<HelperResults>,
@@ -82,43 +83,49 @@ impl<'a> Helpers<'a> {
     /// Starts a helper search of `task`'s root, up to `max_depth`, on every
     /// other thread of the pool.
     pub(super) fn start(task: &'a SearchTask, max_depth: Depth) -> Self {
+        if task.pool.size() <= 1 {
+            return Self(None);
+        }
         let report = Arc::new(HelperReport::default());
-        let pool = (task.pool.size > 1).then(|| {
-            let search = HelperSearch {
-                board: task.board,
-                selectivity: task.mid_selectivity,
-                tt: task.tt.clone(),
-                eval: task.eval.clone(),
-                eval_mode: task.eval_mode,
-                corrections: task.corrections.clone(),
-                max_depth,
-                report: report.clone(),
-            };
-            let job: HelperJob = Arc::new(move |thread: &Arc<Thread>| search.run(thread));
-            task.pool.start_helpers(&job);
-            &*task.pool
-        });
-        Self { pool, report }
+        let search = HelperSearch {
+            board: task.board,
+            selectivity: task.mid_selectivity,
+            tt: task.tt.clone(),
+            eval: task.eval.clone(),
+            eval_mode: task.eval_mode,
+            corrections: task.corrections.clone(),
+            max_depth,
+            report: report.clone(),
+        };
+        let job: HelperJob = Arc::new(move |thread: &Thread| search.run(thread));
+        task.pool.start_helpers(&job);
+        Self(Some(ActiveHelpers {
+            pool: &task.pool,
+            report,
+        }))
     }
 
-    /// Returns the nodes of the helpers' finished iterations so far.
+    /// Returns the node count published by the helpers so far.
     pub(super) fn nodes(&self) -> u64 {
-        self.report.nodes.load(Ordering::Relaxed)
+        self.0
+            .as_ref()
+            .map_or(0, |active| active.report.nodes.load(Ordering::Relaxed))
     }
 
     /// Aborts the helpers and returns their work.
     pub(super) fn stop(mut self) -> HelperResults {
-        if let Some(pool) = self.pool.take() {
-            pool.stop_helpers();
-        }
-        std::mem::take(&mut *self.report.results.lock().unwrap())
+        let Some(active) = self.0.take() else {
+            return HelperResults::default();
+        };
+        active.pool.stop_helpers();
+        std::mem::take(&mut *active.report.results.lock().unwrap())
     }
 }
 
 impl Drop for Helpers<'_> {
     fn drop(&mut self) {
-        if let Some(pool) = self.pool.take() {
-            pool.stop_helpers();
+        if let Some(active) = self.0.take() {
+            active.pool.stop_helpers();
         }
     }
 }
@@ -138,53 +145,51 @@ struct HelperSearch {
 impl HelperSearch {
     /// Iterates on the root on `thread` until the maximum depth is completed
     /// or the main thread aborts the helpers, then reports to the main thread.
-    fn run(&self, thread: &Arc<Thread>) {
+    fn run(&self, thread: &Thread) {
         let helper =
             Helper(NonZeroUsize::new(thread.idx()).expect("helpers run on worker threads"));
         let root_moves = RootMoves::new(&self.board);
         let mut ctx = SearchContext::new(
             &self.board,
             self.selectivity,
-            &root_moves,
+            root_moves,
             &self.tt,
             &self.eval,
         );
-        ctx.midgame_helper = Some(helper);
-        ctx.correction_history = Some(self.corrections.take(thread.idx()));
         if let Some(mode) = self.eval_mode {
             ctx.eval_mode = mode;
         }
 
-        let root_ply = ctx.ply() as Depth;
-        let mut reported_nodes = 0;
-        let mut last = None;
-        for depth in 1..=self.max_depth {
-            if helper.skips_depth(depth + root_ply) {
-                continue;
+        let last = ctx.with_correction_history(&self.corrections, thread.idx(), |ctx| {
+            let root_ply = ctx.ply() as Depth;
+            let mut reported_nodes = 0;
+            let mut last = None;
+            for depth in 1..=self.max_depth {
+                if helper.skips_depth(depth + root_ply) {
+                    continue;
+                }
+                let (mut alpha, mut beta, delta) = aspiration_window(ctx, depth, helper.index());
+                aspiration_search(
+                    ctx,
+                    &self.board,
+                    depth,
+                    &mut alpha,
+                    &mut beta,
+                    delta,
+                    thread,
+                );
+                self.report
+                    .nodes
+                    .fetch_add(ctx.n_nodes - reported_nodes, Ordering::Relaxed);
+                reported_nodes = ctx.n_nodes;
+                if thread.is_search_aborted() {
+                    break;
+                }
+                ctx.root_moves.sort_from_pv_idx();
+                last = Some(Iteration::capture(ctx, depth, false));
             }
-            let (mut alpha, mut beta, delta) = aspiration_window(&ctx, depth);
-            aspiration_search(
-                &mut ctx,
-                &self.board,
-                depth,
-                &mut alpha,
-                &mut beta,
-                delta,
-                thread,
-            );
-            self.report
-                .nodes
-                .fetch_add(ctx.n_nodes - reported_nodes, Ordering::Relaxed);
-            reported_nodes = ctx.n_nodes;
-            if thread.is_search_aborted() {
-                break;
-            }
-            ctx.root_moves.sort_from_pv_idx();
-            last = Some(Iteration::capture(&ctx, depth, false));
-        }
-        if let Some(history) = ctx.correction_history.take() {
-            self.corrections.put(thread.idx(), history);
-        }
+            last
+        });
 
         let mut results = self.report.results.lock().unwrap();
         results.counters.merge(&ctx.counters());

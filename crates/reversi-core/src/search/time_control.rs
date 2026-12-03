@@ -1,9 +1,7 @@
 //! Time control management for timed games.
 
-use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::probcut::{ENDGAME_STEPS, Selectivity};
@@ -12,6 +10,9 @@ use crate::square::Square;
 use crate::types::Depth;
 
 mod endgame_budget;
+mod settings;
+
+pub use settings::{TimeControlMode, TimeSettings};
 
 /// Safety buffer in milliseconds to avoid time forfeit.
 const TIME_BUFFER_MS: u64 = 50;
@@ -57,15 +58,6 @@ const EASY_MIN_FRACTION: f64 = 0.65;
 /// Stability scale by consecutive unchanged best-move iterations (saturating).
 const STABILITY_SCALE: [f64; 5] = [1.0, 1.0, 0.90, 0.85, 0.80];
 
-/// Sentinel bits marking "no previous iteration score recorded".
-const NO_SCORE_BITS: u32 = f32::NEG_INFINITY.to_bits();
-
-/// Sentinel value indicating no previous best move has been recorded.
-const NO_PREV_MOVE: u8 = u8::MAX;
-
-/// Default next-iteration prediction factor for midgame iterative deepening.
-const DEFAULT_CONTINUE_FACTOR: f64 = 1.5;
-
 /// Midgame-speed nodes the endgame solve needs to finish Level2
 /// (`ENDGAME_TRACKING_MIN_SELECTIVITY`) at the base empty count.
 const ENDGAME_ENTER_WORK: f64 = 1.04e9;
@@ -74,7 +66,6 @@ const ENDGAME_ENTER_WORK_BASE_EMPTIES: i32 = 38;
 
 // Time allocation percentages (0-100)
 const MIN_PERCENT_NORMAL: u64 = 75;
-const MIN_PERCENT_ENDGAME: u64 = 80;
 const BYOYOMI_MAX_PERCENT: u64 = 98;
 const JP_BYO_MAIN_MIN_PERCENT: u64 = 85;
 
@@ -111,13 +102,11 @@ fn get_time_allocation_factor(n_empties: u32) -> f64 {
 
 /// Calculates the sum of time allocation factors for remaining moves.
 fn calculate_remaining_factor_sum(n_empties: u32) -> f64 {
-    let mut sum = 0.0;
-    let mut e = n_empties as i32;
-    while e > 0 {
-        sum += get_time_allocation_factor(e as u32);
-        e -= 2;
-    }
-    sum
+    (1..=n_empties)
+        .rev()
+        .step_by(2)
+        .map(get_time_allocation_factor)
+        .sum()
 }
 
 fn percent_of(time: u64, percent: u64) -> u64 {
@@ -130,261 +119,16 @@ fn endgame_bank_budget(hard_limit: u64) -> u64 {
     percent_of(hard_limit, ENDGAME_BANK_PERCENT)
 }
 
-/// Time control mode for a game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TimeControlMode {
-    /// No time limit.
-    #[default]
-    Infinite,
-
-    /// Exact time limit per move, with no safety buffer or scaling.
-    /// `time_per_move_ms` is the search deadline in milliseconds.
-    Fixed { time_per_move_ms: u64 },
-
-    /// Fixed time per move.
-    /// `time_per_move_ms` is the time allowed for each move in milliseconds.
-    Byoyomi { time_per_move_ms: u64 },
-
-    /// Fischer time control (increment per move).
-    /// `main_time_ms` is the remaining time bank.
-    /// `increment_ms` is the time added after each move.
-    Fischer {
-        main_time_ms: u64,
-        increment_ms: u64,
-    },
-
-    /// Japanese byoyomi.
-    /// `main_time_ms` is the remaining time bank (0 once in byoyomi).
-    /// `time_per_move_ms` is the fixed time per move after main time expires.
-    JapaneseByo {
-        main_time_ms: u64,
-        time_per_move_ms: u64,
-    },
-}
-
-/// Match-level time control configuration parsed from GTP `time_settings`.
-///
-/// Unlike [`TimeControlMode`], [`Self::JapaneseByo`] retains the full overtime
-/// period budget and stone count so callers can track multi-stone periods and
-/// derive per-move budgets from `time_left` updates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TimeSettings {
-    /// No time limit.
-    #[default]
-    Infinite,
-
-    /// Fixed time per move (`time_settings 0 N 0`).
-    Byoyomi {
-        /// Time allowed per move in milliseconds.
-        time_per_move_ms: u64,
-    },
-
-    /// Main time bank plus per-move increment (`time_settings M N 0` or sudden death `M 0 S`).
-    Fischer {
-        /// Initial main time bank in milliseconds.
-        main_time_ms: u64,
-        /// Time added after each move in milliseconds (`0` for sudden death).
-        increment_ms: u64,
-    },
-
-    /// Japanese or Canadian overtime (`time_settings M N S` with `N > 0` and `S > 0`).
-    JapaneseByo {
-        /// Initial main time bank in milliseconds (`0` starts directly in overtime).
-        main_time_ms: u64,
-        /// Time budget for each overtime period in milliseconds.
-        byoyomi_time_ms: u64,
-        /// Number of moves required per overtime period.
-        byoyomi_stones: NonZeroU32,
-    },
-}
-
-impl TimeSettings {
-    /// Classifies GTP `time_settings` parameters (in seconds and stones) into a [`TimeSettings`].
-    ///
-    /// Stone counts outside Japanese overtime (`byoyomi_time_secs == 0`) carry no
-    /// meaning in GTP and are discarded.
-    #[must_use]
-    pub const fn from_gtp_secs(
-        main_time_secs: u64,
-        byoyomi_time_secs: u64,
-        byoyomi_stones: u32,
-    ) -> Self {
-        let main_time_ms = main_time_secs.saturating_mul(1000);
-        let byoyomi_time_ms = byoyomi_time_secs.saturating_mul(1000);
-        match (
-            main_time_ms,
-            byoyomi_time_ms,
-            NonZeroU32::new(byoyomi_stones),
-        ) {
-            (0, 0, _) => Self::Infinite,
-            (0, byoyomi_time_ms, None) => Self::Byoyomi {
-                time_per_move_ms: byoyomi_time_ms,
-            },
-            (main_time_ms, byoyomi_time_ms, Some(byoyomi_stones)) if byoyomi_time_ms > 0 => {
-                Self::JapaneseByo {
-                    main_time_ms,
-                    byoyomi_time_ms,
-                    byoyomi_stones,
-                }
-            }
-            (main_time_ms, increment_ms, _) => Self::Fischer {
-                main_time_ms,
-                increment_ms,
-            },
-        }
+/// Normalizes zero-main-time Japanese byoyomi into pure byoyomi so every
+/// scaling and allocation rule sees one canonical representation.
+fn normalize_mode(mode: TimeControlMode) -> TimeControlMode {
+    match mode {
+        TimeControlMode::JapaneseByo {
+            main_time_ms: 0,
+            time_per_move_ms,
+        } => TimeControlMode::Byoyomi { time_per_move_ms },
+        other => other,
     }
-
-    /// Returns whether a time limit is active (anything other than [`Self::Infinite`]).
-    #[inline]
-    #[must_use]
-    pub const fn is_enabled(self) -> bool {
-        !matches!(self, Self::Infinite)
-    }
-
-    /// Returns the main time setting in whole seconds for GTP `time_settings`.
-    #[inline]
-    #[must_use]
-    pub const fn main_time_secs(self) -> u64 {
-        match self {
-            Self::Infinite | Self::Byoyomi { .. } => 0,
-            Self::Fischer { main_time_ms, .. } | Self::JapaneseByo { main_time_ms, .. } => {
-                main_time_ms / 1000
-            }
-        }
-    }
-
-    /// Returns the overtime or increment setting in whole seconds for GTP `time_settings`.
-    #[inline]
-    #[must_use]
-    pub const fn byoyomi_time_secs(self) -> u64 {
-        match self {
-            Self::Infinite => 0,
-            Self::Byoyomi { time_per_move_ms } => time_per_move_ms / 1000,
-            Self::Fischer { increment_ms, .. } => increment_ms / 1000,
-            Self::JapaneseByo {
-                byoyomi_time_ms, ..
-            } => byoyomi_time_ms / 1000,
-        }
-    }
-
-    /// Returns the overtime stone count for GTP `time_settings` (`0` outside [`Self::JapaneseByo`]).
-    #[inline]
-    #[must_use]
-    pub const fn byoyomi_stones(self) -> u32 {
-        match self {
-            Self::JapaneseByo { byoyomi_stones, .. } => byoyomi_stones.get(),
-            Self::Infinite | Self::Byoyomi { .. } | Self::Fischer { .. } => 0,
-        }
-    }
-
-    /// Returns the initial [`TimeControlMode`] before any `time_left` update is received.
-    #[must_use]
-    pub const fn initial_time_control(self) -> TimeControlMode {
-        match self {
-            Self::Infinite => TimeControlMode::Infinite,
-            Self::Byoyomi { time_per_move_ms } => TimeControlMode::Byoyomi { time_per_move_ms },
-            Self::Fischer {
-                main_time_ms,
-                increment_ms,
-            } => TimeControlMode::Fischer {
-                main_time_ms,
-                increment_ms,
-            },
-            Self::JapaneseByo {
-                main_time_ms,
-                byoyomi_time_ms,
-                byoyomi_stones,
-            } => TimeControlMode::JapaneseByo {
-                main_time_ms,
-                time_per_move_ms: byoyomi_time_ms / byoyomi_stones.get() as u64,
-            },
-        }
-    }
-
-    /// Returns the single-move [`TimeControlMode`] for a player given their latest `time_left` state.
-    ///
-    /// In [`Self::JapaneseByo`], `byo_stones_left > 0` indicates an active overtime
-    /// period and divides `remaining_time_ms` evenly across the remaining stones;
-    /// `byo_stones_left == 0` indicates main time.
-    #[must_use]
-    pub const fn move_time_control(
-        self,
-        remaining_time_ms: u64,
-        byo_stones_left: u32,
-    ) -> TimeControlMode {
-        match self {
-            Self::Infinite => TimeControlMode::Infinite,
-            Self::Byoyomi { time_per_move_ms } => TimeControlMode::Byoyomi { time_per_move_ms },
-            Self::Fischer { increment_ms, .. } => TimeControlMode::Fischer {
-                main_time_ms: remaining_time_ms,
-                increment_ms,
-            },
-            Self::JapaneseByo {
-                byoyomi_time_ms,
-                byoyomi_stones,
-                ..
-            } => match NonZeroU32::new(byo_stones_left) {
-                Some(stones_left) => TimeControlMode::JapaneseByo {
-                    main_time_ms: 0,
-                    time_per_move_ms: remaining_time_ms / stones_left.get() as u64,
-                },
-                None => TimeControlMode::JapaneseByo {
-                    main_time_ms: remaining_time_ms,
-                    time_per_move_ms: byoyomi_time_ms / byoyomi_stones.get() as u64,
-                },
-            },
-        }
-    }
-}
-
-/// Time allocation and tracking during a search.
-#[derive(Debug)]
-pub(crate) struct TimeManager {
-    /// Time control mode for the current game.
-    mode: TimeControlMode,
-
-    /// Start time of the current search.
-    start_time: Instant,
-
-    /// Base allocation for this move before scaling factors (milliseconds).
-    base_time_ms: AtomicU64,
-
-    /// Current optimum time (milliseconds). Doubles as the abort deadline and
-    /// is recomputed from the scaling factors after every completed iteration.
-    optimum_time_ms: AtomicU64,
-
-    /// Absolute hard limit for this move (remaining time minus safety buffer).
-    hard_time_limit_ms: AtomicU64,
-
-    /// Reference to the abort state for signaling search termination.
-    abort_state: Arc<AbortState>,
-
-    /// Previous iteration's score (f32 bits; NO_SCORE_BITS when unset).
-    prev_iter_score: AtomicU32,
-
-    /// Number of empty squares at search start (for estimating remaining moves).
-    n_empties: u32,
-
-    /// Flag indicating if we are in endgame search mode.
-    is_endgame_mode: AtomicBool,
-
-    /// EMA of best-move changes across iterations (f64 bits).
-    pv_instability: AtomicU64,
-
-    /// Consecutive iterations where the best move has not changed.
-    best_move_streak: AtomicU32,
-
-    /// Best move from the previous iteration (raw u8, NO_PREV_MOVE if unset).
-    prev_best_move: AtomicU8,
-
-    /// Whether the last completed iteration finished inside its aspiration window.
-    window_clean: AtomicBool,
-
-    /// Whether running out of time aborted an iteration in progress.
-    timed_out: AtomicBool,
-
-    /// Whether a timeout check requested an abort because the deadline passed.
-    deadline_reached: AtomicBool,
 }
 
 struct Allocation {
@@ -393,36 +137,134 @@ struct Allocation {
     hard_ms: u64,
 }
 
+/// Main-thread-only budget and per-iteration scaling state.
+#[derive(Debug)]
+struct IterationState {
+    /// Base allocation for this move before scaling factors (milliseconds).
+    base_time_ms: u64,
+
+    /// Absolute hard limit for this move (remaining time minus safety buffer).
+    hard_time_limit_ms: u64,
+
+    /// Whether the time manager has entered endgame mode.
+    is_endgame_mode: bool,
+
+    /// Previous iteration's score.
+    prev_iter_score: Option<f32>,
+
+    /// EMA of best-move changes across iterations.
+    pv_instability: f64,
+
+    /// Consecutive iterations where the best move has not changed.
+    best_move_streak: u32,
+
+    /// Best move from the previous iteration.
+    prev_best_move: Option<Square>,
+
+    /// Whether the last completed iteration finished inside its aspiration window.
+    window_clean: bool,
+}
+
+impl IterationState {
+    fn new(allocation: &Allocation, is_endgame: bool) -> Self {
+        Self {
+            base_time_ms: allocation.base_ms,
+            hard_time_limit_ms: allocation.hard_ms,
+            is_endgame_mode: is_endgame,
+            prev_iter_score: None,
+            pv_instability: 0.0,
+            best_move_streak: 0,
+            prev_best_move: None,
+            window_clean: false,
+        }
+    }
+
+    /// Returns true when the easy-move conditions are met: a stable best move
+    /// AND an iteration that stayed inside its initial aspiration window.
+    fn is_easy_move(&self) -> bool {
+        self.best_move_streak >= EASY_STREAK_THRESHOLD && self.window_clean
+    }
+
+    /// Stability scale: shrinks as the best move stays stable; smallest when
+    /// the easy-move conditions are met.
+    fn stability_scale(&self) -> f64 {
+        if self.is_easy_move() {
+            return EASY_SCALE;
+        }
+        let streak = self.best_move_streak as usize;
+        STABILITY_SCALE[streak.min(STABILITY_SCALE.len() - 1)]
+    }
+
+    /// Resets all per-iteration scaling state.
+    fn reset_iteration_stats(&mut self) {
+        self.pv_instability = 0.0;
+        self.best_move_streak = 0;
+        self.prev_best_move = None;
+        self.window_clean = false;
+        self.prev_iter_score = None;
+    }
+}
+
+/// Time allocation and tracking during a search.
+#[derive(Debug)]
+pub(crate) struct TimeManager {
+    /// Canonical time control mode (`JapaneseByo` always has `main_time_ms > 0`).
+    mode: TimeControlMode,
+
+    /// Start time of the current search.
+    start_time: Instant,
+
+    /// Current optimum time (milliseconds). Doubles as the abort deadline and
+    /// is recomputed from the scaling factors after every completed iteration.
+    optimum_time_ms: AtomicU64,
+
+    /// Reference to the abort state for signaling search termination.
+    abort_state: Arc<AbortState>,
+
+    /// Number of empty squares at search start (for estimating remaining moves).
+    n_empties: u32,
+
+    /// Cold budget and per-iteration scaling state updated on the main thread.
+    state: Mutex<IterationState>,
+
+    /// Whether running out of time aborted an iteration in progress.
+    timed_out: AtomicBool,
+
+    /// Whether a timeout check requested an abort because the deadline passed.
+    deadline_reached: AtomicBool,
+}
+
 impl TimeManager {
-    /// Creates a new time manager with the specified mode and abort state.
-    pub(crate) fn new(mode: TimeControlMode, abort_state: Arc<AbortState>, n_empties: u32) -> Self {
-        let Allocation {
-            base_ms,
-            optimum_ms,
-            hard_ms,
-        } = Self::calculate_allocation(mode, n_empties, false);
+    /// Creates a new time manager with the specified mode, abort state, and
+    /// initial search phase.
+    pub(crate) fn new(
+        mode: TimeControlMode,
+        abort_state: Arc<AbortState>,
+        n_empties: u32,
+        is_endgame: bool,
+    ) -> Self {
+        let mode = normalize_mode(mode);
+        let allocation = Self::calculate_allocation(mode, n_empties, is_endgame);
 
         if is_debug_enabled() {
             eprintln!(
-                "[TimeManager] New: mode={:?}, empties={}, base={}ms, optimum={}ms, hard_limit={}ms",
-                mode, n_empties, base_ms, optimum_ms, hard_ms
+                "[TimeManager] New: mode={:?}, empties={}, endgame={}, base={}ms, optimum={}ms, hard_limit={}ms",
+                mode,
+                n_empties,
+                is_endgame,
+                allocation.base_ms,
+                allocation.optimum_ms,
+                allocation.hard_ms
             );
         }
 
         TimeManager {
             mode,
             start_time: Instant::now(),
-            base_time_ms: AtomicU64::new(base_ms),
-            optimum_time_ms: AtomicU64::new(optimum_ms),
-            hard_time_limit_ms: AtomicU64::new(hard_ms),
+            optimum_time_ms: AtomicU64::new(allocation.optimum_ms),
             abort_state,
-            prev_iter_score: AtomicU32::new(NO_SCORE_BITS),
             n_empties,
-            is_endgame_mode: AtomicBool::new(false),
-            pv_instability: AtomicU64::new(0f64.to_bits()),
-            best_move_streak: AtomicU32::new(0),
-            prev_best_move: AtomicU8::new(NO_PREV_MOVE),
-            window_clean: AtomicBool::new(false),
+            state: Mutex::new(IterationState::new(&allocation, is_endgame)),
             timed_out: AtomicBool::new(false),
             deadline_reached: AtomicBool::new(false),
         }
@@ -450,11 +292,7 @@ impl TimeManager {
                 hard_ms: time_per_move_ms,
             },
 
-            TimeControlMode::Byoyomi { time_per_move_ms }
-            | TimeControlMode::JapaneseByo {
-                main_time_ms: 0,
-                time_per_move_ms,
-            } => {
+            TimeControlMode::Byoyomi { time_per_move_ms } => {
                 let available = time_per_move_ms.saturating_sub(TIME_BUFFER_MS);
                 Allocation {
                     base_ms: available,
@@ -488,6 +326,7 @@ impl TimeManager {
                 main_time_ms,
                 time_per_move_ms,
             } => {
+                debug_assert!(main_time_ms > 0);
                 let byoyomi = time_per_move_ms.saturating_sub(TIME_BUFFER_MS);
                 let hard = main_time_ms.saturating_add(byoyomi);
                 let base = if is_endgame {
@@ -507,16 +346,12 @@ impl TimeManager {
 
     /// Calculates budget based on time factor sum.
     fn allocate_budget(main_time_ms: u64, increment_ms: u64, n_empties: u32) -> u64 {
+        if n_empties == 0 {
+            return main_time_ms.saturating_add(increment_ms);
+        }
         let total_factor = calculate_remaining_factor_sum(n_empties);
         let current_factor = get_time_allocation_factor(n_empties);
-
-        let time_fraction = if total_factor > 0.0 {
-            current_factor / total_factor
-        } else {
-            1.0 / n_empties.max(1) as f64
-        };
-
-        let base_budget = (main_time_ms as f64 * time_fraction) as u64;
+        let base_budget = (main_time_ms as f64 * (current_factor / total_factor)) as u64;
         base_budget.saturating_add(increment_ms)
     }
 
@@ -526,9 +361,6 @@ impl TimeManager {
     /// `window_clean` must be true only when the iteration completed inside its
     /// initial aspiration window (no root re-search), which is evidence that the
     /// best score is stable.
-    ///
-    /// Must be called only from the search's main thread; other threads may
-    /// only read.
     pub(crate) fn report_iteration(
         &self,
         sq: Square,
@@ -536,38 +368,35 @@ impl TimeManager {
         depth: Depth,
         window_clean: bool,
     ) {
-        if self.mode == TimeControlMode::Infinite {
+        if !self.uses_continuous_scaling() {
             return;
         }
 
+        let mut state = self.state.lock().unwrap();
         if depth >= MIN_STABILITY_CHECK_DEPTH {
-            let prev_raw = self.prev_best_move.swap(sq as u8, Ordering::Relaxed);
-            let pv_changed = prev_raw != NO_PREV_MOVE && prev_raw != sq as u8;
+            let prev = state.prev_best_move.replace(sq);
+            let pv_changed = prev.is_some_and(|prev_sq| prev_sq != sq);
 
-            let inst = f64::from_bits(self.pv_instability.load(Ordering::Relaxed));
-            let new_inst = EMA_DECAY.mul_add(inst, if pv_changed { 1.0 } else { 0.0 });
-            self.pv_instability
-                .store(new_inst.to_bits(), Ordering::Relaxed);
+            state.pv_instability =
+                EMA_DECAY.mul_add(state.pv_instability, if pv_changed { 1.0 } else { 0.0 });
 
             if pv_changed {
-                self.best_move_streak.store(0, Ordering::Relaxed);
-            } else if prev_raw != NO_PREV_MOVE {
-                self.best_move_streak.fetch_add(1, Ordering::Relaxed);
+                state.best_move_streak = 0;
+            } else if prev.is_some() {
+                state.best_move_streak += 1;
             }
-            self.window_clean.store(window_clean, Ordering::Relaxed);
+            state.window_clean = window_clean;
         }
 
-        let prev_iter_bits = self
-            .prev_iter_score
-            .swap(current_score.to_bits(), Ordering::Relaxed);
-        let falling = if prev_iter_bits == NO_SCORE_BITS {
-            1.0
-        } else {
-            let drop = f64::from(f32::from_bits(prev_iter_bits) - current_score);
-            (drop / FALLING_DIVISOR + 1.0).clamp(FALLING_MIN, FALLING_MAX)
+        let falling = match state.prev_iter_score.replace(current_score) {
+            None => 1.0,
+            Some(prev_score) => {
+                let drop = f64::from(prev_score - current_score);
+                (drop / FALLING_DIVISOR + 1.0).clamp(FALLING_MIN, FALLING_MAX)
+            }
         };
 
-        self.recompute_optimum(falling);
+        let optimum = self.recompute_optimum(&state, falling);
 
         if is_debug_enabled() {
             eprintln!(
@@ -576,11 +405,11 @@ impl TimeManager {
                 sq,
                 depth,
                 current_score,
-                self.best_move_streak.load(Ordering::Relaxed),
-                f64::from_bits(self.pv_instability.load(Ordering::Relaxed)),
+                state.best_move_streak,
+                state.pv_instability,
                 falling,
-                self.is_easy_move(),
-                self.maxi_time_ms(),
+                state.is_easy_move(),
+                optimum,
             );
         }
     }
@@ -597,7 +426,7 @@ impl TimeManager {
         if self.mode == TimeControlMode::Infinite {
             return false;
         }
-        self.elapsed_ms() >= self.maxi_time_ms()
+        self.elapsed_ms() >= self.optimum_time_ms()
     }
 
     /// Returns true when the continuous scaling model applies (bank modes and
@@ -606,41 +435,18 @@ impl TimeManager {
     /// Pure byoyomi and fixed-time modes are excluded: unused time cannot be
     /// banked, so stopping early has no value.
     fn uses_continuous_scaling(&self) -> bool {
-        match self.mode {
-            TimeControlMode::Infinite
-            | TimeControlMode::Fixed { .. }
-            | TimeControlMode::Byoyomi { .. } => false,
-            TimeControlMode::JapaneseByo { main_time_ms, .. } => main_time_ms > 0,
-            TimeControlMode::Fischer { .. } => true,
-        }
+        matches!(
+            self.mode,
+            TimeControlMode::Fischer { .. } | TimeControlMode::JapaneseByo { .. }
+        )
     }
 
-    /// Returns the minimum-time percentage for the current mode and phase.
+    /// Returns the minimum-time percentage for the current mode.
     fn min_percent(&self) -> u64 {
         match self.mode {
-            TimeControlMode::JapaneseByo { main_time_ms, .. } if main_time_ms > 0 => {
-                JP_BYO_MAIN_MIN_PERCENT
-            }
-            _ if self.is_endgame_mode.load(Ordering::Relaxed) => MIN_PERCENT_ENDGAME,
+            TimeControlMode::JapaneseByo { .. } => JP_BYO_MAIN_MIN_PERCENT,
             _ => MIN_PERCENT_NORMAL,
         }
-    }
-
-    /// Returns true when the easy-move conditions are met: a stable best move
-    /// AND an iteration that stayed inside its initial aspiration window.
-    fn is_easy_move(&self) -> bool {
-        self.best_move_streak.load(Ordering::Relaxed) >= EASY_STREAK_THRESHOLD
-            && self.window_clean.load(Ordering::Relaxed)
-    }
-
-    /// Stability scale: shrinks as the best move stays stable; smallest when
-    /// the easy-move conditions are met.
-    fn stability_scale(&self) -> f64 {
-        if self.is_easy_move() {
-            return EASY_SCALE;
-        }
-        let streak = self.best_move_streak.load(Ordering::Relaxed) as usize;
-        STABILITY_SCALE[streak.min(STABILITY_SCALE.len() - 1)]
     }
 
     /// Upper cap for the scaled optimum, before the hard limit.
@@ -651,7 +457,7 @@ impl TimeManager {
         match self.mode {
             // In Japanese byoyomi main time falling into byoyomi is acceptable,
             // so scaling may always draw on the bank reserve.
-            TimeControlMode::JapaneseByo { main_time_ms, .. } if main_time_ms > 0 => reserve_target,
+            TimeControlMode::JapaneseByo { .. } => reserve_target,
             _ => {
                 let capped = base.saturating_mul(MAX_FACTOR);
                 if falling >= FALLING_EMERGENCY {
@@ -664,19 +470,16 @@ impl TimeManager {
         }
     }
 
-    /// Recomputes the optimum from the current scaling factors.
-    fn recompute_optimum(&self, falling: f64) {
-        if !self.uses_continuous_scaling() {
-            return;
-        }
-        let base = self.base_time_ms.load(Ordering::Relaxed);
-        let hard = self.hard_time_limit_ms.load(Ordering::Relaxed);
-        let inst = f64::from_bits(self.pv_instability.load(Ordering::Relaxed));
-        let instability_factor = INSTABILITY_WEIGHT.mul_add(inst, 1.0);
+    /// Recomputes and publishes the optimum time from `state` and `falling`.
+    fn recompute_optimum(&self, state: &IterationState, falling: f64) -> u64 {
+        let base = state.base_time_ms;
+        let hard = state.hard_time_limit_ms;
+        let instability_factor = INSTABILITY_WEIGHT.mul_add(state.pv_instability, 1.0);
 
-        let optimum = (base as f64 * self.stability_scale() * instability_factor * falling) as u64;
+        let optimum = (base as f64 * state.stability_scale() * instability_factor * falling) as u64;
         let capped = optimum.min(self.mode_cap(base, hard, falling)).min(hard);
         self.optimum_time_ms.store(capped, Ordering::Relaxed);
+        capped
     }
 
     /// Checks whether the search should continue to the next iteration.
@@ -686,11 +489,13 @@ impl TimeManager {
         }
 
         let elapsed = self.elapsed_ms();
-        let optimum = self.maxi_time_ms();
+        let optimum = self.optimum_time_ms();
 
         // Easy moves may stop well before the min gate: the best move is stable
         // and the iteration stayed inside its initial aspiration window.
-        if self.is_easy_move() && elapsed as f64 >= optimum as f64 * EASY_MIN_FRACTION {
+        if self.state.lock().unwrap().is_easy_move()
+            && elapsed as f64 >= optimum as f64 * EASY_MIN_FRACTION
+        {
             if is_debug_enabled() {
                 eprintln!(
                     "[TimeManager] Early stop (easy move): elapsed={}ms, optimum={}ms",
@@ -700,19 +505,18 @@ impl TimeManager {
             return false;
         }
 
-        if elapsed < percent_of(optimum, self.min_percent()) {
+        let min_time = percent_of(optimum, self.min_percent());
+        if elapsed < min_time {
             return true;
         }
 
-        let should_continue = (elapsed as f64 * DEFAULT_CONTINUE_FACTOR) < optimum as f64;
-        if !should_continue && is_debug_enabled() {
+        if is_debug_enabled() {
             eprintln!(
-                "[TimeManager] Stopping iteration: elapsed={}ms, factor={DEFAULT_CONTINUE_FACTOR:.3}, optimum={}ms",
-                elapsed, optimum
+                "[TimeManager] Stopping iteration: elapsed={}ms, min={}ms, optimum={}ms",
+                elapsed, min_time, optimum
             );
         }
-
-        should_continue
+        false
     }
 
     pub(crate) fn should_enter_endgame(&self, nodes: u64) -> bool {
@@ -738,7 +542,7 @@ impl TimeManager {
 
     pub(super) fn endgame_clock(&self) -> EndgameClock<'_> {
         let prediction = self.uses_continuous_scaling().then(|| EndgamePrediction {
-            budget_ms: self.maxi_time_ms(),
+            budget_ms: self.optimum_time_ms(),
             factors: endgame_budget::factors(self.n_empties),
         });
         EndgameClock {
@@ -766,7 +570,7 @@ impl TimeManager {
             eprintln!(
                 "[TimeManager] Time up! elapsed={}ms, optimum={}ms",
                 self.elapsed_ms(),
-                self.maxi_time_ms()
+                self.optimum_time_ms()
             );
         }
         self.deadline_reached.store(true, Ordering::Relaxed);
@@ -780,11 +584,11 @@ impl TimeManager {
         if self.mode == TimeControlMode::Infinite {
             return u64::MAX;
         }
-        percent_of(self.maxi_time_ms(), self.min_percent())
+        percent_of(self.optimum_time_ms(), self.min_percent())
     }
 
-    /// Returns the maximum (optimum) time in milliseconds.
-    fn maxi_time_ms(&self) -> u64 {
+    /// Returns the current optimum time (abort deadline) in milliseconds.
+    fn optimum_time_ms(&self) -> u64 {
         self.optimum_time_ms.load(Ordering::Relaxed)
     }
 
@@ -793,43 +597,33 @@ impl TimeManager {
         self.mode != TimeControlMode::Infinite
     }
 
-    /// Sets whether the search is in endgame mode.
+    /// Transitions the time manager into endgame mode.
     ///
     /// Recalculates the allocation and resets iteration statistics: midgame
-    /// stability is not evidence about the endgame solve. A call that does not
-    /// change the mode is a no-op.
-    ///
-    /// Must be called only before the search starts or from the search's main
-    /// thread; other threads may only read.
-    pub(crate) fn set_endgame_mode(&self, enabled: bool) {
-        if self.is_endgame_mode.swap(enabled, Ordering::Relaxed) == enabled {
+    /// stability is not evidence about the endgame solve. Calling this when
+    /// already in endgame mode is a no-op.
+    pub(crate) fn enter_endgame_mode(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.is_endgame_mode {
             return;
         }
+        state.is_endgame_mode = true;
         let Allocation {
             base_ms,
             optimum_ms,
             hard_ms,
-        } = Self::calculate_allocation(self.mode, self.n_empties, enabled);
-        self.base_time_ms.store(base_ms, Ordering::Relaxed);
-        self.hard_time_limit_ms.store(hard_ms, Ordering::Relaxed);
+        } = Self::calculate_allocation(self.mode, self.n_empties, true);
+        state.base_time_ms = base_ms;
+        state.hard_time_limit_ms = hard_ms;
         self.optimum_time_ms.store(optimum_ms, Ordering::Relaxed);
-        self.reset_iteration_stats();
+        state.reset_iteration_stats();
 
         if is_debug_enabled() {
             eprintln!(
-                "[TimeManager] Endgame mode set to {}: base={}ms, optimum={}ms",
-                enabled, base_ms, optimum_ms
+                "[TimeManager] Entered endgame mode: base={}ms, optimum={}ms",
+                base_ms, optimum_ms
             );
         }
-    }
-
-    /// Resets all per-iteration scaling state.
-    fn reset_iteration_stats(&self) {
-        self.pv_instability.store(0f64.to_bits(), Ordering::Relaxed);
-        self.best_move_streak.store(0, Ordering::Relaxed);
-        self.prev_best_move.store(NO_PREV_MOVE, Ordering::Relaxed);
-        self.window_clean.store(false, Ordering::Relaxed);
-        self.prev_iter_score.store(NO_SCORE_BITS, Ordering::Relaxed);
     }
 
     /// Returns whether running out of time aborted an iteration in progress.
@@ -882,7 +676,7 @@ impl EndgameClock<'_> {
         let stop = !endgame_budget::permits(elapsed, prediction.budget_ms, factor);
         if stop && is_debug_enabled() {
             eprintln!(
-                "[TimeManager] Stopping endgame selectivity: selectivity={:?}, elapsed={}ms, factor={factor:.3}, maxi={}ms",
+                "[TimeManager] Stopping endgame selectivity: selectivity={:?}, elapsed={}ms, factor={factor:.3}, optimum={}ms",
                 Selectivity::ENDGAME_LADDER[step],
                 elapsed,
                 prediction.budget_ms
@@ -907,7 +701,7 @@ mod tests {
     use super::*;
 
     fn make_tm(mode: TimeControlMode, n_empties: u32) -> TimeManager {
-        TimeManager::new(mode, Arc::new(AbortState::new()), n_empties)
+        TimeManager::new(mode, Arc::new(AbortState::new()), n_empties, false)
     }
 
     fn make_fischer_tm(main_time_ms: u64, increment_ms: u64, n_empties: u32) -> TimeManager {
@@ -935,10 +729,11 @@ mod tests {
     }
 
     fn time_limits(tm: &TimeManager) -> (u64, u64, u64) {
+        let state = tm.state.lock().unwrap();
         (
             tm.mini_time_ms(),
-            tm.maxi_time_ms(),
-            tm.hard_time_limit_ms.load(Ordering::Relaxed),
+            tm.optimum_time_ms(),
+            state.hard_time_limit_ms,
         )
     }
 
@@ -950,22 +745,22 @@ mod tests {
             },
             1,
         );
-        assert_eq!(tm.maxi_time_ms(), 18_077_809_192_235_360_533);
+        assert_eq!(tm.optimum_time_ms(), 18_077_809_192_235_360_533);
     }
 
     #[test]
     fn large_time_endgame_preserves_the_bank_percentage() {
         let tm = make_fischer_tm(u64::MAX, 0, 1);
-        tm.set_endgame_mode(true);
-        assert_eq!(tm.maxi_time_ms(), 10_145_709_240_540_253_360);
+        tm.enter_endgame_mode();
+        assert_eq!(tm.optimum_time_ms(), 10_145_709_240_540_253_360);
     }
 
     #[test]
     fn large_time_fischer_increment_clamps_to_the_hard_limit() {
         let tm = make_fischer_tm(1_000, u64::MAX, 1);
-        assert_eq!(tm.maxi_time_ms(), 950);
-        tm.set_endgame_mode(true);
-        assert_eq!(tm.maxi_time_ms(), 950);
+        assert_eq!(tm.optimum_time_ms(), 950);
+        tm.enter_endgame_mode();
+        assert_eq!(tm.optimum_time_ms(), 950);
     }
 
     #[test]
@@ -993,12 +788,19 @@ mod tests {
     fn japanese_byo_low_main_time_still_spends_the_byoyomi_period() {
         for main_time_ms in [0, 300, 1_000] {
             for endgame in [false, true] {
-                let tm = make_japanese_byo_tm(main_time_ms, 10_000, 40);
-                tm.set_endgame_mode(endgame);
-                let (_, maxi, hard) = time_limits(&tm);
+                let tm = TimeManager::new(
+                    TimeControlMode::JapaneseByo {
+                        main_time_ms,
+                        time_per_move_ms: 10_000,
+                    },
+                    Arc::new(AbortState::new()),
+                    40,
+                    endgame,
+                );
+                let (_, optimum, hard) = time_limits(&tm);
                 assert!(
-                    maxi >= 9_000,
-                    "main={main_time_ms} endgame={endgame}: deadline {maxi}ms wastes the 10s byoyomi"
+                    optimum >= 9_000,
+                    "main={main_time_ms} endgame={endgame}: deadline {optimum}ms wastes the 10s byoyomi"
                 );
                 assert!(
                     hard < main_time_ms + 10_000,
@@ -1011,10 +813,10 @@ mod tests {
     #[test]
     fn endgame_iteration_can_stop_before_min_time_when_factor_predicts_overrun() {
         let mut tm = make_fischer_tm(60_000, 0, 36);
-        tm.set_endgame_mode(true);
+        tm.enter_endgame_mode();
 
         let factor = endgame_budget::factors(36)[0];
-        let elapsed = (tm.maxi_time_ms() as f64 / factor).ceil() as u64 + 1;
+        let elapsed = (tm.optimum_time_ms() as f64 / factor).ceil() as u64 + 1;
         assert!(elapsed < tm.mini_time_ms());
 
         tm.start_time = Instant::now() - Duration::from_millis(elapsed);
@@ -1026,8 +828,8 @@ mod tests {
     #[test]
     fn endgame_clock_keeps_its_prediction_budget_after_capture() {
         let mut tm = make_fischer_tm(60_000, 0, 36);
-        tm.set_endgame_mode(true);
-        tm.start_time = Instant::now() - Duration::from_millis(tm.maxi_time_ms());
+        tm.enter_endgame_mode();
+        tm.start_time = Instant::now() - Duration::from_millis(tm.optimum_time_ms());
         let clock = tm.endgame_clock();
 
         tm.optimum_time_ms.store(u64::MAX, Ordering::Relaxed);
@@ -1051,17 +853,17 @@ mod tests {
         let sq = Square::D3;
 
         tm.report_iteration(sq, 5.0, 8, false);
-        assert_eq!(tm.prev_best_move.load(Ordering::Relaxed), NO_PREV_MOVE);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 0);
+        assert_eq!(tm.state.lock().unwrap().prev_best_move, None);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 0);
 
         tm.report_iteration(sq, 5.0, 10, false);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 0);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 0);
 
         tm.report_iteration(sq, 5.0, 11, false);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 1);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 1);
 
         tm.report_iteration(sq, 5.0, 12, false);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 2);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 2);
     }
 
     #[test]
@@ -1073,26 +875,26 @@ mod tests {
         tm.report_iteration(sq, 5.0, 10, false);
         tm.report_iteration(sq, 5.0, 11, false);
         tm.report_iteration(sq, 5.0, 12, false);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 2);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 2);
 
         // PV change resets stability
         tm.report_iteration(Square::C4, 5.0, 13, false);
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 0);
+        assert_eq!(tm.state.lock().unwrap().best_move_streak, 0);
     }
 
     #[test]
     fn endgame_mode_allocates_bank_fraction() {
         let tm = make_fischer_tm(60_000, 0, 36);
-        let mid_maxi = tm.maxi_time_ms();
-        tm.set_endgame_mode(true);
-        let end_maxi = tm.maxi_time_ms();
-        let hard = tm.hard_time_limit_ms.load(Ordering::Relaxed);
+        let mid_optimum = tm.optimum_time_ms();
+        tm.enter_endgame_mode();
+        let end_optimum = tm.optimum_time_ms();
+        let hard = tm.state.lock().unwrap().hard_time_limit_ms;
 
         assert!(
-            end_maxi > mid_maxi,
-            "endgame allocation ({end_maxi}) should exceed midgame share ({mid_maxi})"
+            end_optimum > mid_optimum,
+            "endgame allocation ({end_optimum}) should exceed midgame share ({mid_optimum})"
         );
-        assert!(end_maxi <= hard);
+        assert!(end_optimum <= hard);
     }
 
     #[test]
@@ -1103,15 +905,18 @@ mod tests {
             },
             40,
         );
-        assert_eq!(tm.base_time_ms.load(Ordering::Relaxed), 25);
-        assert_eq!(tm.maxi_time_ms(), 25);
-        assert_eq!(tm.hard_time_limit_ms.load(Ordering::Relaxed), 25);
+        {
+            let state = tm.state.lock().unwrap();
+            assert_eq!(state.base_time_ms, 25);
+            assert_eq!(state.hard_time_limit_ms, 25);
+        }
+        assert_eq!(tm.optimum_time_ms(), 25);
         assert!(!tm.uses_continuous_scaling());
         assert!(tm.has_deadline());
 
-        tm.set_endgame_mode(true);
-        assert_eq!(tm.maxi_time_ms(), 25);
-        assert_eq!(tm.hard_time_limit_ms.load(Ordering::Relaxed), 25);
+        tm.enter_endgame_mode();
+        assert_eq!(tm.optimum_time_ms(), 25);
+        assert_eq!(tm.state.lock().unwrap().hard_time_limit_ms, 25);
     }
 
     #[test]
@@ -1123,7 +928,7 @@ mod tests {
             40,
         );
         // Way past any predictive-stop threshold, but before the deadline.
-        tm.start_time = Instant::now() - Duration::from_millis(tm.maxi_time_ms() - 100);
+        tm.start_time = Instant::now() - Duration::from_millis(tm.optimum_time_ms() - 100);
 
         assert!(tm.should_continue_iteration());
         assert!(!tm.is_time_up());
@@ -1132,27 +937,29 @@ mod tests {
     #[test]
     fn instability_ema_rises_on_pv_changes_and_decays_when_stable() {
         let tm = make_fischer_tm(120_000, 0, 40);
-        let base = tm.maxi_time_ms();
+        let base = tm.optimum_time_ms();
 
         // Alternating best moves push the EMA (and the optimum) up.
         tm.report_iteration(Square::D3, 0.0, 10, false);
         tm.report_iteration(Square::C4, 0.0, 11, false);
         tm.report_iteration(Square::D3, 0.0, 12, false);
-        let unstable_optimum = tm.maxi_time_ms();
+        let unstable_optimum = tm.optimum_time_ms();
         assert!(unstable_optimum > base);
 
         // A long stable run decays the EMA; stability scale shrinks further.
         for depth in 13..20 {
             tm.report_iteration(Square::D3, 0.0, depth, false);
         }
-        assert!(tm.maxi_time_ms() < unstable_optimum);
+        assert!(tm.optimum_time_ms() < unstable_optimum);
     }
 
     #[test]
     fn optimum_capped_at_max_factor_times_base() {
         let tm = make_fischer_tm(60_000, 0, 40);
-        let base = tm.base_time_ms.load(Ordering::Relaxed);
-        let hard = tm.hard_time_limit_ms.load(Ordering::Relaxed);
+        let (base, hard) = {
+            let state = tm.state.lock().unwrap();
+            (state.base_time_ms, state.hard_time_limit_ms)
+        };
         let cap = base * MAX_FACTOR;
 
         // Preconditions: the emergency cap max(base*MAX_FACTOR, reserve)
@@ -1169,34 +976,34 @@ mod tests {
             tm.report_iteration(squares[i % 2], 60.0 - 8.0 * i as f32, depth, false);
         }
 
-        assert_eq!(tm.maxi_time_ms(), cap);
+        assert_eq!(tm.optimum_time_ms(), cap);
     }
 
     #[test]
     fn falling_eval_increases_optimum() {
         let tm = make_fischer_tm(120_000, 0, 40);
-        let base = tm.maxi_time_ms();
+        let base = tm.optimum_time_ms();
 
         // First iteration: no reference score yet, optimum stays at base.
         tm.report_iteration(Square::D3, 5.0, 10, false);
-        assert_eq!(tm.maxi_time_ms(), base);
+        assert_eq!(tm.optimum_time_ms(), base);
 
         // Second iteration drops 4 discs -> falling factor kicks in.
         tm.report_iteration(Square::D3, 1.0, 11, false);
         let expected = (base as f64 * (1.0 + 4.0 / FALLING_DIVISOR)) as u64;
-        assert_eq!(tm.maxi_time_ms(), expected);
+        assert_eq!(tm.optimum_time_ms(), expected);
     }
 
     #[test]
     fn rising_eval_slightly_reduces_optimum() {
         let tm = make_fischer_tm(120_000, 0, 40);
-        let base = tm.maxi_time_ms();
+        let base = tm.optimum_time_ms();
 
         tm.report_iteration(Square::D3, 1.0, 10, false);
         tm.report_iteration(Square::D3, 6.0, 11, false); // score jumps up
 
         let expected = (base as f64 * FALLING_MIN) as u64;
-        assert_eq!(tm.maxi_time_ms(), expected);
+        assert_eq!(tm.optimum_time_ms(), expected);
     }
 
     #[test]
@@ -1206,20 +1013,20 @@ mod tests {
         for depth in 10..15 {
             tm.report_iteration(Square::D3, 0.0, depth, false);
         }
-        assert!(!tm.is_easy_move());
+        assert!(!tm.state.lock().unwrap().is_easy_move());
 
         // Window evidence without streak: not easy.
         let tm2 = make_fischer_tm(60_000, 0, 40);
         tm2.report_iteration(Square::D3, 0.0, 10, true);
         tm2.report_iteration(Square::C4, 0.0, 11, true); // PV change resets streak
-        assert!(!tm2.is_easy_move());
+        assert!(!tm2.state.lock().unwrap().is_easy_move());
 
         // Both: easy.
         let tm3 = make_fischer_tm(60_000, 0, 40);
         for depth in 10..15 {
             tm3.report_iteration(Square::D3, 0.0, depth, true);
         }
-        assert!(tm3.is_easy_move());
+        assert!(tm3.state.lock().unwrap().is_easy_move());
     }
 
     #[test]
@@ -1228,10 +1035,10 @@ mod tests {
         for depth in 10..15 {
             tm.report_iteration(Square::D3, 0.0, depth, true);
         }
-        assert!(tm.is_easy_move());
+        assert!(tm.state.lock().unwrap().is_easy_move());
 
         tm.report_iteration(Square::D3, 0.0, 15, false); // re-search happened
-        assert!(!tm.is_easy_move());
+        assert!(!tm.state.lock().unwrap().is_easy_move());
     }
 
     #[test]
@@ -1240,9 +1047,9 @@ mod tests {
         for depth in 10..15 {
             tm.report_iteration(Square::D3, 0.0, depth, true);
         }
-        assert!(tm.is_easy_move());
+        assert!(tm.state.lock().unwrap().is_easy_move());
 
-        let optimum = tm.maxi_time_ms();
+        let optimum = tm.optimum_time_ms();
         let elapsed = (optimum as f64 * (EASY_MIN_FRACTION + 0.05)) as u64;
         // Below the normal min gate (75% of optimum) but past the easy fraction.
         assert!(elapsed < optimum * MIN_PERCENT_NORMAL / 100);
@@ -1257,9 +1064,9 @@ mod tests {
         for depth in 10..15 {
             tm.report_iteration(Square::D3, 0.0, depth, false); // no window evidence
         }
-        assert!(!tm.is_easy_move());
+        assert!(!tm.state.lock().unwrap().is_easy_move());
 
-        let optimum = tm.maxi_time_ms();
+        let optimum = tm.optimum_time_ms();
         let elapsed = (optimum as f64 * (EASY_MIN_FRACTION + 0.05)) as u64;
         tm.start_time = Instant::now() - Duration::from_millis(elapsed);
 
@@ -1269,8 +1076,10 @@ mod tests {
     #[test]
     fn japanese_byo_main_cap_is_reserve_target() {
         let tm = make_japanese_byo_tm(60_000, 5_000, 4);
-        let base = tm.base_time_ms.load(Ordering::Relaxed);
-        let hard = tm.hard_time_limit_ms.load(Ordering::Relaxed);
+        let (base, hard) = {
+            let state = tm.state.lock().unwrap();
+            (state.base_time_ms, state.hard_time_limit_ms)
+        };
         let reserve = base + (hard - base) / EXTENSION_RESERVE_DIVISOR;
         assert!(reserve < hard);
 
@@ -1279,7 +1088,7 @@ mod tests {
             tm.report_iteration(squares[i % 2], 60.0 - 8.0 * i as f32, depth, false);
         }
 
-        assert_eq!(tm.maxi_time_ms(), reserve);
+        assert_eq!(tm.optimum_time_ms(), reserve);
     }
 
     #[test]
@@ -1288,263 +1097,25 @@ mod tests {
         for depth in 10..15 {
             tm.report_iteration(Square::D3, 0.0, depth, true);
         }
-        assert!(tm.is_easy_move());
+        assert!(tm.state.lock().unwrap().is_easy_move());
 
-        tm.set_endgame_mode(true);
-        assert!(!tm.is_easy_move());
-        assert_eq!(tm.best_move_streak.load(Ordering::Relaxed), 0);
+        tm.enter_endgame_mode();
+        let state = tm.state.lock().unwrap();
+        assert!(!state.is_easy_move());
+        assert_eq!(state.best_move_streak, 0);
     }
 
     #[test]
     fn deadline_abort_stays_timed_out_after_the_deadline_moves() {
         let mut tm = make_fischer_tm(60_000, 0, 36);
         let generation = tm.abort_state.begin_search();
-        tm.start_time = Instant::now() - Duration::from_millis(tm.maxi_time_ms());
+        tm.start_time = Instant::now() - Duration::from_millis(tm.optimum_time_ms());
         assert!(tm.check_time_for(generation));
 
         tm.optimum_time_ms
-            .store(tm.maxi_time_ms() * 4, Ordering::Relaxed);
+            .store(tm.optimum_time_ms() * 4, Ordering::Relaxed);
         assert!(!tm.is_time_up());
         record_abort(Some(&tm));
         assert!(tm.timed_out());
-    }
-
-    #[test]
-    fn time_settings_from_gtp_secs_classifies_all_eight_sign_combinations() {
-        let two = NonZeroU32::new(2).unwrap();
-
-        let untimed_zero = TimeSettings::from_gtp_secs(0, 0, 0);
-        assert_eq!(untimed_zero, TimeSettings::Infinite);
-        assert!(!untimed_zero.is_enabled());
-        assert_eq!(
-            (
-                untimed_zero.main_time_secs(),
-                untimed_zero.byoyomi_time_secs(),
-                untimed_zero.byoyomi_stones()
-            ),
-            (0, 0, 0)
-        );
-        assert_eq!(
-            untimed_zero.initial_time_control(),
-            TimeControlMode::Infinite
-        );
-
-        let untimed_stones = TimeSettings::from_gtp_secs(0, 0, 3);
-        assert_eq!(untimed_stones, TimeSettings::Infinite);
-        assert!(!untimed_stones.is_enabled());
-        assert_eq!(untimed_stones.byoyomi_stones(), 0);
-        assert_eq!(
-            untimed_stones.initial_time_control(),
-            TimeControlMode::Infinite
-        );
-
-        let pure_byo = TimeSettings::from_gtp_secs(0, 5, 0);
-        assert_eq!(
-            pure_byo,
-            TimeSettings::Byoyomi {
-                time_per_move_ms: 5_000
-            }
-        );
-        assert!(pure_byo.is_enabled());
-        assert_eq!(
-            (
-                pure_byo.main_time_secs(),
-                pure_byo.byoyomi_time_secs(),
-                pure_byo.byoyomi_stones()
-            ),
-            (0, 5, 0)
-        );
-        assert_eq!(
-            pure_byo.initial_time_control(),
-            TimeControlMode::Byoyomi {
-                time_per_move_ms: 5_000
-            }
-        );
-
-        let mainless_jp_byo = TimeSettings::from_gtp_secs(0, 10, 2);
-        assert_eq!(
-            mainless_jp_byo,
-            TimeSettings::JapaneseByo {
-                main_time_ms: 0,
-                byoyomi_time_ms: 10_000,
-                byoyomi_stones: two,
-            }
-        );
-        assert!(mainless_jp_byo.is_enabled());
-        assert_eq!(
-            (
-                mainless_jp_byo.main_time_secs(),
-                mainless_jp_byo.byoyomi_time_secs(),
-                mainless_jp_byo.byoyomi_stones()
-            ),
-            (0, 10, 2)
-        );
-        assert_eq!(
-            mainless_jp_byo.initial_time_control(),
-            TimeControlMode::JapaneseByo {
-                main_time_ms: 0,
-                time_per_move_ms: 5_000,
-            }
-        );
-
-        let sudden_death = TimeSettings::from_gtp_secs(60, 0, 0);
-        assert_eq!(
-            sudden_death,
-            TimeSettings::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 0,
-            }
-        );
-        assert!(sudden_death.is_enabled());
-        assert_eq!(
-            (
-                sudden_death.main_time_secs(),
-                sudden_death.byoyomi_time_secs(),
-                sudden_death.byoyomi_stones()
-            ),
-            (60, 0, 0)
-        );
-        assert_eq!(
-            sudden_death.initial_time_control(),
-            TimeControlMode::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 0,
-            }
-        );
-
-        let sudden_death_stones = TimeSettings::from_gtp_secs(60, 0, 3);
-        assert_eq!(
-            sudden_death_stones,
-            TimeSettings::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 0,
-            }
-        );
-        assert_eq!(sudden_death_stones.byoyomi_stones(), 0);
-        assert_eq!(
-            sudden_death_stones.initial_time_control(),
-            TimeControlMode::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 0,
-            }
-        );
-
-        let fischer = TimeSettings::from_gtp_secs(60, 5, 0);
-        assert_eq!(
-            fischer,
-            TimeSettings::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 5_000,
-            }
-        );
-        assert_eq!(
-            (
-                fischer.main_time_secs(),
-                fischer.byoyomi_time_secs(),
-                fischer.byoyomi_stones()
-            ),
-            (60, 5, 0)
-        );
-        assert_eq!(
-            fischer.initial_time_control(),
-            TimeControlMode::Fischer {
-                main_time_ms: 60_000,
-                increment_ms: 5_000,
-            }
-        );
-
-        let jp_byo = TimeSettings::from_gtp_secs(60, 10, 2);
-        assert_eq!(
-            jp_byo,
-            TimeSettings::JapaneseByo {
-                main_time_ms: 60_000,
-                byoyomi_time_ms: 10_000,
-                byoyomi_stones: two,
-            }
-        );
-        assert_eq!(
-            (
-                jp_byo.main_time_secs(),
-                jp_byo.byoyomi_time_secs(),
-                jp_byo.byoyomi_stones()
-            ),
-            (60, 10, 2)
-        );
-        assert_eq!(
-            jp_byo.initial_time_control(),
-            TimeControlMode::JapaneseByo {
-                main_time_ms: 60_000,
-                time_per_move_ms: 5_000,
-            }
-        );
-    }
-
-    #[test]
-    fn time_settings_from_gtp_secs_saturates_on_u64_max() {
-        assert_eq!(
-            TimeSettings::from_gtp_secs(u64::MAX, 0, 0),
-            TimeSettings::Fischer {
-                main_time_ms: u64::MAX,
-                increment_ms: 0,
-            }
-        );
-        assert_eq!(
-            TimeSettings::from_gtp_secs(0, u64::MAX, 0),
-            TimeSettings::Byoyomi {
-                time_per_move_ms: u64::MAX,
-            }
-        );
-        assert_eq!(
-            TimeSettings::from_gtp_secs(u64::MAX, u64::MAX, 2),
-            TimeSettings::JapaneseByo {
-                main_time_ms: u64::MAX,
-                byoyomi_time_ms: u64::MAX,
-                byoyomi_stones: NonZeroU32::new(2).unwrap(),
-            }
-        );
-    }
-
-    #[test]
-    fn time_settings_move_time_control_handles_main_time_and_overtime_periods() {
-        assert_eq!(
-            TimeSettings::Infinite.move_time_control(45_000, 3),
-            TimeControlMode::Infinite
-        );
-        assert_eq!(
-            TimeSettings::from_gtp_secs(0, 5, 0).move_time_control(99_000, 4),
-            TimeControlMode::Byoyomi {
-                time_per_move_ms: 5_000,
-            }
-        );
-        assert_eq!(
-            TimeSettings::from_gtp_secs(60, 5, 0).move_time_control(42_000, 4),
-            TimeControlMode::Fischer {
-                main_time_ms: 42_000,
-                increment_ms: 5_000,
-            }
-        );
-
-        let jp_byo = TimeSettings::from_gtp_secs(60, 10, 2);
-        assert_eq!(
-            jp_byo.move_time_control(25_000, 0),
-            TimeControlMode::JapaneseByo {
-                main_time_ms: 25_000,
-                time_per_move_ms: 5_000,
-            }
-        );
-        assert_eq!(
-            jp_byo.move_time_control(8_000, 2),
-            TimeControlMode::JapaneseByo {
-                main_time_ms: 0,
-                time_per_move_ms: 4_000,
-            }
-        );
-        assert_eq!(
-            jp_byo.move_time_control(3_000, 1),
-            TimeControlMode::JapaneseByo {
-                main_time_ms: 0,
-                time_per_move_ms: 3_000,
-            }
-        );
     }
 }

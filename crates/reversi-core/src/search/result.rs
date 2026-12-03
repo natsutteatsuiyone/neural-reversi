@@ -227,7 +227,7 @@ impl SearchResult {
         }
     }
 
-    pub(crate) fn from_root_move_snapshot(
+    fn from_root_move_snapshot(
         root_moves: &[RootMove],
         best_move: &RootMove,
         depth: Depth,
@@ -363,15 +363,13 @@ mod tests {
     }
 
     struct TestResources {
-        root_moves: RootMoves,
         tt: TranspositionTable,
         eval: Arc<Eval>,
     }
 
     impl TestResources {
-        fn new(board: &Board) -> Self {
+        fn new() -> Self {
             Self {
-                root_moves: RootMoves::new(board),
                 tt: TranspositionTable::new(0),
                 eval: Eval::shared_for_tests(),
             }
@@ -381,7 +379,7 @@ mod tests {
             SearchContext::new(
                 board,
                 Selectivity::None,
-                &self.root_moves,
+                RootMoves::new(board),
                 &self.tt,
                 &self.eval,
             )
@@ -391,7 +389,7 @@ mod tests {
     #[test]
     fn without_a_completed_iteration_reports_the_tt_move_then_the_quick_move() {
         let board = Board::new();
-        let res = TestResources::new(&board);
+        let res = TestResources::new();
         let ctx = res.context(&board);
         let quick = quick_move(&board, ctx.eval).best_move().unwrap();
         let tt_sq = board.legal_moves().iter().find(|&sq| sq != quick).unwrap();
@@ -420,7 +418,7 @@ mod tests {
     #[test]
     fn without_a_completed_iteration_reports_only_an_exact_cached_endgame_score() {
         let board = Board::from_bitboards(0xde52_7100_7814_a8a2_u64, 0x21ad_0eff_87eb_175d_u64);
-        let res = TestResources::new(&board);
+        let res = TestResources::new();
         let ctx = res.context(&board);
         let quick = quick_move(&board, ctx.eval);
         let tt_sq = Square::H6;
@@ -459,7 +457,7 @@ mod tests {
     #[test]
     fn without_a_completed_iteration_the_searched_nodes_are_still_reported() {
         let board = Board::new();
-        let res = TestResources::new(&board);
+        let res = TestResources::new();
         let mut ctx = res.context(&board);
         ctx.n_nodes = 1_000;
         let quick_nodes = quick_move(&board, ctx.eval).n_nodes();
@@ -490,8 +488,8 @@ mod tests {
     #[test]
     fn completing_an_iteration_leaves_the_searched_line_order_in_place() {
         let board = Board::new();
-        let res = TestResources::new(&board);
-        let ctx = res.context(&board);
+        let res = TestResources::new();
+        let mut ctx = res.context(&board);
         let order: Vec<Square> = ctx.root_moves.snapshot().iter().map(|rm| rm.sq).collect();
         let mut completed = CompletedState::new(2);
         let pv = [None; MAX_PLY];
@@ -520,7 +518,7 @@ mod tests {
     #[test]
     fn interrupted_iteration_reports_saved_scores_pv_and_level_with_live_nodes() {
         let board = Board::from_bitboards(0xde52_7100_7814_a8a2_u64, 0x21ad_0eff_87eb_175d_u64);
-        let resources = TestResources::new(&board);
+        let resources = TestResources::new();
         let mut ctx = resources.context(&board);
         ctx.selectivity = Selectivity::Level2;
         let mut completed = CompletedState::new(2);
@@ -567,7 +565,7 @@ mod tests {
     #[test]
     fn quick_move_returns_legal_one_ply_result_or_no_legal_move() {
         let board = Board::new();
-        let res = TestResources::new(&board);
+        let res = TestResources::new();
         let ctx = res.context(&board);
 
         let best_move = quick_move(&board, ctx.eval)

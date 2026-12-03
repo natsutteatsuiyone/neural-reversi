@@ -5,7 +5,6 @@
 mod lazy_smp;
 
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::sync::Arc;
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -21,7 +20,7 @@ use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::node_type::{NonPV, Root};
 use crate::search::result::{CompletedState, SearchResult};
-use crate::search::root_move::RootMoves;
+use crate::search::root_move::{RootMove, RootMoves};
 use crate::search::strategy::MidGameStrategy;
 use crate::search::threading::Thread;
 use crate::search::time_control::{record_abort, should_stop_iteration};
@@ -30,7 +29,6 @@ use crate::square::Square;
 use crate::transposition_table::Bound;
 use crate::types::Depth;
 
-pub(in crate::search) use lazy_smp::Helper;
 use lazy_smp::{Helpers, vote_best};
 
 /// Depth threshold for switching iteration step from +2 to +1.
@@ -54,14 +52,18 @@ const DEPTH1_MOVE_ORDER_MASKS: [Bitboard; 10] = [
 /// The other threads of a parallel pool run Lazy SMP helper searches on the
 /// same root until this search returns or hands the root to the endgame
 /// solver, which then runs its own helper searches on the same threads.
-pub fn search_root(task: SearchTask, max_depth: Depth, thread: &Arc<Thread>) -> SearchResult {
+pub(in crate::search) fn search_root(
+    task: SearchTask,
+    max_depth: Depth,
+    thread: &Thread,
+) -> SearchResult {
     let board = task.board;
     let root_moves = RootMoves::new(&board);
 
     let mut ctx = SearchContext::new(
         &board,
         task.mid_selectivity,
-        &root_moves,
+        root_moves,
         &task.tt,
         &task.eval,
     );
@@ -81,13 +83,12 @@ pub fn search_root(task: SearchTask, max_depth: Depth, thread: &Arc<Thread>) -> 
     let n_empties = ctx.n_empties;
 
     let max_depth = max_depth.max(1).min(n_empties);
-    ctx.correction_history = Some(task.corrections.take(thread.idx()));
-    let helpers = Helpers::start(&task, max_depth);
-    let outcome = iterate(&mut ctx, &board, &task, max_depth, &helpers, thread);
-    let helper_results = helpers.stop();
-    if let Some(history) = ctx.correction_history.take() {
-        task.corrections.put(thread.idx(), history);
-    }
+    let (outcome, helper_results) =
+        ctx.with_correction_history(&task.corrections, thread.idx(), |ctx| {
+            let helpers = Helpers::start(&task, max_depth);
+            let outcome = iterate(ctx, &task, max_depth, &helpers, thread);
+            (outcome, helpers.stop())
+        });
     ctx.merge_counters(&helper_results.counters);
 
     match outcome {
@@ -123,12 +124,12 @@ enum Outcome {
 /// Runs the main thread's iterative deepening up to `max_depth`.
 fn iterate(
     ctx: &mut SearchContext,
-    board: &Board,
     task: &SearchTask,
     max_depth: Depth,
     helpers: &Helpers<'_>,
-    thread: &Arc<Thread>,
+    thread: &Thread,
 ) -> Outcome {
+    let board = &task.board;
     let time_manager = task.time_manager.as_deref();
     let n_empties = ctx.n_empties;
     let pv_count = task.pv_count(ctx.root_moves.count());
@@ -141,23 +142,30 @@ fn iterate(
         for pv_idx in 0..pv_count {
             ctx.root_moves.set_pv_idx(pv_idx);
 
-            let (mut alpha, mut beta, delta) = aspiration_window(ctx, depth);
+            let (mut alpha, mut beta, delta) = aspiration_window(ctx, depth, 0);
             let (score, window_clean) =
                 aspiration_search(ctx, board, depth, &mut alpha, &mut beta, delta, thread);
-
-            ctx.root_moves.sort_from_pv_idx();
 
             if thread.is_search_aborted() {
                 break;
             }
 
+            ctx.root_moves.sort_from_pv_idx();
+
             if let Some(ref callback) = task.callback
                 && let Some(rm) = ctx.root_moves.current_pv()
             {
-                let nodes = ctx.n_nodes + helpers.nodes();
-                callback(SearchProgress::from_iteration(
-                    ctx, &rm, depth, max_depth, score, nodes, false,
-                ));
+                let mut progress = SearchProgress::from_iteration(
+                    ctx,
+                    rm,
+                    depth,
+                    max_depth,
+                    score,
+                    ctx.counters(),
+                    false,
+                );
+                progress.nodes += helpers.nodes();
+                callback(progress);
             }
 
             iteration_window_clean = window_clean;
@@ -216,17 +224,21 @@ fn iterate(
 }
 
 /// Returns the aspiration window `(alpha, beta, delta)` for the current PV
-/// line, centered on its running average score once deep enough.
-fn aspiration_window(ctx: &SearchContext, depth: Depth) -> (Score, Score, Score) {
+/// line, centered on its running average score once seeded and deep enough.
+fn aspiration_window(
+    ctx: &SearchContext,
+    depth: Depth,
+    helper_index: usize,
+) -> (Score, Score, Score) {
     let history = ctx
         .root_moves
         .current_pv()
-        .map(|rm| (rm.average_score, rm.mean_squared_score));
-    midgame_window(depth, history, ctx.midgame_helper.map_or(0, Helper::index))
+        .and_then(RootMove::score_history);
+    midgame_window(depth, history, helper_index)
 }
 
 /// Computes the starting depth for iterative deepening.
-pub(super) fn compute_start_depth(max_depth: Depth) -> Depth {
+fn compute_start_depth(max_depth: Depth) -> Depth {
     if max_depth.is_multiple_of(2) { 2 } else { 1 }
 }
 
@@ -242,7 +254,7 @@ fn aspiration_search(
     alpha: &mut Score,
     beta: &mut Score,
     delta: Score,
-    thread: &Arc<Thread>,
+    thread: &Thread,
 ) -> (Score, bool) {
     retry_midgame(alpha, beta, delta, |alpha, beta| {
         let score = search::<Root, MidGameStrategy>(ctx, board, depth, alpha, beta, thread, false);
@@ -269,15 +281,16 @@ fn random_move(board: &Board) -> Square {
 /// Attempts ProbCut pruning for midgame positions.
 ///
 /// `eval_score` is the corrected static evaluation of `board`.
-pub fn try_probcut(
+pub(in crate::search) fn try_probcut(
     ctx: &mut SearchContext,
     board: &Board,
     depth: Depth,
     beta: Score,
     cut_node: bool,
     eval_score: Score,
-    thread: &Arc<Thread>,
+    thread: &Thread,
 ) -> Option<Score> {
+    debug_assert!(ctx.selectivity.is_enabled());
     if !beta.is_finite() {
         return None;
     }
@@ -316,7 +329,7 @@ pub fn try_probcut(
 
 /// Searches positions at depth 2 or 3 for the midgame search, with the
 /// transposition table.
-pub fn evaluate_shallow_with_tt(
+pub(in crate::search) fn evaluate_shallow_with_tt(
     ctx: &mut SearchContext,
     board: &Board,
     depth: Depth,
@@ -532,22 +545,35 @@ mod schedule_tests {
     }
 
     #[test]
-    fn aspiration_window_accepts_history_near_the_score_sentinel() {
+    fn aspiration_window_falls_back_to_full_window_when_root_move_is_unseeded_at_min_depth() {
+        // Lazy SMP helpers with SKIP_SIZE == 4 can skip depths 1..=4 and hit
+        // depth 5 with average_score still at the -Score::INF sentinel.
         let board = Board::new();
-        let roots = RootMoves::new(&board);
         let tt = TranspositionTable::new(0);
         let eval = shared_eval();
-        let ctx = SearchContext::new(&board, Selectivity::Mid, &roots, &tt, &eval);
-        let first = roots.get(0).unwrap().sq;
+        let ctx = SearchContext::new(&board, Selectivity::Mid, RootMoves::new(&board), &tt, &eval);
 
-        roots.update(
+        let (alpha, beta, _) = aspiration_window(&ctx, ASPIRATION_MIN_DEPTH, 14);
+        assert_eq!((alpha, beta), (-Score::INF, Score::INF));
+    }
+
+    #[test]
+    fn aspiration_window_accepts_history_near_the_score_sentinel() {
+        let board = Board::new();
+        let tt = TranspositionTable::new(0);
+        let eval = shared_eval();
+        let mut ctx =
+            SearchContext::new(&board, Selectivity::Mid, RootMoves::new(&board), &tt, &eval);
+        let first = ctx.root_moves.get(0).unwrap().sq;
+
+        ctx.root_moves.update(
             first,
             Score::INF - 1,
             true,
             &[None; crate::constants::MAX_PLY],
         );
 
-        let (alpha, beta, delta) = aspiration_window(&ctx, 5);
+        let (alpha, beta, delta) = aspiration_window(&ctx, 5, 0);
         assert_eq!((alpha, beta), (-Score::INF, Score::INF));
         assert_eq!(delta.value(), 105_840);
     }
@@ -560,7 +586,7 @@ mod schedule_tests {
         let search_window = |mut alpha, mut beta| {
             let roots = RootMoves::new(&board);
             let tt = TranspositionTable::new(0);
-            let mut ctx = SearchContext::new(&board, Selectivity::None, &roots, &tt, &eval);
+            let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
             let delta = Score::ZERO + 512;
             let (score, clean) = aspiration_search(
                 &mut ctx,
@@ -587,7 +613,7 @@ mod schedule_tests {
         let tt = TranspositionTable::new(0);
         let eval = shared_eval();
         let pool = ThreadPool::new(1);
-        let mut ctx = SearchContext::new(&board, Selectivity::Mid, &roots, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::Mid, roots, &tt, &eval);
         let static_eval = evaluate(&ctx, &board);
 
         for depth in [4, 6] {
@@ -633,7 +659,7 @@ mod schedule_tests {
         let tt = TranspositionTable::new(0);
         let eval = shared_eval();
         let pool = ThreadPool::new(1);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &roots, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
         tt.store(
             tt.probe(&board, board.hash()).slot(),
             &board,
@@ -715,7 +741,7 @@ mod schedule_tests {
             terminal,
         ] {
             let roots = RootMoves::new(&board);
-            let mut ctx = SearchContext::new(&board, Selectivity::None, &roots, &tt, &eval);
+            let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
             let side = ctx.side_to_move;
             for (depth, verify) in [
                 (
@@ -811,6 +837,7 @@ mod schedule_tests {
             },
             pool.abort_state(),
             n_empties,
+            false,
         ));
         let task = SearchTask {
             board,

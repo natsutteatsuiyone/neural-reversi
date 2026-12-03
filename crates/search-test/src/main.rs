@@ -51,6 +51,7 @@ struct IterationData {
     score: Score,
     best_move: Square,
     selectivity: Selectivity,
+    nodes: u64,
     counters: SearchCounters,
     is_endgame: bool,
     elapsed: std::time::Duration,
@@ -59,6 +60,7 @@ struct IterationData {
 struct IterationLog {
     iterations: Vec<IterationData>,
     last_report: (Instant, SearchCounters),
+    last_nodes: u64,
 }
 
 impl IterationLog {
@@ -66,20 +68,26 @@ impl IterationLog {
         let Some(best_move) = progress.best_move else {
             return;
         };
-        let mut counters = progress.counters;
-        // Midgame progress also counts the helpers' completed iterations.
-        counters.n_nodes = progress.nodes;
+        let counters = progress.counters;
         let (start, baseline) = progress.endgame_start.as_ref().unwrap_or(&self.last_report);
+        let delta = counters.delta_since(baseline);
+        let nodes = if progress.is_endgame {
+            delta.n_nodes
+        } else {
+            progress.nodes.saturating_sub(self.last_nodes)
+        };
         self.iterations.push(IterationData {
             depth: progress.depth,
             score: progress.score,
             best_move,
             selectivity: progress.selectivity,
-            counters: counters.delta_since(baseline),
+            nodes,
+            counters: delta,
             is_endgame: progress.is_endgame,
             elapsed: now.duration_since(*start),
         });
         self.last_report = (now, counters);
+        self.last_nodes = progress.nodes;
     }
 }
 
@@ -342,7 +350,7 @@ impl SearchStats {
             level.exact += usize::from(error < 0.05);
             level.wdl_flips += usize::from(score.cmp(&Score::ZERO) != expected.cmp(&Score::ZERO));
             level.abs_error_sum += error as f64;
-            level.nodes += iter.counters.n_nodes;
+            level.nodes += iter.nodes;
             level.time += iter.elapsed;
             if let Some(&value) = move_values.get(&iter.best_move) {
                 let loss = (expected - value).max(Score::ZERO).to_disc_diff_f32();
@@ -620,6 +628,7 @@ fn execute_test_case(
     let log = Arc::new(Mutex::new(IterationLog {
         iterations: Vec::new(),
         last_report: (start, SearchCounters::default()),
+        last_nodes: 0,
     }));
     let callback_log = log.clone();
     let base_options = match *constraint {
@@ -859,7 +868,7 @@ fn print_verbose_iterations(iterations: &[IterationData], result: &TestResult) {
                 depth,
                 score: format!("{:>+.1}", iter.score.to_disc_diff_f32()),
                 best: format!("{:?}", iter.best_move),
-                nodes: counters.n_nodes.to_formatted_string(&Locale::en),
+                nodes: iter.nodes.to_formatted_string(&Locale::en),
                 time: format!("{:.4}s", iter.elapsed.as_secs_f64()),
                 tt_rate: format_rate(counters.tt_hits, counters.tt_probes),
                 pc_rate: format_rate(counters.probcut_cuts, counters.probcut_attempts),
@@ -1410,6 +1419,7 @@ mod tests {
         let mut log = IterationLog {
             iterations: Vec::new(),
             last_report: (start, SearchCounters::default()),
+            last_nodes: 0,
         };
         let mut handoff = None;
         for (now, progress) in reports.drain(..) {

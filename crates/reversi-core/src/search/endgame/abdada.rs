@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::constants::MAX_PLY;
 use crate::eval::{Eval, EvalMode};
 use crate::probcut::Selectivity;
 use crate::score::Score;
@@ -120,48 +119,53 @@ enum JobState {
         epoch: RootEpoch,
         spec: JobSpec,
     },
-    Completed {
-        outcome: Option<RootOutcome>,
-    },
+    HelperWon(RootOutcome),
 }
 
 impl JobState {
     /// Publishes the next epoch for `spec`.
     fn start(&mut self, root_epoch: &RootEpochState, spec: JobSpec) -> RootEpoch {
-        debug_assert!(!matches!(self, JobState::Running { .. }));
+        debug_assert!(matches!(self, JobState::Idle));
         root_epoch.publish_next(|epoch| {
             *self = JobState::Running { epoch, spec };
         })
     }
 
-    /// Completes `epoch` with `outcome` and ends it, unless the epoch has
-    /// already ended; returns whether this call completed it.
-    fn try_complete(
+    /// Completes `epoch` with a helper's `outcome` and ends it, unless the
+    /// epoch has already ended.
+    fn complete_from_helper(
         &mut self,
         epoch: RootEpoch,
-        outcome: Option<RootOutcome>,
+        outcome: RootOutcome,
         root_epoch: &RootEpochState,
-    ) -> bool {
+    ) {
         if matches!(*self, JobState::Running { epoch: running, .. } if running == epoch) {
-            *self = JobState::Completed { outcome };
+            *self = JobState::HelperWon(outcome);
             root_epoch.finish(epoch);
-            true
-        } else {
-            false
         }
     }
 
-    fn take_outcome(&mut self) -> Option<RootOutcome> {
-        match self {
-            JobState::Completed { outcome } => outcome.take(),
-            _ => None,
+    /// Ends `epoch` from the main thread and resets to [`JobState::Idle`],
+    /// returning the winning helper's outcome if a helper already finished it.
+    fn finish_from_main(
+        &mut self,
+        epoch: RootEpoch,
+        root_epoch: &RootEpochState,
+    ) -> Option<RootOutcome> {
+        match std::mem::take(self) {
+            JobState::Running { epoch: running, .. } => {
+                debug_assert_eq!(running, epoch);
+                root_epoch.finish(running);
+                None
+            }
+            JobState::HelperWon(outcome) => Some(outcome),
+            JobState::Idle => None,
         }
     }
 
-    /// Ends a running epoch without a result.
+    /// Ends any running epoch without a result and resets to [`JobState::Idle`].
     fn finish_running(&mut self, root_epoch: &RootEpochState) {
-        if let JobState::Running { epoch, .. } = *self {
-            *self = JobState::Completed { outcome: None };
+        if let JobState::Running { epoch, .. } = std::mem::take(self) {
             root_epoch.finish(epoch);
         }
     }
@@ -180,11 +184,9 @@ fn search_root_in_epoch(
     alpha: Score,
     beta: Score,
     epoch: RootEpoch,
-    thread: &Arc<Thread>,
+    thread: &Thread,
 ) -> EpochSearchOutcome {
-    ctx.ancestors.clear(ctx.n_nodes);
-    ctx.speculation_active = false;
-    ctx.defer_first_once = false;
+    ctx.abdada.reset_for_epoch(ctx.n_nodes);
     let _guard = thread.bind_root_epoch(epoch);
     let score =
         search::<Root, EndGameStrategy>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
@@ -256,18 +258,18 @@ impl SharedState {
         }
     }
 
-    fn run_helper(&self, thread: &Arc<Thread>) {
+    fn run_helper(&self, thread: &Thread) {
         let root_moves = RootMoves::new(&self.board);
         let mut ctx = SearchContext::new(
             &self.board,
             Selectivity::None,
-            &root_moves,
+            root_moves,
             &self.tt,
             &self.eval,
         );
         ctx.eval_mode = EvalMode::Small;
-        ctx.leaf_depth = self.leaf_depth;
-        ctx.defer_depth = self.defer_depth;
+        ctx.abdada
+            .configure_depths(self.leaf_depth, self.defer_depth);
 
         let root_epoch = thread.root_epoch();
         let mut last_epoch = None;
@@ -293,12 +295,12 @@ impl SharedState {
                 ctx.root_moves.sort_from_pv_idx();
                 let outcome = RootOutcome {
                     score,
-                    winner: ctx.root_moves.current_pv(),
+                    winner: ctx.root_moves.current_pv().cloned(),
                 };
                 self.job
                     .lock()
                     .unwrap()
-                    .try_complete(epoch, Some(outcome), root_epoch);
+                    .complete_from_helper(epoch, outcome, root_epoch);
             }
             drop(active);
         }
@@ -320,15 +322,20 @@ impl<'a> Workers<'a> {
         Self(None)
     }
 
-    /// Starts the helpers, unless the pool has one thread or the root is too
-    /// shallow to share.
-    pub(super) fn start(task: &'a SearchTask, n_empties: u32) -> Self {
-        if task.pool.size <= 1 || n_empties < MIN_DEFER_DEPTH {
+    /// Starts the helpers (unless the pool has one thread or the root is too
+    /// shallow to share) and configures `ctx` with the matching leaf and claim
+    /// depths.
+    pub(super) fn start(task: &'a SearchTask, ctx: &mut SearchContext) -> Self {
+        let n_empties = ctx.n_empties;
+        if task.pool.size() <= 1 || n_empties < MIN_DEFER_DEPTH {
+            ctx.abdada
+                .configure_depths(DEPTH_TO_NWS, defer_depth(n_empties, DEPTH_TO_NWS));
             return Self(None);
         }
 
-        let leaf_depth = leaf_depth(n_empties, task.pool.size);
+        let leaf_depth = leaf_depth(n_empties, task.pool.size());
         let defer_depth = defer_depth(n_empties, leaf_depth);
+        ctx.abdada.configure_depths(leaf_depth, defer_depth);
         let shared = Arc::new(SharedState {
             board: task.board,
             tt: task.tt.clone(),
@@ -341,27 +348,12 @@ impl<'a> Workers<'a> {
             results: Mutex::new(SearchCounters::default()),
         });
         let worker_shared = shared.clone();
-        let job: HelperJob = Arc::new(move |thread: &Arc<Thread>| worker_shared.run_helper(thread));
+        let job: HelperJob = Arc::new(move |thread: &Thread| worker_shared.run_helper(thread));
         task.pool.start_helpers(&job);
         Self(Some(ActiveWorkers {
             pool: &task.pool,
             shared,
         }))
-    }
-
-    /// Sets the leaf and claim depths of the main thread's context to the
-    /// ones the helpers use.
-    pub(super) fn configure_context(&self, ctx: &mut SearchContext) {
-        match &self.0 {
-            Some(active) => {
-                ctx.leaf_depth = active.shared.leaf_depth;
-                ctx.defer_depth = active.shared.defer_depth;
-            }
-            None => {
-                ctx.leaf_depth = DEPTH_TO_NWS;
-                ctx.defer_depth = defer_depth(ctx.n_empties, DEPTH_TO_NWS);
-            }
-        }
     }
 
     /// Returns the counters the helpers have accumulated, after the helpers
@@ -394,7 +386,7 @@ impl<'a> Workers<'a> {
         board: &Board,
         alpha: Score,
         beta: Score,
-        thread: &Arc<Thread>,
+        thread: &Thread,
     ) -> Score {
         let Some(active) = &self.0 else {
             return search::<Root, EndGameStrategy>(
@@ -423,43 +415,30 @@ impl<'a> Workers<'a> {
 
         let result = search_root_in_epoch(ctx, board, alpha, beta, epoch, thread);
 
-        let mut job = shared.job.lock().unwrap();
+        let helper_outcome = shared
+            .job
+            .lock()
+            .unwrap()
+            .finish_from_main(epoch, root_epoch);
         match result {
-            EpochSearchOutcome::Completed(score) => {
-                if job.try_complete(epoch, None, root_epoch) {
-                    return score;
-                }
-                if let Some(outcome) = job.take_outcome() {
-                    drop(job);
-                    let score = outcome.score;
-                    apply_outcome(ctx, outcome);
-                    return score;
-                }
-                debug_assert!(false, "an epoch ended by a helper has an outcome");
-                score
-            }
-            EpochSearchOutcome::Stopped if thread.is_search_aborted() => {
-                job.try_complete(epoch, None, root_epoch);
-                Score::ZERO
-            }
-            EpochSearchOutcome::Stopped => {
-                let outcome = job.take_outcome();
-                drop(job);
-                if let Some(outcome) = outcome {
-                    let score = outcome.score;
-                    apply_outcome(ctx, outcome);
-                    score
-                } else {
+            EpochSearchOutcome::Completed(score) => match helper_outcome {
+                Some(outcome) => apply_outcome(ctx, outcome),
+                None => score,
+            },
+            EpochSearchOutcome::Stopped if thread.is_search_aborted() => Score::ZERO,
+            EpochSearchOutcome::Stopped => match helper_outcome {
+                Some(outcome) => apply_outcome(ctx, outcome),
+                None => {
                     debug_assert!(false, "an epoch ended without an abort has an outcome");
                     Score::ZERO
                 }
-            }
+            },
         }
     }
 
     fn shutdown(&mut self) -> Option<Arc<SharedState>> {
         let active = self.0.take()?;
-        active.shared.finish(active.pool.main().root_epoch());
+        active.shared.finish(active.pool.root_epoch());
         active.pool.stop_helpers();
         Some(active.shared)
     }
@@ -479,22 +458,20 @@ impl Drop for Workers<'_> {
 }
 
 /// Replaces the root-move results of `ctx` from the current PV index on with
-/// the best root move of the helper that completed the root.
-fn apply_outcome(ctx: &mut SearchContext, outcome: RootOutcome) {
-    if let Some(rm) = outcome.winner {
-        ctx.root_moves.reset_scores_from_pv_idx();
-        let mut pv_buf = [None; MAX_PLY];
-        for (slot, &sq) in pv_buf.iter_mut().zip(&rm.pv) {
-            *slot = Some(sq);
-        }
-        ctx.root_moves.update(rm.sq, rm.score, true, &pv_buf);
+/// the best root move of the helper that completed the root, and returns the
+/// helper's score.
+fn apply_outcome(ctx: &mut SearchContext, outcome: RootOutcome) -> Score {
+    if let Some(rm) = &outcome.winner {
+        ctx.root_moves.replace_from_pv_idx(rm);
     }
+    outcome.score
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::Board;
+    use crate::constants::MAX_PLY;
     use crate::engine::Engine;
     use crate::eval::Eval;
     use crate::level::Level;
@@ -531,7 +508,6 @@ mod tests {
     fn job_state_lifecycle_resolves_races_and_shutdown() {
         let root_epoch = RootEpochState::new();
         let mut job = JobState::default();
-        assert!(job.take_outcome().is_none());
 
         let spec = JobSpec {
             pv_idx: 0,
@@ -543,31 +519,48 @@ mod tests {
         let disc = |d| Score::from_disc_diff(DiscScore::new(d));
 
         let e1 = job.start(&root_epoch, spec);
-        assert!(job.try_complete(
+        job.complete_from_helper(
             e1,
-            Some(RootOutcome {
+            RootOutcome {
                 score: disc(4),
                 winner: None,
-            }),
+            },
             &root_epoch,
-        ));
+        );
         assert!(!root_epoch.is_active(e1));
-        assert!(!job.try_complete(
+        // A second helper completing the same epoch must not overwrite the first.
+        job.complete_from_helper(
             e1,
-            Some(RootOutcome {
+            RootOutcome {
                 score: disc(-2),
                 winner: None,
-            }),
+            },
             &root_epoch,
-        ));
-        assert_eq!(job.take_outcome().map(|o| o.score), Some(disc(4)));
-        assert!(job.take_outcome().is_none());
+        );
+        assert_eq!(
+            job.finish_from_main(e1, &root_epoch).map(|o| o.score),
+            Some(disc(4))
+        );
+        assert!(matches!(job, JobState::Idle));
 
         let e2 = job.start(&root_epoch, spec);
-        job.finish_running(&root_epoch);
+        assert!(job.finish_from_main(e2, &root_epoch).is_none());
         assert!(!root_epoch.is_active(e2));
-        assert!(job.take_outcome().is_none());
-        assert!(!job.try_complete(e2, None, &root_epoch));
+        assert!(matches!(job, JobState::Idle));
+
+        let e3 = job.start(&root_epoch, spec);
+        job.finish_running(&root_epoch);
+        assert!(!root_epoch.is_active(e3));
+        assert!(matches!(job, JobState::Idle));
+        job.complete_from_helper(
+            e3,
+            RootOutcome {
+                score: disc(2),
+                winner: None,
+            },
+            &root_epoch,
+        );
+        assert!(matches!(job, JobState::Idle));
     }
 
     #[test]
@@ -578,15 +571,15 @@ mod tests {
         let tt = TranspositionTable::new(1);
         let eval = Eval::shared_for_tests();
         let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
-        let moves = root_moves.snapshot();
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
+        let moves = ctx.root_moves.snapshot();
         let (earlier_pv, loser, winner) = (moves[0].sq, moves[1].sq, moves[2].sq);
         let disc = |d| Score::from_disc_diff(DiscScore::new(d));
 
         let no_pv = [None; MAX_PLY];
-        root_moves.update(earlier_pv, disc(6), true, &no_pv);
-        root_moves.update(loser, disc(2), true, &no_pv);
-        root_moves.set_pv_idx(1);
+        ctx.root_moves.update(earlier_pv, disc(6), true, &no_pv);
+        ctx.root_moves.update(loser, disc(2), true, &no_pv);
+        ctx.root_moves.set_pv_idx(1);
 
         let line = vec![winner, Square::A1, Square::H8];
         let mut best = RootMove::new(winner);
@@ -600,7 +593,7 @@ mod tests {
             },
         );
 
-        let after = root_moves.snapshot();
+        let after = ctx.root_moves.snapshot();
         let of = |sq| after.iter().find(|rm| rm.sq == sq).unwrap();
         assert_eq!(of(earlier_pv).score, disc(6));
         assert_eq!(of(loser).score, -Score::INF);

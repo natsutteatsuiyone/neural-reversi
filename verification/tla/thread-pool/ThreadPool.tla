@@ -21,9 +21,6 @@ WorkModes == {"idle", "Midgame", "Endgame"}
 (* --algorithm ThreadPool
 
 variables
-    ready = [t \in Threads |-> (t = MainId)],
-    poolReady = FALSE,
-    thinking = FALSE,
     msgQueue = <<>>,
     resultReady = FALSE,
     searchesSent = 0,
@@ -46,9 +43,6 @@ define
     OtherRefs(a) == {x \in AllActors : x # a /\ holdsRef[x]}
 
     TypeOK ==
-        /\ ready \in [Threads -> BOOLEAN]
-        /\ poolReady \in BOOLEAN
-        /\ thinking \in BOOLEAN
         /\ msgQueue \in Seq(Messages)
         /\ Len(msgQueue) <= 2
         /\ resultReady \in BOOLEAN
@@ -67,10 +61,6 @@ define
         /\ joining \in [AllActors -> Threads \cup {NONE}]
         /\ holdsRef \in [AllActors -> BOOLEAN]
 
-    \* Pool startup barrier: no search starts before all threads signal ready.
-    ReadyBeforeSearch ==
-        (poolReady \/ searchesSent > 0 \/ thinking) => \A t \in Threads : ready[t]
-
     JobsMatchPhase ==
         \A w \in Workers :
             /\ helperJob[w] \in {"idle", phase}
@@ -87,8 +77,8 @@ define
     \* No search or helper job is active or starts once exit begins.
     NoUseAfterExit ==
         exiting =>
-            /\ ~thinking
-            /\ \A w \in Workers : workMode[w] = "idle" /\ helperJob[w] = "idle"
+            /\ ~searching[MainId]
+            /\ \A w \in Workers : ~searching[w] /\ workMode[w] = "idle" /\ helperJob[w] = "idle"
 
     \* A thread never attempts to join() itself during shutdown.
     NoSelfJoin ==
@@ -131,16 +121,10 @@ end procedure;
 
 fair process Caller = CallerId
 begin
-C_WaitReady:
-    if Mutant # "skip_wait_ready" then
-        await \A t \in Threads : ready[t];
-    end if;
-    poolReady := TRUE;
 C_Loop:
     if searchesSent < MaxSearches then
         either
             with k \in SearchKinds do
-                thinking := TRUE;
                 holdsRef[MainId] := TRUE;
                 msgQueue := Append(msgQueue, k);
                 searchesSent := searchesSent + 1;
@@ -185,8 +169,6 @@ M_Recv:
         goto M_Exit;
     else
         searching[MainId] := TRUE;
-        \* pool.notify_all() on StartThinking
-        sleeping := [w \in Workers |-> FALSE];
     end if;
 M_Dispatch:
     phase := IF curMsg = "Endgame" THEN "Endgame" ELSE "Midgame";
@@ -194,9 +176,13 @@ M_Book:
     worker := 1;
 M_BookNext:
     while worker < N do
-        if ~failed[worker] \/ Mutant = "rebook_failed_worker" then
+        \* Under Thread::worker mutex: book slot and notify worker_wake.
+        if (~failed[worker] /\ ~exitFlag[worker]) \/ Mutant = "rebook_failed_worker" then
             helperJob[worker] := phase;
             searching[worker] := TRUE;
+            if Mutant # "book_skips_notify" then
+                sleeping[worker] := FALSE;
+            end if;
         end if;
         worker := worker + 1;
     end while;
@@ -229,17 +215,16 @@ M_Handoff:
     phase := "Endgame";
     goto M_Book;
 M_FinishSearch:
-    searching[MainId] := FALSE;
-    if Mutant # "drop_pool_before_clear_thinking" then
-        thinking := FALSE;
+    if Mutant # "drop_pool_before_finish_search" then
+        searching[MainId] := FALSE;
     end if;
     holdsRef[MainId] := FALSE;
     if OtherRefs(MainId) = {} then
         call RunExit();
     end if;
 M_SendResult:
-    if Mutant = "drop_pool_before_clear_thinking" then
-        thinking := FALSE;
+    if Mutant = "drop_pool_before_finish_search" then
+        searching[MainId] := FALSE;
     end if;
     resultReady := TRUE;
     goto M_Loop;
@@ -250,18 +235,22 @@ end process;
 fair process Worker \in Workers
 begin
 W_Loop:
+    \* Under Thread::worker mutex: check exit or booked job, else wait on worker_wake.
     if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
         goto W_Exit;
-    elsif searching[self] then
+    elsif helperJob[self] # "idle" then
         workMode[self] := helperJob[self];
         helperJob[self] := "idle";
         goto W_RunHelper;
-    elsif ~thinking then
-        goto W_SleepCheck;
+    elsif ~exitFlag[self] then
+        sleeping[self] := TRUE;
+        goto W_Wait;
     else
-        await searching[self] \/ ~thinking \/ exitFlag[self];
         goto W_Loop;
     end if;
+W_Wait:
+    await ~sleeping[self];
+    goto W_Loop;
 W_RunHelper:
     either
         holdsRef[self] := TRUE;
@@ -300,19 +289,6 @@ W_AfterDrop:
     else
         goto W_Loop;
     end if;
-W_SleepCheck:
-    \* Under mutex_for_sleep_condition:
-    \* publish ready and enter sleep_condition.wait iff !exit && !thinking.
-    ready[self] := TRUE;
-    if ~exitFlag[self] /\ ~thinking then
-        sleeping[self] := TRUE;
-        goto W_Wait;
-    else
-        goto W_Loop;
-    end if;
-W_Wait:
-    await ~sleeping[self];
-    goto W_Loop;
 W_Exit:
     exited[self] := TRUE;
 end process;

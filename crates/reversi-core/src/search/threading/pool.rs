@@ -1,6 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -17,9 +16,6 @@ use super::thread::{HelperJob, Thread};
 /// Interval in milliseconds at which the timer thread checks the search deadline.
 const CHECK_INTERVAL_MS: u64 = 1;
 
-/// Interval between polls while waiting for threads to signal ready.
-const READY_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
 /// Messages that can be sent to the main thread.
 pub(super) enum Message {
     /// Starts a new search with the given task and returns results via the
@@ -31,19 +27,76 @@ pub(super) enum Message {
     Exit,
 }
 
+/// Deadline watcher thread with immediate wake on cancellation.
+struct SearchTimer {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SearchTimer {
+    fn new() -> Self {
+        Self {
+            stop: Arc::new((Mutex::new(false), Condvar::new())),
+            handle: Mutex::new(None),
+        }
+    }
+
+    fn start(&self, time_manager: Arc<TimeManager>, generation: u32) {
+        let mut handle_slot = self.handle.lock().unwrap();
+        debug_assert!(
+            handle_slot.is_none(),
+            "previous search timer must be stopped before starting a new one"
+        );
+        *self.stop.0.lock().unwrap() = false;
+
+        let stop = self.stop.clone();
+        let handle = thread::Builder::new()
+            .name("search-timer".to_string())
+            .spawn(move || Self::timer_loop(&time_manager, generation, &stop))
+            .expect("failed to spawn timer thread");
+
+        *handle_slot = Some(handle);
+    }
+
+    fn timer_loop(time_manager: &TimeManager, generation: u32, stop: &(Mutex<bool>, Condvar)) {
+        const CHECK_INTERVAL: Duration = Duration::from_millis(CHECK_INTERVAL_MS);
+
+        let mut stopped = stop.0.lock().unwrap();
+        while !*stopped {
+            drop(stopped);
+            if time_manager.check_time_for(generation) {
+                return;
+            }
+            stopped = stop.0.lock().unwrap();
+            if *stopped {
+                return;
+            }
+            (stopped, _) = stop.1.wait_timeout(stopped, CHECK_INTERVAL).unwrap();
+        }
+    }
+
+    fn stop(&self) {
+        {
+            let mut stopped = self.stop.0.lock().unwrap();
+            *stopped = true;
+            self.stop.1.notify_one();
+        }
+        if let Some(handle) = self.handle.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Thread pool for parallel game tree search.
-pub struct ThreadPool {
+pub(crate) struct ThreadPool {
     /// Collection of all threads in the pool.
-    pub(super) threads: Vec<Arc<Thread>>,
+    threads: Vec<Arc<Thread>>,
 
     /// Join handles for thread cleanup on shutdown.
     thread_handles: Vec<JoinHandle<()>>,
 
-    /// Number of threads in the pool.
-    pub(crate) size: usize,
-
-    /// Global flag indicating if the engine is thinking.
-    pub(super) thinking: Arc<AtomicBool>,
+    /// Number of threads in the pool (at least 1).
+    size: usize,
 
     /// Channel sender for sending messages to the main thread.
     sender: Sender<Message>,
@@ -57,48 +110,48 @@ pub struct ThreadPool {
     /// Endgame child positions being searched; absent in a single-thread pool.
     in_flight: Option<Arc<InFlightTable>>,
 
-    /// Handle for the timer thread (protected by mutex for interior mutability).
-    timer_handle: Mutex<Option<JoinHandle<()>>>,
-
-    /// Flag to signal the timer thread to stop.
-    timer_stop: Arc<AtomicBool>,
+    /// Deadline watcher thread for timed searches.
+    timer: SearchTimer,
 }
 
 impl ThreadPool {
-    /// Creates a new thread pool with the specified number of threads and starts them
+    /// Creates a new thread pool with at least one thread and starts all threads
     /// immediately.
-    pub fn new(n_threads: usize) -> Arc<ThreadPool> {
+    pub(crate) fn new(n_threads: usize) -> Arc<ThreadPool> {
+        let size = n_threads.max(1);
         let (sender, receiver) = mpsc::channel();
 
         let mut pool = ThreadPool {
-            threads: Vec::new(),
-            thread_handles: Vec::new(),
-            size: n_threads,
-            thinking: Arc::new(AtomicBool::new(false)),
+            threads: Vec::with_capacity(size),
+            thread_handles: Vec::with_capacity(size),
+            size,
             sender,
             abort_state: Arc::new(AbortState::new()),
             root_epoch: Arc::new(RootEpochState::new()),
-            in_flight: (n_threads > 1).then(|| Arc::new(InFlightTable::new())),
-            timer_handle: Mutex::new(None),
-            timer_stop: Arc::new(AtomicBool::new(false)),
+            in_flight: (size > 1).then(|| Arc::new(InFlightTable::new())),
+            timer: SearchTimer::new(),
         };
 
         pool.init(receiver);
         Arc::new(pool)
     }
 
+    /// Returns the number of threads in the pool.
+    #[inline]
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
     /// Initializes the thread pool by creating and starting all threads.
     fn init(&mut self, receiver: Receiver<Message>) {
         self.create_main_thread(receiver);
         self.create_worker_threads();
-        self.wait_for_threads_ready();
     }
 
     /// Creates a `Thread` sharing this pool's flags and registers it in `threads`.
     fn add_thread(&mut self, idx: usize) -> Arc<Thread> {
         let thread = Arc::new(Thread::new(
             idx,
-            self.thinking.clone(),
             self.abort_state.clone(),
             self.root_epoch.clone(),
             self.size,
@@ -125,22 +178,6 @@ impl ThreadPool {
         }
     }
 
-    /// Waits for all threads to signal they are ready.
-    fn wait_for_threads_ready(&self) {
-        self.main().ready.store(true, Ordering::Release);
-
-        while !self.all_threads_ready() {
-            thread::sleep(READY_POLL_INTERVAL);
-        }
-    }
-
-    /// Checks whether all threads have signaled they are ready.
-    fn all_threads_ready(&self) -> bool {
-        self.threads
-            .iter()
-            .all(|thread| thread.ready.load(Ordering::Acquire))
-    }
-
     /// Shuts down the thread pool and waits for all threads to exit.
     fn exit(&mut self) {
         if self.threads.is_empty() {
@@ -150,14 +187,10 @@ impl ThreadPool {
         // Stop timer thread first to prevent it from setting abort flags
         self.stop_timer();
 
-        // Signal all worker threads to exit and wake them up
+        // Signal all threads to exit and wake any sleeping workers
         for thread in &self.threads {
-            let _lock = thread.mutex_for_sleep_condition.lock().unwrap();
-            thread.exit.store(true, Ordering::Release);
+            thread.signal_exit();
         }
-
-        // Wake up all sleeping threads so they can observe the exit flag
-        self.notify_all();
 
         // Send exit message to main thread's message loop
         // Ignore send error if receiver is already dropped
@@ -202,11 +235,8 @@ impl ThreadPool {
         if let Some(tm) = &task.time_manager
             && tm.has_deadline()
         {
-            self.start_timer(tm.clone(), generation);
+            self.timer.start(tm.clone(), generation);
         }
-
-        // Mark pool as actively thinking before sending message
-        self.thinking.store(true, Ordering::Release);
 
         // Dispatch task to main thread
         self.sender
@@ -234,16 +264,15 @@ impl ThreadPool {
         }
     }
 
-    /// Returns a reference to the main thread (thread 0).
-    pub(crate) fn main(&self) -> &Arc<Thread> {
-        &self.threads[0]
+    /// Returns the shared endgame root epoch state.
+    pub(in crate::search) fn root_epoch(&self) -> &RootEpochState {
+        &self.root_epoch
     }
 
-    /// Wakes up all threads in the pool.
-    pub(super) fn notify_all(&self) {
-        for thread in &self.threads {
-            thread.notify_one();
-        }
+    /// Returns a reference to the main thread (thread 0).
+    #[cfg(test)]
+    pub(crate) fn main(&self) -> &Thread {
+        &self.threads[0]
     }
 
     /// Signals all threads to abort the current search.
@@ -257,50 +286,12 @@ impl ThreadPool {
         self.abort_state.clone()
     }
 
-    /// Starts a timer thread that will abort search `generation` when the
-    /// deadline is reached.
-    ///
-    /// [`start_thinking`](Self::start_thinking) skips this timer in infinite mode.
-    ///
-    /// - Checks every `CHECK_INTERVAL_MS` milliseconds against the current deadline
-    /// - Responds to dynamic time extensions from the [`TimeManager`]
-    /// - Exits cleanly when:
-    ///   - Deadline is reached (requests abort)
-    ///   - [`stop_timer`](Self::stop_timer) is called (search completed early)
-    fn start_timer(&self, time_manager: Arc<TimeManager>, generation: u32) {
-        self.timer_stop.store(false, Ordering::Release);
-
-        let stop_flag = self.timer_stop.clone();
-
-        let handle = thread::Builder::new()
-            .name("search-timer".to_string())
-            .spawn(move || {
-                Self::timer_loop(&time_manager, generation, &stop_flag);
-            })
-            .expect("failed to spawn timer thread");
-
-        *self.timer_handle.lock().unwrap() = Some(handle);
-    }
-
-    /// Runs the timer thread loop.
-    fn timer_loop(time_manager: &TimeManager, generation: u32, stop_flag: &AtomicBool) {
-        const CHECK_INTERVAL: Duration = Duration::from_millis(CHECK_INTERVAL_MS);
-
-        while !stop_flag.load(Ordering::Acquire) && !time_manager.check_time_for(generation) {
-            thread::sleep(CHECK_INTERVAL);
-        }
-    }
-
     /// Stops the timer thread if running.
     ///
     /// This should be called after the search result is received, or before
     /// explicitly aborting a search, to ensure clean shutdown.
     pub(crate) fn stop_timer(&self) {
-        self.timer_stop.store(true, Ordering::Release);
-
-        if let Some(handle) = self.timer_handle.lock().unwrap().take() {
-            let _ = handle.join();
-        }
+        self.timer.stop();
     }
 }
 
@@ -370,10 +361,10 @@ mod tests {
             beta: Score,
             tt: &TranspositionTable,
             eval: &Eval,
-            thread: &Arc<Thread>,
+            thread: &Thread,
         ) -> (Score, u64) {
             let roots = RootMoves::new(board);
-            let mut ctx = SearchContext::new(board, Selectivity::None, &roots, tt, eval);
+            let mut ctx = SearchContext::new(board, Selectivity::None, roots, tt, eval);
             let score = crate::search::search::<NonPV, EndGameStrategy>(
                 &mut ctx,
                 board,
@@ -397,8 +388,6 @@ mod tests {
         let tt = Arc::new(TranspositionTable::new(4));
         let eval = Eval::shared_for_tests();
         let pool = ThreadPool::new(2);
-        pool.thinking.store(true, Ordering::Release);
-        pool.notify_all();
 
         let on_helper = |position: Board, beta: Score| {
             let (send, recv) = std::sync::mpsc::channel();
@@ -570,10 +559,40 @@ mod tests {
                 .unwrap();
             assert_eq!(result.depth(), 10);
             for thread in &pool.threads {
-                assert!(!thread.searching.load(Ordering::Acquire));
+                assert!(!thread.is_busy());
                 assert!(!thread.is_search_aborted());
             }
         }
+    }
+
+    #[cfg(feature = "search-stats")]
+    #[test]
+    fn midgame_reports_total_nodes_and_merges_helper_counters_at_finish() {
+        let pool = ThreadPool::new(2);
+        let mut task = task(
+            &pool,
+            &Eval::shared_for_tests(),
+            Board::new().make_move(crate::square::Square::D3),
+            RootPhase::Midgame { max_depth: 8 },
+            Selectivity::None,
+        );
+        let helper = Arc::clone(&pool.threads[1]);
+        let (send, reports) = mpsc::channel();
+        task.callback = Some(Arc::new(move |progress| {
+            // Finish the helper before the main thread takes its next snapshot.
+            if progress.depth == 2 {
+                helper.wait_for_helper_job();
+            }
+            if progress.depth == 8 {
+                send.send((progress.nodes, progress.counters)).unwrap();
+            }
+        }));
+        let result = pool.start_thinking(task, None).recv().unwrap();
+        let (nodes, main) = reports.try_recv().unwrap();
+        let total = result.counters();
+        assert_eq!(nodes, total.n_nodes);
+        assert!(main.n_nodes < total.n_nodes);
+        assert!(main.tt_probes < total.tt_probes);
     }
 
     #[test]
@@ -594,7 +613,7 @@ mod tests {
         // search of this pool.
         assert!(pool.in_flight.as_deref().unwrap().is_idle());
         for thread in &pool.threads {
-            assert!(!thread.searching.load(Ordering::Acquire));
+            assert!(!thread.is_busy());
         }
     }
 
@@ -603,7 +622,7 @@ mod tests {
         let pool = ThreadPool::new(2);
         let worker_pool = Arc::downgrade(&pool);
         let observed_pool = worker_pool.clone();
-        let main = pool.main().clone();
+        let main = Arc::clone(&pool.threads[0]);
         let (retained, ready) = mpsc::channel();
         let (release, proceed) = mpsc::channel();
         let proceed = Mutex::new(proceed);
@@ -613,13 +632,11 @@ mod tests {
             retained.send(()).unwrap();
             if proceed.lock().unwrap().recv().is_ok() {
                 drop(pool);
-                exited.send(worker.exit.load(Ordering::Acquire)).unwrap();
+                exited.send(worker.is_exit_requested()).unwrap();
             }
         });
-        pool.thinking.store(true, Ordering::Release);
         pool.start_helpers(&job);
         drop(job);
-        pool.notify_all();
         let timeout = Duration::from_secs(10);
         ready
             .recv_timeout(timeout)
@@ -636,7 +653,7 @@ mod tests {
         let result = pool.start_thinking(root, None);
         drop(pool);
         assert!(result.recv_timeout(timeout).unwrap().best_move().is_some());
-        assert!(!main.exit.load(Ordering::Acquire));
+        assert!(!main.is_exit_requested());
 
         release.send(()).unwrap();
         assert!(
@@ -644,7 +661,7 @@ mod tests {
                 .recv_timeout(timeout)
                 .expect("worker did not finish dropping the pool")
         );
-        assert!(main.exit.load(Ordering::Acquire));
+        assert!(main.is_exit_requested());
         assert!(observed_pool.upgrade().is_none());
     }
 }

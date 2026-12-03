@@ -67,8 +67,8 @@ impl RootEpochState {
         if (raw & 1) == 0 {
             return None;
         }
-        let nz = NonZeroU64::new(raw)?;
-        (Some(nz) != last_seen.map(|epoch| epoch.0)).then_some(RootEpoch(nz))
+        let epoch = RootEpoch(NonZeroU64::new(raw)?);
+        (Some(epoch) != last_seen).then_some(epoch)
     }
 
     /// Returns `true` while `epoch` is the running epoch.

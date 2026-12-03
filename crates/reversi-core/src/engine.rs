@@ -76,7 +76,7 @@ impl Engine {
 
     /// Returns the size of the thread pool.
     pub fn n_threads(&self) -> usize {
-        self.pool.size
+        self.pool.size()
     }
 
     /// Creates the search state of a new game, with its own transposition table.

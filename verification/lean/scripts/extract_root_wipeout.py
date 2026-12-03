@@ -101,8 +101,11 @@ def extract(mir, values):
                 env[var] = env[n[1]]
             elif n := re.fullmatch(r"&\(\*\(\(\*(_\d+)\)\.(\d+): &([^\)]+)\)\)", expr):
                 checked(env[n[1]] == "ctx_ref", "wrong owner for a context field")
-                fields = {("1", "search::root_move::RootMoves"): "rows_ref",
-                          ("5", "transposition_table::TranspositionTable"): "table_ref"}
+                fields = {("3", "transposition_table::TranspositionTable"): "table_ref"}
+                env[var] = fields[(n[2], n[3])]
+            elif n := re.fullmatch(r"&(?:mut )?\(\(\*(_\d+)\)\.(\d+): ([^\)]+)\)", expr):
+                checked(env[n[1]] == "ctx_ref", "wrong owner for a context field")
+                fields = {("11", "search::root_move::RootMoves"): "rows_ref"}
                 env[var] = fields[(n[2], n[3])]
             elif n := re.fullmatch(r"Eq\(move (_\d+), const 0_(u32|usize)\)", expr):
                 checked((env[n[1]], n[2]) in (("positive_depth", "u32"), ("positive_count", "usize")),

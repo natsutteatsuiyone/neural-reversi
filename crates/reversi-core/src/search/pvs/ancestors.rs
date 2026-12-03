@@ -20,6 +20,10 @@ const MAX_ANCESTORS: usize = 32;
 /// Nodes a thread searches between TT probes of its tracked ancestors.
 const ANCESTOR_CHECK_INTERVAL: u64 = 1024;
 
+/// Stack length at and above which the probe interval doubles to bound DRAM
+/// TT traffic on deep endgame trees.
+const DEEP_STACK_THRESHOLD: usize = 8;
+
 /// Minimum depth at which a node is tracked as an ancestor.
 pub(in crate::search) const ANCESTOR_MIN_DEPTH: Depth = 16;
 
@@ -27,11 +31,6 @@ pub(in crate::search) const ANCESTOR_MIN_DEPTH: Depth = 16;
 /// [`AncestorStack::push`] and handed back to [`AncestorStack::pop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::search) struct AncestorMark(NonZeroU8);
-
-/// Sentinel mark used to unwind a speculative PV sibling search without
-/// matching any real ancestor frame (`1..=MAX_ANCESTORS`).
-const SPECULATION_UNWIND_MARK: AncestorMark =
-    AncestorMark(NonZeroU8::new(u8::MAX).expect("u8::MAX is non-zero"));
 
 const _: () = assert!(MAX_ANCESTORS < u8::MAX as usize);
 
@@ -68,18 +67,20 @@ impl Default for AncestorEntry {
 }
 
 #[derive(Clone, Copy)]
-struct AncestorCutoff {
-    mark: AncestorMark,
-    score: Score,
+enum UnwindReason {
+    Ancestor { mark: AncestorMark, score: Score },
+    Speculation,
 }
 
-/// Tracked ancestors of the current node and the cutoff the search is
-/// unwinding to, if any.
+const _: () = assert!(std::mem::size_of::<Option<UnwindReason>>() == 8);
+
+/// Tracked ancestors of the current node and the reason the search is
+/// unwinding, if any.
 pub(in crate::search) struct AncestorStack {
     entries: [AncestorEntry; MAX_ANCESTORS],
     len: usize,
     next_check_nodes: u64,
-    cutoff: Option<AncestorCutoff>,
+    unwind: Option<UnwindReason>,
 }
 
 impl Default for AncestorStack {
@@ -88,16 +89,17 @@ impl Default for AncestorStack {
             entries: [AncestorEntry::default(); MAX_ANCESTORS],
             len: 0,
             next_check_nodes: ANCESTOR_CHECK_INTERVAL,
-            cutoff: None,
+            unwind: None,
         }
     }
 }
 
 impl AncestorStack {
-    /// Returns `true` while the search is returning to a cut ancestor.
+    /// Returns `true` while the search is returning to a cut ancestor or
+    /// unwinding an aborted PV sibling speculation.
     #[inline(always)]
     pub(in crate::search) fn is_unwinding(&self) -> bool {
-        self.cutoff.is_some()
+        self.unwind.is_some()
     }
 
     /// Tracks a node and returns its mark, or `None` when the stack is full.
@@ -131,12 +133,16 @@ impl AncestorStack {
     #[inline(always)]
     pub(in crate::search) fn pop(&mut self, mark: Option<AncestorMark>) -> Option<Score> {
         let mark = mark?;
+        debug_assert_eq!(self.len, mark.index() + 1);
         self.len = mark.index();
-        if let Some(cutoff) = self.cutoff
-            && cutoff.mark == mark
+        if let Some(UnwindReason::Ancestor {
+            mark: target,
+            score,
+        }) = self.unwind
+            && target == mark
         {
-            self.cutoff = None;
-            return Some(cutoff.score);
+            self.unwind = None;
+            return Some(score);
         }
         None
     }
@@ -146,7 +152,7 @@ impl AncestorStack {
     #[inline(always)]
     pub(in crate::search) fn clear(&mut self, n_nodes: u64) {
         self.len = 0;
-        self.cutoff = None;
+        self.unwind = None;
         self.next_check_nodes = n_nodes + ANCESTOR_CHECK_INTERVAL;
     }
 
@@ -168,80 +174,25 @@ impl AncestorStack {
 
     /// Probes the TT for any tracked ancestors immediately, advancing the
     /// next check threshold whether or not the stack is empty.
-    ///
-    /// Deep stacks (`len >= 8`) double the interval to bound DRAM TT probe
-    /// traffic on deep endgame trees.
-    #[inline(always)]
+    #[cold]
     pub(in crate::search) fn check_tt_due(
         &mut self,
         n_nodes: u64,
         tt: &TranspositionTable,
         selectivity: Selectivity,
     ) -> bool {
-        if self.len == 0 {
-            self.next_check_nodes = n_nodes + ANCESTOR_CHECK_INTERVAL;
-            return false;
-        }
-        let cut = self.check_tt_slow(n_nodes, tt, selectivity);
-        if self.len >= 8 {
-            self.next_check_nodes = n_nodes + ANCESTOR_CHECK_INTERVAL * 2;
-        }
-        cut
-    }
+        let interval = if self.len >= DEEP_STACK_THRESHOLD {
+            ANCESTOR_CHECK_INTERVAL * 2
+        } else {
+            ANCESTOR_CHECK_INTERVAL
+        };
+        self.next_check_nodes = n_nodes + interval;
 
-    /// Marks the stack as unwinding due to an aborted PV sibling speculation.
-    #[inline(always)]
-    pub(in crate::search) fn trigger_speculation_unwind(&mut self) {
-        if self.cutoff.is_none() {
-            self.cutoff = Some(AncestorCutoff {
-                mark: SPECULATION_UNWIND_MARK,
-                score: Score::ZERO,
-            });
-        }
-    }
-
-    /// Clears a speculation-induced unwind mark once the speculative call returns.
-    #[inline(always)]
-    pub(in crate::search) fn clear_speculation_unwind(&mut self) {
-        if self
-            .cutoff
-            .is_some_and(|cutoff| cutoff.mark == SPECULATION_UNWIND_MARK)
-        {
-            self.cutoff = None;
-        }
-    }
-
-    /// Probes the TT for the tracked ancestors once `n_nodes` is due.
-    ///
-    /// Returns `true` when an ancestor can be cut; the search then unwinds
-    /// to the one nearest the root.
-    #[allow(dead_code)]
-    #[inline(always)]
-    pub(in crate::search) fn check_tt(
-        &mut self,
-        n_nodes: u64,
-        tt: &TranspositionTable,
-        selectivity: Selectivity,
-    ) -> bool {
-        if self.len == 0 || n_nodes < self.next_check_nodes {
-            return false;
-        }
-        self.check_tt_slow(n_nodes, tt, selectivity)
-    }
-
-    #[cold]
-    fn check_tt_slow(
-        &mut self,
-        n_nodes: u64,
-        tt: &TranspositionTable,
-        selectivity: Selectivity,
-    ) -> bool {
-        self.next_check_nodes = n_nodes + ANCESTOR_CHECK_INTERVAL;
         for (i, entry) in self.entries[..self.len].iter().enumerate() {
             if let Some(tt_data) = tt.lookup(&entry.board, entry.hash)
                 && tt_data.can_cut(entry.beta, entry.depth, selectivity, true)
             {
-                self.cutoff = Some(AncestorCutoff {
+                self.unwind = Some(UnwindReason::Ancestor {
                     mark: AncestorMark::from_index(i),
                     score: tt_data.score(),
                 });
@@ -249,6 +200,22 @@ impl AncestorStack {
             }
         }
         false
+    }
+
+    /// Marks the stack as unwinding due to an aborted PV sibling speculation.
+    #[inline(always)]
+    pub(in crate::search) fn trigger_speculation_unwind(&mut self) {
+        if self.unwind.is_none() {
+            self.unwind = Some(UnwindReason::Speculation);
+        }
+    }
+
+    /// Clears a speculation-induced unwind once the speculative call returns.
+    #[inline(always)]
+    pub(in crate::search) fn clear_speculation_unwind(&mut self) {
+        if matches!(self.unwind, Some(UnwindReason::Speculation)) {
+            self.unwind = None;
+        }
     }
 }
 
@@ -303,10 +270,17 @@ mod tests {
             false,
         );
 
-        assert!(!stack.check_tt(ANCESTOR_CHECK_INTERVAL - 1, &tt, Selectivity::None));
+        assert!(!stack.is_check_due(ANCESTOR_CHECK_INTERVAL - 1));
         assert!(!stack.is_unwinding());
 
-        assert!(stack.check_tt(ANCESTOR_CHECK_INTERVAL, &tt, Selectivity::None));
+        assert!(stack.is_check_due(ANCESTOR_CHECK_INTERVAL));
+        assert!(stack.check_tt_due(ANCESTOR_CHECK_INTERVAL, &tt, Selectivity::None));
+        assert!(stack.is_unwinding());
+
+        // Triggering and clearing speculation unwind must not disturb a real
+        // ancestor cutoff.
+        stack.trigger_speculation_unwind();
+        stack.clear_speculation_unwind();
         assert!(stack.is_unwinding());
 
         assert_eq!(stack.pop(None), None);

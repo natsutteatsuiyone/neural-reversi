@@ -9,6 +9,8 @@ METHODS = {
     "reset": "root_move-{impl#1}-reset_scores_from_pv_idx",
     "index": "root_move-{impl#1}-pv_idx",
     "update": "root_move-{impl#1}-update",
+    "replace": "root_move-{impl#1}-replace_from_pv_idx",
+    "findWinner": "root_move-{impl#1}-replace_from_pv_idx-{closure#0}",
     "sort": "root_move-{impl#1}-sort_from_pv_idx",
     "key": "root_move-{impl#1}-sort_from_pv_idx-{closure#0}",
     "find": "root_move-{impl#1}-update-{closure#0}",
@@ -16,9 +18,6 @@ METHODS = {
     "context": "context-{impl#0}-update_root_move",
 }
 FIELDS = ["square", "score", "average", "meanSquared", "pv"]
-LOCK = "std::sync::Mutex::<Vec<RootMove>>::lock"
-UNWRAP = "Result::<std::sync::MutexGuard<'_, Vec<RootMove>>, PoisonError<std::sync::MutexGuard<'_, Vec<RootMove>>>>::unwrap"
-DEREF = "<std::sync::MutexGuard<'_, Vec<RootMove>> as DerefMut>::deref_mut"
 ITER = "core::slice::<impl [RootMove]>::iter_mut"
 PV_ITER = "std::slice::Iter<'_, Option<Square>>"
 SKIP = "Skip<std::slice::IterMut<'_, RootMove>>"
@@ -33,10 +32,12 @@ def program(dump, name):
     sig = next(line for line in normal.splitlines() if line.startswith("fn "))
     signatures = {
         "index": "(_1: &RootMoves) -> usize",
-        "reset": "(_1: &RootMoves) -> ()",
-        "sort": "(_1: &RootMoves) -> ()",
+        "reset": "(_1: &mut RootMoves) -> ()",
+        "sort": "(_1: &mut RootMoves) -> ()",
         "key": "(_1: &mut CLOSURE, _2: &RootMove) -> Reverse<Score>",
-        "update": "(_1: &RootMoves, _2: Square, _3: Score, _4: bool, _5: &[Option<Square>; WIDTH]) -> ()",
+        "update": "(_1: &mut RootMoves, _2: Square, _3: Score, _4: bool, _5: &[Option<Square>; WIDTH]) -> ()",
+        "replace": "(_1: &mut RootMoves, _2: &RootMove) -> ()",
+        "findWinner": "(_1: &mut CLOSURE, _2: &&mut RootMove) -> bool",
         "find": "(_1: &mut CLOSURE, _2: &&mut RootMove) -> bool",
         "map": "(_1: &mut CLOSURE, _2: &Option<Square>) -> Option<Square>",
         "context": "(_1: &mut SearchContext<'_>, _2: Square, _3: Score, _4: bool) -> ()",
@@ -50,6 +51,7 @@ def execute(dump, name, seeded=False, visible=False):
     cfg, src = program(dump, name)
     inputs = {
         "update": ["roots", "sq", "value", "visible", "pvSlots"],
+        "replace": ["roots", "winner"], "findWinner": ["winnerClosure", "candidate"],
         "reset": ["roots"], "index": ["roots"], "context": ["ctx", "sq", "value", "visible"],
         "find": ["closure", "candidate"], "map": ["closure", "slot"],
         "sort": ["roots"], "key": ["closure", "keyRow"],
@@ -67,8 +69,10 @@ def execute(dump, name, seeded=False, visible=False):
             return FIELDS[int(index)]
         if base == "keyRow":
             return "key." + FIELDS[int(index)]
-        table = {("roots", "0"): "mutex", ("roots", "1"): "indexCell",
-                 ("ctx", "1"): "roots", ("candidate", "0"): "rowSquare", ("closure", "0"): "sq"}
+        table = {("roots", "0"): "vec", ("roots", "1"): "index",
+                 ("ctx", "11"): "roots", ("candidate", "0"): "rowSquare", ("closure", "0"): "sq",
+                 ("winnerClosure", "0"): "winner", ("winner", "0"): "sq",
+                 ("winner", "1"): "value", ("winner", "4"): "winnerPv"}
         return table[base, index]
 
     def expr(raw):
@@ -77,6 +81,8 @@ def execute(dump, name, seeded=False, visible=False):
             return env[s]
         if m := re.fullmatch(r"\(\*(_\d+)\)", s):
             return env[m[1]]
+        if m := re.fullmatch(r"\(\(\*\(\(\*(_\d+)\)\.(\d+): &search::root_move::RootMove\)\)\.(\d+): .+\)", s):
+            return field(field(env[m[1]], m[2]), m[3])
         if m := re.fullmatch(r"\(\*\(\(\*(_\d+)\)\.(\d+): .+\)\)", s):
             return field(env[m[1]], m[2])
         if m := re.fullmatch(r"\(\(\*\(\*(_\d+)\)\)\.(\d+): .+\)", s):
@@ -96,13 +102,18 @@ def execute(dump, name, seeded=False, visible=False):
             return "inside"
         if m := re.fullmatch(r"\(\((_\d+) as Some\)\.0: &mut search::root_move::RootMove\)", s):
             checked(env[m[1]] == "optionRow" and iterated, "invalid iterator item")
-            return "row"
+            return "suffixRow" if name == "replace" else "row"
         if m := re.fullmatch(r"discriminant\((_\d+)\)", s):
             checked(env[m[1]] == "optionRow","invalid reset discriminant")
             return "hasItem"
         if m := re.fullmatch(r"CLOSURE \{ sq: (.+) \}", s):
             checked(expr(m[1]) == "sq","wrong captured selector square")
             return "matcher"
+        if m := re.fullmatch(r"CLOSURE \{ winner: (.+) \}", s):
+            checked(expr(m[1]) == "winner", "wrong captured winner")
+            return "matcher"
+        if re.fullmatch(r'const "[^"]*"', s):
+            return "message"
         if m := re.fullmatch(r"(_\d+) as &\[std::option::Option<square::Square>\] \(PointerCoercion\(Unsize, Implicit\)\)", s):
             checked(env[m[1]] == "pvSlots","wrong PV buffer")
             return "pvSlots"
@@ -130,14 +141,13 @@ def execute(dump, name, seeded=False, visible=False):
     def call(fn, vals):
         nonlocal next_call
         ops = {
-            LOCK: (["mutex"], "locked"), UNWRAP: (["locked"], "guard"), DEREF: (["guard"], "vec"),
-            "<std::sync::MutexGuard<\'_, Vec<RootMove>> as Deref>::deref": (["guard"],"vec"),
             "Vec::<RootMove>::len": (["vec"],"length"),
             "<Vec<RootMove> as IndexMut<std::ops::RangeFrom<usize>>>::index_mut": (["vec","range"],"tail"),
             "std::slice::<impl [RootMove]>::sort_by_key::<Reverse<Score>, CLOSURE>": (["tail","CLOSURE"],"sort"),
             "<Vec<RootMove> as DerefMut>::deref_mut": (["vec"],"slice"), ITER: (["slice"],"iter"),
             "<std::slice::IterMut<'_, RootMove> as Iterator>::find::<CLOSURE>": (["iter","matcher"],"found"),
             "Option::<&mut RootMove>::unwrap": (["found"],"row"), "Score::value": (["value"],"value"),
+            "Option::<&mut RootMove>::expect": (["found","message"],"row"),
             "core::num::<impl i32>::abs": (["value"],"absolute"),
             "<Score as Neg>::neg": (["const score::Score::INF"],"negInf"),
             "<Score as PartialEq>::eq": (["old.average","negInf"],"isSeed"),
@@ -147,12 +157,13 @@ def execute(dump, name, seeded=False, visible=False):
             "<std::slice::IterMut<'_, RootMove> as Iterator>::skip": (["iter","idx"],"suffix"),
             f"<{SKIP} as IntoIterator>::into_iter": (["suffix"],"suffix"),
             f"<{SKIP} as Iterator>::next": (["suffix"], "optionRow"),
-            "Atomic::<usize>::load": (["indexCell","std::sync::atomic::Ordering::Relaxed"],"index"),
             "<Square as PartialEq>::eq": (["rowSquare","sq"],"matches"),
             "SearchContext::<'_>::update_pv": (["ctx","sq"],"updatePv"),
             "SearchContext::<'_>::pv": (["ctx"],"currentPv"),
             "RootMoves::update": (["roots","sq","value","visible","currentPv"],"write"),
             "Vec::<Square>::clear": (["pv"],"clear"),
+            "<Vec<Square> as Deref>::deref": (["winnerPv"],"winnerSlice"),
+            "Vec::<Square>::extend_from_slice": (["pv","winnerSlice"],"copyWinnerPv"),
             "core::slice::<impl [Option<Square>]>::iter": (["pvSlots"],"pvIter"),
             f"<{PV_ITER} as Iterator>::map_while::<Square, CLOSURE>": (["pvIter","CLOSURE"],"pvPrefix"),
             f"<Vec<Square> as Extend<Square>>::extend::<MapWhile<{PV_ITER}, CLOSURE>>": (["pv","pvPrefix"],"extend"),
@@ -167,13 +178,13 @@ def execute(dump, name, seeded=False, visible=False):
         if value == "optionRow":
             checked(next_call in (None,pc),"reset must return to the same iterator next call")
             next_call = pc
-        if value in ("locked","row","suffix","idx","optionRow","updatePv","currentPv","write","clear","extend","sort"):
+        if value in ("locked","row","suffix","idx","optionRow","updatePv","currentPv","write","clear","extend","copyWinnerPv","sort"):
             effects.append(value)
         if value == "clear":
             fields["pv"] = "[]"
-        if value == "extend":
+        if value in ("extend", "copyWinnerPv"):
             checked(fields["pv"] == "[]", "destination was not cleared")
-            fields["pv"] = "pvPrefix slots.toList"
+            fields["pv"] = "winnerPv" if value == "copyWinnerPv" else "pvPrefix slots.toList"
         return value
 
     pc = 0
@@ -183,6 +194,11 @@ def execute(dump, name, seeded=False, visible=False):
             if m := re.fullmatch(r"(_\d+) = (.*);", s):
                 env[m[1]] = expr(m[2])
             elif m := re.fullmatch(r"\(\(\*(_\d+)\)\.(\d+): [^()]+\) = (.+);", s):
+                if env[m[1]] == "suffixRow":
+                    checked(FIELDS[int(m[2])] == "score" and expr(m[3]) == "negInf",
+                            "replace: suffix reset must only clear the score")
+                    effects.append("resetScore")
+                    continue
                 checked(env[m[1]] == "row","store to wrong object")
                 f = field("row",m[2])
                 fields[f] = expr(m[3])
@@ -227,14 +243,15 @@ def execute(dump, name, seeded=False, visible=False):
 
 def render(dump, repo):
     inf = constants(repo.resolve())["const score::Score::INF"]
-    for name, result in (("index", "index"), ("find", "matches"), ("map", "slot"), ("key","descending key.score")):
+    for name, result in (("index", "index"), ("find", "matches"), ("findWinner", "matches"),
+                         ("map", "slot"), ("key","descending key.score")):
         value, _, effects, _, _ = execute(dump, name)
         checked(value == result and not effects, f"{name}: return value")
     for inside in (False,True):
         _, _, effects, _, _ = execute(dump, "sort", visible=inside)
-        checked(effects == ["idx","locked"] + (["sort"] if inside else []) + ["unlock"], "incorrect suffix sort")
+        checked(effects == ["idx"] + (["sort"] if inside else []), "incorrect suffix sort")
     (_, reset, actions, _, _) = execute(dump, "reset")
-    checked(actions == ["idx","locked","suffix","suffix","optionRow","score","optionRow","unlock"],
+    checked(actions == ["idx","suffix","suffix","optionRow","score","optionRow"],
             f"reset: incorrect suffix traversal {actions}")
     checked(reset["score"] == "negInf" and all(reset[k] == f"old.{k}" for k in FIELDS if k != "score"),
             "reset writes fields other than score")
@@ -245,10 +262,20 @@ def render(dump, repo):
         for seed in (False, True):
             _, path, effects, guards, length = execute(dump, "update", seed, shown)
             checked(length is not None and length > 0, "missing PV array width")
-            checked(effects == ["locked","row","average","meanSquared","score"] +
-                    (["clear","extend"] if shown else []) + ["unlock"], "unmatched store or lock scope")
+            checked(effects == ["row","average","meanSquared","score"] +
+                    (["clear","extend"] if shown else []), "unmatched store")
             checked(guards in ([], ["squared"] if seed else ["squared","squareSum"]), "invalid arithmetic assert")
             paths[shown,seed] = path
+
+    for seed in (False, True):
+        _, path, effects, guards, _ = execute(dump, "replace", seeded=seed)
+        checked(effects == ["idx", "suffix", "suffix", "optionRow", "resetScore",
+                            "optionRow", "row", "average", "meanSquared", "score", "clear",
+                            "copyWinnerPv"], "replace: incorrect stores")
+        checked(path == {**paths[True, seed], "pv": "winnerPv"},
+                "replace: winner score or history differs from the verified PV update")
+        checked(guards in ([], ["squared"] if seed else ["squared", "squareSum"]),
+                "replace: invalid arithmetic assert")
 
     def term(key):
         def choose(test, yes, no):

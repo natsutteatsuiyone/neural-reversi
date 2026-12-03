@@ -17,12 +17,23 @@ use crate::square::Square;
 pub(super) struct SmallMove {
     /// Position after the move.
     pub(super) next: Board,
-    /// Legal moves of `next`, set by [`SmallMoveList::evaluate_moves`].
+    /// Legal moves of `next`, set by [`SmallMoveList::evaluate_and_iter`].
     pub(super) next_moves: LegalMoves,
-    /// Ordering value, set by [`SmallMoveList::evaluate_moves`]; higher is
+    /// Ordering value, set by [`SmallMoveList::evaluate_and_iter`]; higher is
     /// searched first.
     value: i32,
     pub(super) sq: Square,
+}
+
+/// Outcome of [`SmallMoveList::generate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(super) enum GenerateOutcome {
+    /// All legal moves were written to the list with no wipeout found.
+    Moves,
+    /// Generation stopped early upon finding a move that captures every
+    /// opponent disc.
+    Wipeout,
 }
 
 impl SmallMove {
@@ -58,18 +69,19 @@ impl SmallMoveList {
         }
     }
 
-    /// Adds `moves`, the legal moves of `board`, to an empty list in square
+    /// Replaces the list with `moves`, the legal moves of `board`, in square
     /// order.
     ///
-    /// Returns `false` as soon as a move captures every opponent disc.
+    /// Returns [`GenerateOutcome::Wipeout`] as soon as a move captures every
+    /// opponent disc.
     ///
     /// # Panics
     ///
     /// Panics if `moves` has more than [`Self::CAPACITY`] squares.
     #[inline(always)]
-    pub(super) fn generate(&mut self, board: &Board, moves: LegalMoves) -> bool {
-        debug_assert_eq!(self.len, 0);
+    pub(super) fn generate(&mut self, board: &Board, moves: LegalMoves) -> GenerateOutcome {
         assert!(moves.count() as usize <= Self::CAPACITY);
+        self.len = 0;
         let opponent = board.opponent();
 
         cfg_select! {
@@ -87,7 +99,7 @@ impl SmallMoveList {
                     bb &= bb - 1;
                     let (f0, f1) = flip_ctx.flip2_wide_load(x0 as usize, x1 as usize);
                     if f0 == opponent.bits() || f1 == opponent.bits() {
-                        return false;
+                        return GenerateOutcome::Wipeout;
                     }
                     // SAFETY: `x0` and `x1` are bit positions of a `u64`.
                     let (sq0, sq1) = unsafe {
@@ -103,7 +115,7 @@ impl SmallMoveList {
                     let x = bb.trailing_zeros();
                     let flipped = Bitboard::new(flip_ctx.flip1(x as usize));
                     if flipped == opponent {
-                        return false;
+                        return GenerateOutcome::Wipeout;
                     }
                     // SAFETY: `x` is a bit position of a non-zero `u64`.
                     let sq = unsafe { Square::from_u32_unchecked(x) };
@@ -114,20 +126,20 @@ impl SmallMoveList {
                 for sq in moves.iter() {
                     let flipped = flip::flip(sq, board.player(), opponent);
                     if flipped == opponent {
-                        return false;
+                        return GenerateOutcome::Wipeout;
                     }
                     self.push(SmallMove::new(board, sq, flipped));
                 }
             }
         }
 
-        true
+        GenerateOutcome::Moves
     }
 
     #[inline(always)]
     fn push(&mut self, mv: SmallMove) {
         debug_assert!(self.len < Self::CAPACITY);
-        // SAFETY: `generate` pushes at most `CAPACITY` moves into an empty list.
+        // SAFETY: `generate` resets `self.len` to 0 and asserts `moves.count() <= CAPACITY`.
         unsafe { self.moves.get_unchecked_mut(self.len).write(mv) };
         self.len += 1;
     }
@@ -144,21 +156,28 @@ impl SmallMoveList {
         unsafe { slice::from_raw_parts_mut(self.moves.as_mut_ptr().cast(), self.len) }.iter_mut()
     }
 
-    /// Computes the legal moves and the [`fast_move_value`] of every child.
+    /// Computes the legal moves and the [`fast_move_value`] of every child,
+    /// then returns an iterator over the moves from highest value down.
+    ///
+    /// Ties are broken as in [`crate::move_list::BestFirstMoveIterator`].
     #[inline(always)]
-    pub(super) fn evaluate_moves(&mut self, ctx: &mut SearchContext) {
+    pub(super) fn evaluate_and_iter(
+        &mut self,
+        ctx: &mut SearchContext,
+    ) -> impl Iterator<Item = SmallMove> + '_ {
         for mv in self.iter_mut() {
             ctx.increment_nodes();
             mv.next_moves = mv.next.legal_moves();
             mv.value = fast_move_value(mv.sq, &mv.next, mv.next_moves);
         }
+        self.best_first_iter()
     }
 
     /// Returns an iterator over the moves from the highest value down.
     ///
     /// Ties are broken as in [`crate::move_list::BestFirstMoveIterator`].
     #[inline(always)]
-    pub(super) fn best_first_iter(&mut self) -> impl Iterator<Item = SmallMove> + '_ {
+    fn best_first_iter(&mut self) -> impl Iterator<Item = SmallMove> + '_ {
         let mut from = 0;
         iter::from_fn(move || {
             if from == self.len {
@@ -211,13 +230,16 @@ mod tests {
             assert_eq!(moves.bits(), empties);
 
             let mut list = SmallMoveList::new();
-            assert!(list.generate(&board, moves));
+            assert_eq!(list.generate(&board, moves), GenerateOutcome::Moves);
             assert!(list.iter().map(|mv| mv.sq).eq(moves.iter()));
             for mv in list.iter() {
                 assert_eq!(mv.next, board.make_move(mv.sq));
                 assert_eq!(mv.next_moves, LegalMoves::EMPTY);
                 assert_eq!(mv.value, 0);
             }
+            // Re-generating on an already-populated list must reset safely.
+            assert_eq!(list.generate(&board, moves), GenerateOutcome::Moves);
+            assert!(list.iter().map(|mv| mv.sq).eq(moves.iter()));
         }
     }
 
@@ -229,7 +251,7 @@ mod tests {
         let moves = board.legal_moves();
         assert_eq!(moves.bits(), empties);
         let mut list = SmallMoveList::new();
-        assert!(!list.generate(&board, moves));
+        assert_eq!(list.generate(&board, moves), GenerateOutcome::Wipeout);
 
         let paired = cfg!(all(
             target_arch = "x86_64",
@@ -282,13 +304,15 @@ mod tests {
         let eval = Eval::shared_for_tests();
         let tt = TranspositionTable::new(0);
         let roots = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &roots, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
         let mut list = SmallMoveList::new();
-        assert!(list.generate(&board, board.legal_moves()));
-        list.evaluate_moves(&mut ctx);
+        assert_eq!(
+            list.generate(&board, board.legal_moves()),
+            GenerateOutcome::Moves
+        );
 
         let records: Vec<_> = list
-            .best_first_iter()
+            .evaluate_and_iter(&mut ctx)
             .map(|mv| {
                 assert_eq!(mv.next, board.make_move(mv.sq));
                 (mv.sq.index(), mv.value, mv.next_moves.bits())

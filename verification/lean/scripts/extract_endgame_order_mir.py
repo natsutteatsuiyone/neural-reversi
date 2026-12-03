@@ -43,7 +43,7 @@ def endgame_sort_depths(dump):
     expected = {
         0: ["_9 = const <SS as search::strategy::SearchStrategy>::IS_ENDGAME;",
             "switchInt(move _9) -> [0: bb3, otherwise: bb1];"],
-        1: ["_10 = copy _4;", f"_12 = const {constant};", "_14 = copy ((*_2).10: u32);",
+        1: ["_10 = copy _4;", f"_12 = const {constant};", "_14 = copy ((*_2).8: u32);",
             "_13 = move _14 as usize (IntToInt);", "_15 = Lt(copy _13, const 64_usize);",
             'assert(move _15, "index out of bounds: the length is {} but the index is {}", const 64_usize, copy _13) '
             '-> [success: bb2, unwind: bb10];'],

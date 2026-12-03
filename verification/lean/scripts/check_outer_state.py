@@ -32,13 +32,13 @@ def eval_body(path, inputs, active=False, empty=False):
                 ("task","2","std::sync::Arc<transposition_table::TranspositionTable>"):"ttArc",
                 ("task","4","std::sync::Arc<eval::Eval>"):"evalArc",
                 ("task","6","bool"):int(active),
-                ("ctx","7","probcut::Selectivity"):"sel",
+                ("ctx","5","probcut::Selectivity"):"sel",
+                ("ctx","11","search::root_move::RootMoves"):"roots",
                 ("completed","0","std::vec::Vec<std::option::Option<(u32, probcut::Selectivity)>>"):"lines",
                 ("row","1","score::Score"):"previousScore",
             }[(base,index,ty)]
         if m:=re.fullmatch(r"&\(\*\((?:\(\*(_\d+)\)|(_\d+))\.(\d+): &(.+)\)\)",s):
             return {
-                ("ctx","1","search::root_move::RootMoves"):"roots",
                 ("closure","0","search::root_move::RootMoves"):"roots",
                 ("closure","0","std::option::Option<(u32, probcut::Selectivity)>"):"levelStamp",
             }[(env[m[1] or m[2]],m[3],m[4])]

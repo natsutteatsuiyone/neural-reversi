@@ -147,6 +147,7 @@ With `-v`/`--verbose`, each test case displays:
   - **ProbCut%**: ProbCut cutoff rate
   - **ETC%**: Enhanced Transposition Cutoff rate
   - **Stab**: Stability cutoff count
+  - During midgame iterations, **nodes** includes helper work. **TT%**, **ProbCut%**, **ETC%**, and **Stab** describe the main thread. Endgame iterations and the **total** row include counters from all threads.
 - A **total** row for the entire search, even if no iteration completed. It includes work done by midgame helpers after their last reported iteration and work spent on interrupted iterations.
 - The final score, move, node count, elapsed time, NPS, and sampled TT fill rate
 - Aggregate search counter statistics (TT hit rate, ProbCut rate, ETC rate, stability cuts)

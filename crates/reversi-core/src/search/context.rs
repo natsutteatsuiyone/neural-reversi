@@ -8,74 +8,60 @@ use crate::eval::EvalMode;
 use crate::eval::pattern_feature::{PatternFeature, PatternFeatures};
 use crate::probcut::Selectivity;
 use crate::score::Score;
-use crate::search::correction_history::CorrectionHistory;
+use crate::search::correction_history::{CorrectionHistories, CorrectionHistory};
 use crate::search::counters::{SearchCounters, SearchStats};
-use crate::search::endgame::{self, AncestorStack};
-use crate::search::midgame::Helper;
-use crate::search::pvs::SpeculationTarget;
+use crate::search::pvs::AbdadaState;
 use crate::search::root_move::RootMoves;
 use crate::search::side_to_move::SideToMove;
 use crate::search::stack::SearchStack;
 use crate::square::Square;
 use crate::transposition_table::TranspositionTable;
-use crate::types::Depth;
 
 /// The search context that maintains all state during search operations.
-// The field order is the layout: `n_nodes`, `tt`, `eval`, the three scalars
-// after it and `n_empties` share the cache line after
-// `pattern_features`. The order rustc picked on its own moved them apart and
-// made ST hard-20 1.5% slower.
+// The field order is the layout: `n_nodes`, `correction_history`, `tt`, `eval`,
+// the three scalars after it and `n_empties` share the 64-byte cache line
+// immediately after `pattern_features`. Cold fields (`stats`, `root_moves`,
+// `abdada`) live after `stack`.
 #[repr(C)]
 pub struct SearchContext<'a> {
-    /// Pattern features for efficient neural network input
-    pub pattern_features: PatternFeatures,
-    /// Container for root moves and Multi-PV state
-    pub root_moves: &'a RootMoves,
+    /// Pattern features for efficient neural network input.
+    pattern_features: PatternFeatures,
     /// Number of nodes visited by this context.
-    pub n_nodes: u64,
-    /// Lazy SMP helper thread searching with this context; `None` for the
-    /// main thread's search and for endgame searches.
-    pub(in crate::search) midgame_helper: Option<Helper>,
+    pub(in crate::search) n_nodes: u64,
     /// Corrections applied to main-network evaluations; set only while a
     /// midgame root search or a Lazy SMP helper search runs.
-    pub(in crate::search) correction_history: Option<Box<CorrectionHistory>>,
-    /// Shared transposition table for storing search results
-    pub tt: &'a TranspositionTable,
-    /// Neural network evaluator for position assessment
-    pub eval: &'a Eval,
-    /// Selectivity level
-    pub selectivity: Selectivity,
-    /// Current side to move
-    pub side_to_move: SideToMove,
+    pub(in crate::search) correction_history: Option<CorrectionHistory>,
+    /// Shared transposition table for storing search results.
+    pub(in crate::search) tt: &'a TranspositionTable,
+    /// Neural network evaluator for position assessment.
+    pub(in crate::search) eval: &'a Eval,
+    /// Selectivity level.
+    pub(in crate::search) selectivity: Selectivity,
+    /// Current side to move.
+    pub(in crate::search) side_to_move: SideToMove,
     /// Current evaluation mode (midgame vs endgame).
     pub eval_mode: EvalMode,
     /// Number of empty squares. The null-window endgame search does not update
     /// it while it runs.
     pub n_empties: u32,
-    /// Search stack for maintaining PV and search state at each ply
-    pub stack: SearchStack,
+    /// Search stack for maintaining PV and search state at each ply.
+    stack: SearchStack,
     /// Diagnostic counters other than `n_nodes`; after the fields above so
     /// that the `search-stats` feature leaves their offsets unchanged.
     pub(crate) stats: SearchStats,
-    /// Endgame ancestors of the current node that a TT entry may cut.
-    pub(in crate::search) ancestors: AncestorStack,
-    /// Endgame depth at and below which a node goes to the null-window
-    /// solver.
-    pub(in crate::search) leaf_depth: Depth,
-    /// Minimum endgame node depth at which children are claimed in the
-    /// in-flight table.
-    pub(in crate::search) defer_depth: Depth,
-    /// Whether this context is currently executing an abortable PV sibling
-    /// speculation search.
-    pub(in crate::search) speculation_active: bool,
-    /// Set for one call when joining a contended child right below
-    /// `defer_depth`, so the joining thread splits work against the first
-    /// searcher instead of replaying the same move order.
-    pub(in crate::search) defer_first_once: bool,
-    /// Cold target metadata for an active PV sibling speculation.
-    pub(in crate::search) speculation_target: SpeculationTarget,
+    /// Container for root moves and Multi-PV state.
+    pub(in crate::search) root_moves: RootMoves,
+    /// Per-thread endgame ABDADA state (ancestors, depth thresholds, split and
+    /// speculation tracking).
+    pub(in crate::search) abdada: AbdadaState,
 }
 
+const _: () = assert!(
+    std::mem::offset_of!(SearchContext<'_>, n_empties)
+        - std::mem::offset_of!(SearchContext<'_>, n_nodes)
+        + std::mem::size_of::<u32>()
+        <= 64
+);
 const _: () = assert!(
     std::mem::offset_of!(SearchContext<'_>, n_empties)
         < std::mem::offset_of!(SearchContext<'_>, stats)
@@ -90,7 +76,7 @@ impl<'a> SearchContext<'a> {
     pub fn new(
         board: &Board,
         selectivity: Selectivity,
-        root_moves: &'a RootMoves,
+        root_moves: RootMoves,
         tt: &'a TranspositionTable,
         eval: &'a Eval,
     ) -> SearchContext<'a> {
@@ -107,15 +93,9 @@ impl<'a> SearchContext<'a> {
             pattern_features: PatternFeatures::new(board, ply),
             stack: SearchStack::new(),
             eval_mode: EvalMode::Main,
-            midgame_helper: None,
             correction_history: None,
             stats: SearchStats::default(),
-            ancestors: AncestorStack::default(),
-            leaf_depth: endgame::DEPTH_TO_NWS,
-            defer_depth: endgame::DEPTH_TO_NWS + 1,
-            speculation_active: false,
-            defer_first_once: false,
-            speculation_target: SpeculationTarget::default(),
+            abdada: AbdadaState::new(),
         }
     }
 
@@ -286,7 +266,8 @@ impl<'a> SearchContext<'a> {
             self.update_pv(sq);
         }
 
-        self.root_moves.update(sq, score, is_pv, self.pv());
+        let pv = *self.pv();
+        self.root_moves.update(sq, score, is_pv, &pv);
     }
 
     /// Updates the principal variation at the current ply.
@@ -313,10 +294,42 @@ impl<'a> SearchContext<'a> {
         self.stack.pv(self.ply())
     }
 
-    /// Sets the principal variation at the current ply.
+    /// Runs `f` with thread `idx`'s [`CorrectionHistory`] installed in this
+    /// context and always returns it to `histories` when `f` exits.
+    pub(in crate::search) fn with_correction_history<R>(
+        &mut self,
+        histories: &CorrectionHistories,
+        idx: usize,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        debug_assert!(self.correction_history.is_none());
+        self.correction_history = Some(histories.take(idx));
+        let guard = CorrectionHistoryGuard {
+            ctx: self,
+            histories,
+            idx,
+        };
+        f(guard.ctx)
+    }
+
+    /// Sets the principal variation at `ply`.
     #[inline]
-    pub fn set_pv(&mut self, pv: &[Option<Square>; MAX_PLY]) {
-        self.stack.set_pv(self.ply(), pv);
+    pub(in crate::search) fn set_pv_at(&mut self, ply: usize, pv: &[Option<Square>; MAX_PLY]) {
+        self.stack.set_pv(ply, pv);
+    }
+}
+
+struct CorrectionHistoryGuard<'c, 'a> {
+    ctx: &'c mut SearchContext<'a>,
+    histories: &'c CorrectionHistories,
+    idx: usize,
+}
+
+impl Drop for CorrectionHistoryGuard<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(history) = self.ctx.correction_history.take() {
+            self.histories.put(self.idx, history);
+        }
     }
 }
 
@@ -340,7 +353,7 @@ mod tests {
         let roots = RootMoves::new(&root);
         let tt = TranspositionTable::new(1);
         let eval = Eval::shared_for_tests();
-        let mut ctx = SearchContext::new(&root, Selectivity::None, &roots, &tt, &eval);
+        let mut ctx = SearchContext::new(&root, Selectivity::None, roots, &tt, &eval);
 
         let check = |ctx: &SearchContext<'_>, board: &Board, ply| {
             assert_eq!(ctx.ply(), ply);

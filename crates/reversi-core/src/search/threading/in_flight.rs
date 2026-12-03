@@ -58,7 +58,7 @@ enum SlotLookup<'a> {
 }
 
 /// Hash-indexed buckets counting the threads that search each child position.
-pub(in crate::search) struct InFlightTable {
+pub(super) struct InFlightTable {
     buckets: Box<[[AtomicU64; WAYS]; BUCKETS]>,
 }
 

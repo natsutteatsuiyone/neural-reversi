@@ -53,7 +53,7 @@ const POTENTIAL_MOBILITY_SCALE_MIDGAME: i32 = Score::SCALE / 8;
 
 impl MoveList {
     /// Evaluates all moves and assigns ordering values.
-    pub fn evaluate_moves<NT: NodeType, SS: SearchStrategy>(
+    pub(crate) fn evaluate_moves<NT: NodeType, SS: SearchStrategy>(
         &mut self,
         ctx: &mut SearchContext,
         board: &Board,

@@ -21,13 +21,14 @@ pub struct SearchProgress {
     pub best_move: Option<Square>,
     /// Selectivity the reported iteration ran at.
     pub selectivity: Selectivity,
-    /// Total nodes searched.
+    /// Total nodes reported by all search threads.
     pub nodes: u64,
     /// Principal variation (sequence of best moves).
     pub pv_line: Vec<Square>,
     /// Whether the search is in endgame phase.
     pub is_endgame: bool,
-    /// Snapshot of search counters at this point.
+    /// Main-thread counters during midgame iterations, or all-thread counters
+    /// during endgame iterations and in the final report.
     pub counters: SearchCounters,
     /// Merged midgame counters and their timestamp, on the first endgame
     /// iteration after a midgame handoff.
@@ -39,34 +40,8 @@ pub struct SearchProgress {
 pub type SearchProgressCallback = dyn Fn(SearchProgress) + Send + Sync + 'static;
 
 impl SearchProgress {
-    /// Builds the progress report for a root iteration from the search context,
-    /// the iteration's best root move, and the nodes searched by all threads.
+    /// Builds a root iteration report with the supplied counter snapshot.
     pub(crate) fn from_iteration(
-        ctx: &SearchContext,
-        rm: &RootMove,
-        depth: Depth,
-        target_depth: Depth,
-        score: Score,
-        nodes: u64,
-        is_endgame: bool,
-    ) -> Self {
-        Self {
-            nodes,
-            ..Self::from_iteration_with_counters(
-                ctx,
-                rm,
-                depth,
-                target_depth,
-                score,
-                ctx.counters(),
-                is_endgame,
-            )
-        }
-    }
-
-    /// Builds the progress report for a root iteration from counters the
-    /// caller has summed over all threads, node count included.
-    pub(crate) fn from_iteration_with_counters(
         ctx: &SearchContext,
         rm: &RootMove,
         depth: Depth,

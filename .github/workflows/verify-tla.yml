@@ -10,7 +10,6 @@ on:
       - crates/reversi-core/src/search.rs
       - crates/reversi-core/src/search/endgame.rs
       - crates/reversi-core/src/search/endgame/abdada.rs
-      - crates/reversi-core/src/search/endgame/ancestors.rs
       - crates/reversi-core/src/search/root_move.rs
       - crates/reversi-core/src/search/threading/root_epoch.rs
       - crates/reversi-core/src/search/threading/thread.rs
@@ -19,6 +18,7 @@ on:
       - crates/reversi-core/src/search/threading/in_flight.rs
       - crates/reversi-core/src/search/stop.rs
       - crates/reversi-core/src/search/pvs.rs
+      - crates/reversi-core/src/search/pvs/**
       - crates/reversi-core/src/search/midgame.rs
       - crates/reversi-core/src/search/midgame/lazy_smp.rs
       - crates/reversi-core/src/search/time_control.rs
@@ -31,7 +31,6 @@ on:
       - crates/reversi-core/src/search.rs
       - crates/reversi-core/src/search/endgame.rs
       - crates/reversi-core/src/search/endgame/abdada.rs
-      - crates/reversi-core/src/search/endgame/ancestors.rs
       - crates/reversi-core/src/search/root_move.rs
       - crates/reversi-core/src/search/threading/root_epoch.rs
       - crates/reversi-core/src/search/threading/thread.rs
@@ -40,6 +39,7 @@ on:
       - crates/reversi-core/src/search/threading/in_flight.rs
       - crates/reversi-core/src/search/stop.rs
       - crates/reversi-core/src/search/pvs.rs
+      - crates/reversi-core/src/search/pvs/**
       - crates/reversi-core/src/search/midgame.rs
       - crates/reversi-core/src/search/midgame/lazy_smp.rs
       - crates/reversi-core/src/search/time_control.rs

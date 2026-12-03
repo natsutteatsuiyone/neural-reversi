@@ -4,16 +4,21 @@ module
 
 namespace NeuralReversi.EndgameSearch.Abdada
 
+inductive UnwindReason where
+  | ancestor (mark : Nat) (score : Int)
+  | speculation
+  deriving DecidableEq
+
 /-- Each entry is the result of the depth, bound and selectivity check for one
     tracked ancestor, ordered from the root towards the current node. -/
-def firstCut : Nat → List (Option Int) → Option (Nat × Int)
+def firstCut : Nat → List (Option Int) → Option UnwindReason
   | _, [] => none
-  | idx, some score :: _ => some (idx, score)
+  | idx, some score :: _ => some (.ancestor idx score)
   | idx, none :: rest => firstCut (idx + 1) rest
 
 theorem firstEligible (idx : Nat) (misses : Nat) (score : Int) (rest : List (Option Int)) :
     firstCut idx (List.replicate misses none ++ some score :: rest) =
-      some (idx + misses, score) := by
+      some (.ancestor (idx + misses) score) := by
   induction misses generalizing idx with
   | zero => rfl
   | succ n ih =>
@@ -24,18 +29,18 @@ theorem firstEligible (idx : Nat) (misses : Nat) (score : Int) (rest : List (Opt
     frames (including overflow at capacity) hold no mark. -/
 structure Stack where
   len : Nat
-  cutoff : Option (Nat × Int)
+  reason : Option UnwindReason
   deriving DecidableEq
 
 def pop (s : Stack) (mark : Option Nat) : Stack × Option Int :=
   match mark with
   | none => (s, none)
   | some idx =>
-    match s.cutoff with
-    | some (target, score) =>
+    match s.reason with
+    | some (.ancestor target score) =>
       if target = idx then (⟨idx, none⟩, some score)
-      else (⟨idx, s.cutoff⟩, none)
-    | none => (⟨idx, none⟩, none)
+      else (⟨idx, s.reason⟩, none)
+    | _ => (⟨idx, s.reason⟩, none)
 
 /-- Scores actually delivered while unwinding, in return order. -/
 def unwind (s : Stack) : List (Option Nat) → Stack × List Int
@@ -53,8 +58,8 @@ theorem emptyUnwind (len : Nat) (marks : List (Option Nat)) :
 
 theorem popBelow (len target : Nat) (score : Int) (mark : Option Nat)
     (other : mark ≠ some target) :
-    pop ⟨len, some (target, score)⟩ mark =
-      (⟨mark.getD len, some (target, score)⟩, none) := by
+    pop ⟨len, some (.ancestor target score)⟩ mark =
+      (⟨mark.getD len, some (.ancestor target score)⟩, none) := by
   cases mark with
   | none => rfl
   | some idx =>
@@ -65,7 +70,7 @@ theorem popBelow (len target : Nat) (score : Int) (mark : Option Nat)
     return. Exactly the selected frame gets the saved score, once. -/
 theorem unwindToTarget (len target : Nat) (score : Int) (below above : List (Option Nat))
     (distinct : some target ∉ below) :
-    (unwind ⟨len, some (target, score)⟩ (below ++ some target :: above)).2 = [score] := by
+    (unwind ⟨len, some (.ancestor target score)⟩ (below ++ some target :: above)).2 = [score] := by
   induction below generalizing len with
   | nil => simp [unwind, pop, emptyUnwind]
   | cons m ms ih =>
@@ -76,40 +81,34 @@ theorem unwindToTarget (len target : Nat) (score : Int) (below above : List (Opt
       have other : target ≠ idx := fun eq => distinct.1 (congrArg some eq)
       simpa [unwind, pop, other] using ih idx distinct.2
 
-/-- Marks in this model are zero-based. The byte 255 therefore denotes 254. -/
-def speculationMark : Nat := 254
-
 def triggerSpeculation (s : Stack) : Stack :=
-  { s with cutoff := s.cutoff.orElse fun _ => some (speculationMark, 0) }
+  { s with reason := s.reason.orElse fun _ => some .speculation }
 
 def clearSpeculation (s : Stack) : Stack :=
-  { s with cutoff := s.cutoff.filter (fun c => c.1 != speculationMark) }
+  match s.reason with
+  | some .speculation => { s with reason := none }
+  | _ => s
 
 def SpeculationUnwindContract : Prop :=
-  (∀ len frames, (∀ i, some i ∈ frames → i < 32) →
+  (∀ len frames,
     let result := unwind (triggerSpeculation ⟨len, none⟩) frames
-    result.2 = [] ∧ result.1.cutoff = some (speculationMark, 0) ∧
-      (clearSpeculation result.1).cutoff = none) ∧
-  (∀ len target score, target < 32 →
-    clearSpeculation (triggerSpeculation ⟨len, some (target, score)⟩) =
-      ⟨len, some (target, score)⟩)
+    result.2 = [] ∧ result.1.reason = some .speculation ∧
+      clearSpeculation result.1 = ⟨result.1.len, none⟩) ∧
+  (∀ len target score,
+    let cut : Stack := ⟨len, some (.ancestor target score)⟩
+    triggerSpeculation cut = cut ∧ clearSpeculation cut = cut)
 
 theorem speculationUnwindContract_proven : SpeculationUnwindContract := by
   constructor
-  · intro len frames valid
-    change (unwind ⟨len, some (speculationMark, 0)⟩ frames).2 = [] ∧ _
+  · intro len frames
     induction frames generalizing len with
     | nil => exact ⟨rfl, rfl, rfl⟩
     | cons mark rest ih =>
-      have other : mark ≠ some speculationMark := by
-        rintro rfl
-        exact (by decide : ¬ speculationMark < 32) (valid _ (by simp))
-      simpa only [triggerSpeculation, Option.orElse, unwind, popBelow _ _ _ _ other,
-        Option.toList, List.nil_append] using
-        ih (mark.getD len) (fun i hi => valid i (List.mem_cons_of_mem _ hi))
-  · intro len target score small
-    have h : target ≠ speculationMark := by unfold speculationMark; omega
-    simp [triggerSpeculation, clearSpeculation, h]
+      cases mark with
+      | none => exact ih len
+      | some idx => exact ih idx
+  · intro len target score
+    exact ⟨rfl, rfl⟩
 
 def publish (word : BitVec 64) := (word + 1) ||| 1
 def retire (active : BitVec 64) := active + 1
@@ -128,7 +127,7 @@ theorem epochEncoding (word : BitVec 64) :
     decide
 
 /-- The only even disc score strictly inside a narrow PV aspiration window,
-    in units of 1/256 of a disc (pvs.rs::unique_even_disc_score). -/
+    in units of 1/256 of a disc (pvs/abdada.rs::unique_even_disc_score). -/
 def speculationGuess (alpha beta : Int) : Option Int :=
   let guess := (beta - 1) / 512 * 512
   if beta - alpha ≤ 512 ∧ alpha < guess then some guess else none
@@ -305,9 +304,9 @@ end RootMask
 
 def Contract : Prop :=
   (∀ idx misses score rest, firstCut idx (List.replicate misses none ++ some score :: rest) =
-    some (idx + misses, score)) ∧
+    some (.ancestor (idx + misses) score)) ∧
   (∀ len target score below above, some target ∉ below →
-    (unwind ⟨len, some (target, score)⟩ (below ++ some target :: above)).2 = [score]) ∧
+    (unwind ⟨len, some (.ancestor target score)⟩ (below ++ some target :: above)).2 = [score]) ∧
   (∀ word, publish word ≠ 0 ∧ (publish word).setWidth 1 = 1 ∧
     (retire (publish word)).setWidth 1 = 0) ∧
   (∀ alpha beta, beta - alpha ≤ 512 → ∀ k, speculationGuess alpha beta = some (512 * k) ↔

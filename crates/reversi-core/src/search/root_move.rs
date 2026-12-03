@@ -1,8 +1,5 @@
 //! Root move management.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::constants::MAX_PLY;
@@ -38,18 +35,22 @@ impl RootMove {
             pv: Vec::new(),
         }
     }
+
+    /// Returns the running `(average_score, mean_squared_score)` once seeded,
+    /// or [`None`] before this move has been scored.
+    #[inline]
+    pub(in crate::search) fn score_history(&self) -> Option<(Score, i64)> {
+        (self.average_score != -Score::INF).then_some((self.average_score, self.mean_squared_score))
+    }
 }
 
-/// Thread-safe container for root moves during search.
-///
-/// This struct manages the list of moves being searched at the root position,
-/// along with Multi-PV state, shared by reference across search threads.
+/// Container for root moves and Multi-PV state during a single thread's root search.
 pub struct RootMoves {
-    /// Shared list of root moves being searched.
-    moves: Mutex<Vec<RootMove>>,
+    /// List of root moves being searched.
+    moves: Vec<RootMove>,
     /// Current PV index for Multi-PV search.
     /// Moves at indices < pv_idx are already part of earlier PV lines.
-    pv_idx: AtomicUsize,
+    pv_idx: usize,
 }
 
 impl RootMoves {
@@ -60,10 +61,7 @@ impl RootMoves {
         for m in move_list.iter() {
             moves.push(RootMove::new(m.sq));
         }
-        Self {
-            moves: Mutex::new(moves),
-            pv_idx: AtomicUsize::new(0),
-        }
+        Self { moves, pv_idx: 0 }
     }
 
     /// Updates a root move with its search results.
@@ -71,9 +69,14 @@ impl RootMoves {
     /// # Panics
     ///
     /// Panics if `sq` is not found in the root move list.
-    pub fn update(&self, sq: Square, score: Score, is_pv: bool, pv: &[Option<Square>; MAX_PLY]) {
-        let mut moves = self.moves.lock().unwrap();
-        let rm = moves.iter_mut().find(|rm| rm.sq == sq).unwrap();
+    pub fn update(
+        &mut self,
+        sq: Square,
+        score: Score,
+        is_pv: bool,
+        pv: &[Option<Square>; MAX_PLY],
+    ) {
+        let rm = self.moves.iter_mut().find(|rm| rm.sq == sq).unwrap();
         let squared = i64::from(score.value()) * i64::from(score.value().abs());
         if rm.average_score == -Score::INF {
             rm.average_score = score;
@@ -93,68 +96,66 @@ impl RootMoves {
     }
 
     /// Returns the root move at the current PV index, or [`None`] if out of bounds.
-    pub fn current_pv(&self) -> Option<RootMove> {
-        let moves = self.moves.lock().unwrap();
-        moves.get(self.pv_idx()).cloned()
+    #[inline]
+    pub fn current_pv(&self) -> Option<&RootMove> {
+        self.moves.get(self.pv_idx)
     }
 
     /// Returns the root move at `idx`, or [`None`] if out of bounds.
-    pub fn get(&self, idx: usize) -> Option<RootMove> {
-        let moves = self.moves.lock().unwrap();
-        moves.get(idx).cloned()
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<&RootMove> {
+        self.moves.get(idx)
     }
 
     /// Sets the current PV index for Multi-PV search.
-    pub fn set_pv_idx(&self, idx: usize) {
-        self.pv_idx.store(idx, Ordering::Relaxed);
+    #[inline]
+    pub fn set_pv_idx(&mut self, idx: usize) {
+        self.pv_idx = idx;
     }
 
     /// Returns the current PV index.
     #[inline]
     pub fn pv_idx(&self) -> usize {
-        self.pv_idx.load(Ordering::Relaxed)
+        self.pv_idx
     }
 
     /// Returns a detached snapshot of the current root move order and scores.
     pub fn snapshot(&self) -> Vec<RootMove> {
-        self.moves.lock().unwrap().clone()
+        self.moves.clone()
     }
 
     /// Resets scores from `pv_idx` to end to `-Score::INF` before searching.
-    pub fn reset_scores_from_pv_idx(&self) {
+    pub fn reset_scores_from_pv_idx(&mut self) {
         let pv_idx = self.pv_idx();
-        let mut moves = self.moves.lock().unwrap();
-        for rm in moves.iter_mut().skip(pv_idx) {
+        for rm in self.moves.iter_mut().skip(pv_idx) {
             rm.score = -Score::INF;
         }
     }
 
     /// Sorts root moves from pv_idx to end by score (stable sort).
-    pub fn sort_from_pv_idx(&self) {
+    pub fn sort_from_pv_idx(&mut self) {
         let pv_idx = self.pv_idx();
-        let mut moves = self.moves.lock().unwrap();
-        if pv_idx < moves.len() {
-            moves[pv_idx..].sort_by_key(|m| std::cmp::Reverse(m.score));
+        if pv_idx < self.moves.len() {
+            self.moves[pv_idx..].sort_by_key(|m| std::cmp::Reverse(m.score));
         }
     }
 
     /// Sorts all root moves by score for final result ordering.
-    pub fn sort_all(&self) {
-        let mut moves = self.moves.lock().unwrap();
-        moves.sort_by_key(|m| std::cmp::Reverse(m.score));
+    pub fn sort_all(&mut self) {
+        self.moves.sort_by_key(|m| std::cmp::Reverse(m.score));
     }
 
     /// Returns the number of root moves available.
+    #[inline]
     pub fn count(&self) -> usize {
-        self.moves.lock().unwrap().len()
+        self.moves.len()
     }
 
     /// Returns the bitboard of the moves remaining for the current PV line
     /// (`root_moves[pv_idx..]`).
     pub fn moves_bb_from_pv_idx(&self) -> Bitboard {
         let pv_idx = self.pv_idx();
-        let moves = self.moves.lock().unwrap();
-        moves[pv_idx.min(moves.len())..]
+        self.moves[pv_idx.min(self.moves.len())..]
             .iter()
             .fold(Bitboard::new(0), |bb, rm| bb | rm.sq.bitboard())
     }
@@ -164,20 +165,45 @@ impl RootMoves {
     /// moves in the mask.
     ///
     /// `moves_mask` must exclude exactly `pv_idx` root moves.
-    pub(in crate::search) fn prepare_for_mask(&self, pv_idx: usize, moves_mask: Bitboard) {
-        self.pv_idx.store(pv_idx, Ordering::Relaxed);
+    pub(in crate::search) fn prepare_for_mask(&mut self, pv_idx: usize, moves_mask: Bitboard) {
+        self.pv_idx = pv_idx;
         if pv_idx == 0 {
             return;
         }
-        let mut moves = self.moves.lock().unwrap();
         let mut excluded_end = 0;
-        for i in 0..moves.len() {
-            if !moves_mask.contains(moves[i].sq) {
-                moves.swap(excluded_end, i);
+        for i in 0..self.moves.len() {
+            if !moves_mask.contains(self.moves[i].sq) {
+                self.moves.swap(excluded_end, i);
                 excluded_end += 1;
             }
         }
         debug_assert_eq!(excluded_end, pv_idx);
+    }
+
+    /// Resets scores from `pv_idx` onward and records `winner` (score, running
+    /// averages, and PV).
+    pub(in crate::search) fn replace_from_pv_idx(&mut self, winner: &RootMove) {
+        let pv_idx = self.pv_idx();
+        for rm in self.moves.iter_mut().skip(pv_idx) {
+            rm.score = -Score::INF;
+        }
+        let rm = self
+            .moves
+            .iter_mut()
+            .find(|rm| rm.sq == winner.sq)
+            .expect("winner square must exist in root moves");
+        let score = winner.score;
+        let squared = i64::from(score.value()) * i64::from(score.value().abs());
+        if rm.average_score == -Score::INF {
+            rm.average_score = score;
+            rm.mean_squared_score = squared;
+        } else {
+            rm.average_score = (rm.average_score + score) / 2;
+            rm.mean_squared_score = (rm.mean_squared_score + squared) / 2;
+        }
+        rm.score = score;
+        rm.pv.clear();
+        rm.pv.extend_from_slice(&winner.pv);
     }
 }
 
@@ -195,7 +221,7 @@ mod tests {
     }
 
     fn find<T>(rms: &RootMoves, sq: Square, f: impl Fn(&RootMove) -> T) -> T {
-        rms.snapshot()
+        rms.moves
             .iter()
             .find(|rm| rm.sq == sq)
             .map(f)
@@ -203,14 +229,16 @@ mod tests {
     }
 
     fn squares(rms: &RootMoves) -> Vec<Square> {
-        rms.snapshot().iter().map(|rm| rm.sq).collect()
+        rms.moves.iter().map(|rm| rm.sq).collect()
     }
 
     #[test]
     fn update_seeds_then_halves_the_running_average() {
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         let sq = rms.get(0).unwrap().sq;
         let pv = pv_array(&[sq]);
+
+        assert_eq!(find(&rms, sq, RootMove::score_history), None);
 
         rms.update(sq, Score::from_disc_diff(DiscScore::new(4)), true, &pv);
         assert_eq!(
@@ -224,6 +252,10 @@ mod tests {
         );
         // 4 discs = 1024 scaled, squared: 1024 * 1024
         assert_eq!(find(&rms, sq, |rm| rm.mean_squared_score), 1_048_576);
+        assert_eq!(
+            find(&rms, sq, RootMove::score_history),
+            Some((Score::from_disc_diff(DiscScore::new(4)), 1_048_576))
+        );
 
         rms.update(sq, Score::from_disc_diff(DiscScore::new(8)), true, &pv);
         assert_eq!(
@@ -241,7 +273,7 @@ mod tests {
 
     #[test]
     fn update_non_pv_resets_score_but_still_folds_the_average() {
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         let sq = rms.get(0).unwrap().sq;
         let pv = pv_array(&[sq]);
 
@@ -257,7 +289,7 @@ mod tests {
 
     #[test]
     fn score_history_rounds_toward_zero_and_survives_reset_and_sort() {
-        let roots = RootMoves::new(&Board::new());
+        let mut roots = RootMoves::new(&Board::new());
         let sq = roots.get(1).unwrap().sq;
         let pv = pv_array(&[sq]);
 
@@ -277,7 +309,7 @@ mod tests {
 
     #[test]
     fn update_copies_the_pv_until_the_none_sentinel() {
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         let sq = rms.get(0).unwrap().sq;
         let pv = pv_array(&[sq, Square::C3, Square::H8]); // trailing entries stay None
 
@@ -292,16 +324,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "on a `None` value")]
     fn update_panics_for_a_square_not_in_the_root_list() {
-        // The expected message pins the missing-square `Option::unwrap()` panic,
-        // distinguishing it from the lock's `Result::unwrap()` (an `Err` value).
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         // A1 is never a legal opening move, so it is absent from the root list.
         rms.update(Square::A1, Score::ZERO, true, &pv_array(&[Square::A1]));
     }
 
     #[test]
     fn sort_from_pv_idx_orders_the_tail_by_descending_score() {
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         let sqs = squares(&rms);
         for (i, &sq) in sqs.iter().enumerate() {
             rms.update(
@@ -324,7 +354,7 @@ mod tests {
     #[test]
     fn moves_bb_from_pv_idx_respects_the_pv_window() {
         let board = Board::new();
-        let rms = RootMoves::new(&board);
+        let mut rms = RootMoves::new(&board);
         let sqs = squares(&rms);
 
         assert_eq!(rms.moves_bb_from_pv_idx(), board.legal_moves().bitboard());
@@ -338,7 +368,7 @@ mod tests {
 
     #[test]
     fn reset_scores_from_pv_idx_resets_only_tail_scores() {
-        let rms = RootMoves::new(&Board::new());
+        let mut rms = RootMoves::new(&Board::new());
         let sqs = squares(&rms);
         for (i, &sq) in sqs.iter().enumerate() {
             rms.update(
@@ -364,8 +394,8 @@ mod tests {
     #[test]
     fn prepare_for_mask_preserves_rows_for_every_published_opening_subset() {
         let board = Board::new();
-        let main = RootMoves::new(&board);
-        let helper = RootMoves::new(&board);
+        let mut main = RootMoves::new(&board);
+        let mut helper = RootMoves::new(&board);
         let sqs = squares(&main);
         assert_eq!(sqs.len(), 4);
 

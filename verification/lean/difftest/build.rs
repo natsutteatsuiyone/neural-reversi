@@ -41,7 +41,8 @@ fn main() {
         Some("\nfn lmr_max_reduction("),
     );
     write_out(&out, "lmr_source.rs", lmr);
-    let guess = slice_fn(&pvs, "fn unique_even_disc_score(", None);
+    let pvs_abdada = read_core("src/search/pvs/abdada.rs");
+    let guess = slice_fn(&pvs_abdada, "fn unique_even_disc_score(", None);
     write_out(&out, "speculation_guess_source.rs", guess);
 
     let endgame = read_core("src/search/endgame.rs");
@@ -49,12 +50,13 @@ fn main() {
         .lines()
         .find(|line| line.starts_with("pub const DEPTH_TO_NWS:"))
         .unwrap();
-    let capacity = pvs
+    let pvs_pre_leaf = read_core("src/search/pvs/pre_leaf.rs");
+    let capacity = pvs_pre_leaf
         .lines()
         .find(|line| line.starts_with("const MAX_PRE_LEAF_MOVES:"))
         .unwrap();
     let selection = slice_fn(
-        &pvs,
+        &pvs_pre_leaf,
         "#[derive(Clone, Copy)]\nstruct PreLeafMove {",
         Some("fn take_best_pre_leaf("),
     );

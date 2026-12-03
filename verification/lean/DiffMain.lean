@@ -560,7 +560,7 @@ private def checkAncestorCase (line : String) : Except String Unit := do
   unless head == "A" do throw s!"malformed ancestor case: {line}"
   let mut entries : List (Nat × Int) := []
   let mut frames : List (Option Nat) := []
-  let mut cutoff : Option (Nat × Int) := none
+  let mut reason : Option EndgameSearch.Abdada.UnwindReason := none
   let mut nextCheck := 1024
   let mut table : List (Nat × Int) := []
   for token in tokens do
@@ -579,10 +579,10 @@ private def checkAncestorCase (line : String) : Except String Unit := do
       if mark.isSome then entries := entries ++ [(hash, beta)]
       frames := mark :: frames
     | ["T", flag] | ["F", flag] =>
-      let stack := (⟨entries.length, cutoff⟩ : EndgameSearch.Abdada.Stack)
-      cutoff := (if token.startsWith "T," then EndgameSearch.Abdada.triggerSpeculation stack
-                 else EndgameSearch.Abdada.clearSpeculation stack).cutoff
-      unless (← parseFlag "unwinding" flag) == cutoff.isSome do
+      let stack := (⟨entries.length, reason⟩ : EndgameSearch.Abdada.Stack)
+      reason := (if token.startsWith "T," then EndgameSearch.Abdada.triggerSpeculation stack
+                 else EndgameSearch.Abdada.clearSpeculation stack).reason
+      unless (← parseFlag "unwinding" flag) == reason.isSome do
         throw s!"speculation cutoff differs in {line}"
     | ["C", nodes, due, flag] =>
       let nodes ← parseNat "ancestor nodes" nodes
@@ -594,11 +594,11 @@ private def checkAncestorCase (line : String) : Except String Unit := do
         (List.lookup hash table).filter fun score => decide (beta ≤ score)
       let found := if due then EndgameSearch.Abdada.firstCut 0 eligible else none
       unless flag == found.isSome do throw s!"ancestor cut differs in {line}"
-      if found.isSome then cutoff := found
+      if found.isSome then reason := found
     | ["O", delivered] =>
       let mark :: rest := frames | throw s!"ancestor pop without a frame in {line}"
       let (next, score) :=
-        EndgameSearch.Abdada.pop (⟨entries.length, cutoff⟩ : EndgameSearch.Abdada.Stack) mark
+        EndgameSearch.Abdada.pop (⟨entries.length, reason⟩ : EndgameSearch.Abdada.Stack) mark
       let expected := match score with
         | some score => toString score
         | none => "-"
@@ -606,7 +606,7 @@ private def checkAncestorCase (line : String) : Except String Unit := do
         throw s!"ancestor delivery differs: native {delivered}, Lean {expected} in {line}"
       frames := rest
       entries := entries.take next.len
-      cutoff := next.cutoff
+      reason := next.reason
     | _ => throw s!"invalid ancestor step {token} in {line}"
 
 private def checkSpeculationGuessCase (line : String) : Except String Unit := do

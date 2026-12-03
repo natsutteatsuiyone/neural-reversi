@@ -56,12 +56,6 @@ impl SearchOptions {
         self.eval_sm_path = eval_sm_path.map(Path::to_path_buf);
         self
     }
-
-    /// Returns the transposition table size in MiB.
-    #[must_use]
-    pub const fn tt_mb_size(&self) -> usize {
-        self.tt_mb_size
-    }
 }
 
 impl Default for SearchOptions {
@@ -92,11 +86,9 @@ pub struct SearchRunOptions {
 }
 
 impl SearchRunOptions {
-    /// Creates search run options with a level constraint.
-    #[must_use]
-    pub fn with_level(level: Level) -> Self {
+    fn with_constraint(constraint: SearchConstraint) -> Self {
         SearchRunOptions {
-            constraint: SearchConstraint::Level(level),
+            constraint,
             multi_pv: false,
             callback: None,
             eval_mode: None,
@@ -105,17 +97,16 @@ impl SearchRunOptions {
         }
     }
 
+    /// Creates search run options with a level constraint.
+    #[must_use]
+    pub fn with_level(level: Level) -> Self {
+        Self::with_constraint(SearchConstraint::Level(level))
+    }
+
     /// Creates search run options with a time constraint.
     #[must_use]
     pub fn with_time(mode: TimeControlMode) -> Self {
-        SearchRunOptions {
-            constraint: SearchConstraint::Time(mode),
-            multi_pv: false,
-            callback: None,
-            eval_mode: None,
-            probcut_disabled: false,
-            stop_token: None,
-        }
+        Self::with_constraint(SearchConstraint::Time(mode))
     }
 
     /// Disables midgame ProbCut pruning and the reductions gated on it,

@@ -13,10 +13,8 @@ ROOT = "search-root_move-"
 ITER = "<std::slice::Iter<'_, move_list::Move> as "
 NEXT = ITER + "Iterator>::next"
 INTO = ITER + "IntoIterator>::into_iter"
-LOCK = "std::sync::Mutex::<Vec<RootMove>>::new"
 VEC = "Vec::<RootMove>::with_capacity"
 PUSH = "Vec::<RootMove>::push"
-ATOMIC = "Atomic::<usize>::new"
 ARG = "arg1"
 FILL = "MoveList::fill_in_place::<false>"
 
@@ -111,18 +109,15 @@ def render(d, repo):
     guard = ("discriminant",nxt)
     built = g.val("_0")
     index = built["pv_idx"]
-    checked(built["moves"] == (LOCK,vec) and index[0] == ATOMIC,"wrong root vector or index")
-    i = re.fullmatch(r"const (\d+)_usize",index[1])
+    checked(built["moves"] == vec, "wrong root vector")
+    i = re.fullmatch(r"const (\d+)_usize", index)
     checked(i is not None,"nonconstant new root index")
     for n in (0,1,2):
         path = trace(g,{guard:[True]*n + [False]})
-        expected = [moves,count,vec,it,iterator]+[op for _ in range(n) for op in (nxt,new,(PUSH,vec,new))]+[nxt,(LOCK,vec),index]
+        expected = [moves,count,vec,it,iterator]+[op for _ in range(n) for op in (nxt,new,(PUSH,vec,new))]+[nxt]
         checked(path == expected, "root-vector iterator, square, push or publication")
-    guard = ("std::sync::Mutex::<Vec<RootMove>>::lock",field)
-    unwrapped = ("Result::<std::sync::MutexGuard<\'_, Vec<RootMove>>, PoisonError<std::sync::MutexGuard<\'_, Vec<RootMove>>>>::unwrap",guard)
-    deref = ("<std::sync::MutexGuard<\'_, Vec<RootMove>> as Deref>::deref",unwrapped)
-    count = ("Vec::<RootMove>::len",unwrapped)
-    simple(d,ROOT+"{impl#1}-count",1,[guard,unwrapped,deref,count],count)
+    count = ("Vec::<RootMove>::len",field)
+    simple(d,ROOT+"{impl#1}-count",1,[count],count)
     # The sole repeated live switch is the slice iterator discriminant above.
     for active in (False,True):
         for empty_moves in (False,True):

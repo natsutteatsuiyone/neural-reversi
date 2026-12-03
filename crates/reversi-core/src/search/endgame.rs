@@ -3,13 +3,11 @@
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/endgame.c>
 
 mod abdada;
-mod ancestors;
 mod cache;
 mod empties;
 mod small_move_list;
 mod solve;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bitboard::Bitboard;
@@ -21,32 +19,36 @@ use crate::probcut;
 use crate::probcut::Selectivity;
 use crate::score::{DISC_SCORE_INF, DISC_SCORE_MAX};
 use crate::score::{DiscScore, Score};
+use crate::search::aspiration::widen_aspiration_window;
 use crate::search::context::SearchContext;
+use crate::search::node_type::NonPV;
 use crate::search::result::{CompletedState, SearchResult};
 use crate::search::root_move::RootMoves;
+use crate::search::strategy::{EndGameStrategy, SearchStrategy};
 use crate::search::threading::Thread;
 use crate::search::time_control::{TimeManager, record_abort};
-use crate::search::{SearchProgress, SearchTask, midgame, widen_aspiration_window};
+use crate::search::{SearchProgress, SearchTask, midgame};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
-use crate::transposition_table::Bound;
+use crate::transposition_table::{Bound, TTSlot};
 use crate::types::Depth;
 
 #[cfg(test)]
 pub(in crate::search) use self::abdada::MIN_DEFER_DEPTH;
 use self::abdada::Workers;
-pub(in crate::search) use self::ancestors::{ANCESTOR_MIN_DEPTH, AncestorMark, AncestorStack};
 use self::cache::{CacheSlot, Deep, EndGameCache, Shallow};
-use self::empties::quadrant;
-pub(super) use self::empties::{Empties, odd_quadrants};
-use self::small_move_list::SmallMoveList;
-pub(super) use self::solve::{solve1, solve2, solve3, solve4, sort_last4};
+use self::empties::{Empties, odd_quadrants, quadrant};
+use self::small_move_list::{GenerateOutcome, SmallMoveList};
+use self::solve::{solve1, solve2, solve3, solve4, sort_last4};
 
 /// Depth threshold for switching to null window search in endgame.
 pub const DEPTH_TO_NWS: Depth = 12;
 
 /// Depth threshold for switching to specialized shallow search.
-pub(super) const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
+const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
+
+/// Minimum NWS subtree size, in nodes, required to share a boundary result.
+const BOUNDARY_STORE_MIN_SUBTREE_NODES: u64 = 64;
 
 /// Minimum empties for enhanced transposition cutoff via child EC entries.
 const MIN_EC_ETC_EMPTIES: u32 = 12;
@@ -80,7 +82,7 @@ const ABORT_SCORE: DiscScore = DiscScore::new(0);
 
 pub(in crate::search) struct EndGameCaches {
     ec: EndGameCache<Deep>,
-    pub(super) shallow: EndGameCache<Shallow>,
+    shallow: EndGameCache<Shallow>,
 }
 
 impl EndGameCaches {
@@ -97,12 +99,6 @@ impl EndGameCaches {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[inline(always)]
-    pub(super) fn fail_low_score(&self, board: &Board, alpha: DiscScore) -> Option<DiscScore> {
-        self.fail_low_score_with_hash(board, board.hash(), alpha)
-    }
-
     #[inline(always)]
     pub(super) fn fail_low_score_with_hash(
         &self,
@@ -110,31 +106,25 @@ impl EndGameCaches {
         hash: u64,
         alpha: DiscScore,
     ) -> Option<DiscScore> {
-        self.ec
-            .probe(self.ec.slot(hash), board, alpha)
+        self.probe_ec_with_hash(board, hash, alpha)
             .filter(|&score| score <= alpha)
     }
 
     #[inline(always)]
-    pub(super) fn probe_ec_with_hash(
-        &self,
-        board: &Board,
-        hash: u64,
-        alpha: DiscScore,
-    ) -> Option<DiscScore> {
+    fn probe_ec_with_hash(&self, board: &Board, hash: u64, alpha: DiscScore) -> Option<DiscScore> {
         self.ec.probe(self.ec.slot(hash), board, alpha)
     }
 }
 
 /// Performs root search for endgame positions using iterative selectivity.
-pub fn search_root(task: SearchTask, last: Selectivity, thread: &Arc<Thread>) -> SearchResult {
+pub fn search_root(task: SearchTask, last: Selectivity, thread: &Thread) -> SearchResult {
     let board = task.board;
     let root_moves = RootMoves::new(&board);
 
     let mut ctx = SearchContext::new(
         &board,
         task.mid_selectivity,
-        &root_moves,
+        root_moves,
         &task.tt,
         &task.eval,
     );
@@ -158,11 +148,40 @@ pub fn search_root(task: SearchTask, last: Selectivity, thread: &Arc<Thread>) ->
     )
 }
 
+#[cfg(feature = "search-stats")]
+type EndgameStart = Option<(std::time::Instant, crate::search::counters::SearchCounters)>;
+
+fn notify_endgame_progress(
+    ctx: &SearchContext,
+    task: &SearchTask,
+    workers: &Workers<'_>,
+    score: Score,
+    #[cfg(feature = "search-stats")] endgame_start: &mut EndgameStart,
+) {
+    let Some(ref callback) = task.callback else {
+        return;
+    };
+    let Some(rm) = ctx.root_moves.current_pv() else {
+        return;
+    };
+    let n_empties = ctx.n_empties;
+    let mut counters = ctx.counters();
+    counters.merge(&workers.snapshot_counters());
+    let progress =
+        SearchProgress::from_iteration(ctx, rm, n_empties, n_empties, score, counters, true);
+    #[cfg(feature = "search-stats")]
+    let progress = SearchProgress {
+        endgame_start: endgame_start.take(),
+        ..progress
+    };
+    callback(progress);
+}
+
 /// Runs the multi-PV, iterative-selectivity solve loop on an existing context.
 pub(super) fn solve_root(
     ctx: &mut SearchContext,
     task: &SearchTask,
-    thread: &Arc<Thread>,
+    thread: &Thread,
     base_score: Score,
     mut completed: CompletedState,
     min_reported: Selectivity,
@@ -177,7 +196,7 @@ pub(super) fn solve_root(
     if let Some(tm) = time_manager {
         // Enable endgame time management; the midgame handoff arrives with
         // the midgame allocation still active.
-        tm.set_endgame_mode(true);
+        tm.enter_endgame_mode();
     }
     let endgame_clock = time_manager.map(TimeManager::endgame_clock);
 
@@ -189,9 +208,9 @@ pub(super) fn solve_root(
     ctx.eval_mode = EvalMode::Small;
 
     let pv_count = task.pv_count(ctx.root_moves.count());
-    let workers = Workers::start(task, n_empties);
-    workers.configure_context(ctx);
+    let workers = Workers::start(task, ctx);
     let mut interrupted = false;
+    let mut lowest_completed: Option<Selectivity> = None;
 
     // Multi-PV loop: search each PV line with its own aspiration window
     for pv_idx in 0..pv_count {
@@ -203,6 +222,7 @@ pub(super) fn solve_root(
             .map(|rm| rm.score);
         let (mut alpha, mut beta) =
             initial_aspiration_window(pv_idx, base_score, previous_pv_score);
+        let mut line_completed: Option<Selectivity> = None;
 
         // Iterative selectivity loop
         for (step, selectivity) in Selectivity::ENDGAME_LADDER.into_iter().enumerate() {
@@ -223,6 +243,8 @@ pub(super) fn solve_root(
                 break;
             }
 
+            line_completed = Some(selectivity);
+
             // Stable sort moves from pv_idx to end, bringing best to pv_idx position
             ctx.root_moves.sort_from_pv_idx();
 
@@ -230,22 +252,14 @@ pub(super) fn solve_root(
                 completed.line_completed(ctx, n_empties, true);
             }
 
-            // Notify progress with the move now at pv_idx (the best for this PV line)
-            if let Some(ref callback) = task.callback
-                && let Some(rm) = ctx.root_moves.current_pv()
-            {
-                let mut counters = ctx.counters();
-                counters.merge(&workers.snapshot_counters());
-                let progress = SearchProgress::from_iteration_with_counters(
-                    ctx, &rm, n_empties, n_empties, score, counters, true,
-                );
+            notify_endgame_progress(
+                ctx,
+                task,
+                &workers,
+                score,
                 #[cfg(feature = "search-stats")]
-                let progress = SearchProgress {
-                    endgame_start: endgame_start.take(),
-                    ..progress
-                };
-                callback(progress);
-            }
+                &mut endgame_start,
+            );
 
             // Check time control
             if endgame_clock
@@ -261,14 +275,22 @@ pub(super) fn solve_root(
             interrupted = true;
             break;
         }
+
+        lowest_completed = match (lowest_completed, line_completed) {
+            (Some(prev), Some(level)) => Some(prev.min(level)),
+            (None, Some(level)) => Some(level),
+            _ => None,
+        };
     }
 
     let worker_counters = workers.stop();
     ctx.merge_counters(&worker_counters);
 
-    // The fixed budget and increasing elapsed time make each later PV stop at
-    // the same or a lower selectivity, so `ctx.selectivity` is that level.
-    if !interrupted && ctx.selectivity >= min_reported {
+    if !interrupted
+        && let Some(level) = lowest_completed
+        && level >= min_reported
+    {
+        ctx.selectivity = level;
         completed.iteration_completed(ctx, n_empties, true);
     }
     completed.into_result(ctx, board)
@@ -297,8 +319,8 @@ fn initial_aspiration_window(
 ) -> (Score, Score) {
     if pv_idx == 0 {
         return (
-            base_score - INITIAL_ASPIRATION_WINDOW,
-            base_score + INITIAL_ASPIRATION_WINDOW,
+            (base_score - INITIAL_ASPIRATION_WINDOW).max(-Score::INF),
+            (base_score + INITIAL_ASPIRATION_WINDOW).min(Score::INF),
         );
     }
 
@@ -317,7 +339,7 @@ fn aspiration_search(
     alpha: &mut Score,
     beta: &mut Score,
     workers: &Workers<'_>,
-    thread: &Arc<Thread>,
+    thread: &Thread,
 ) -> Score {
     let mut delta = ASPIRATION_DELTA;
 
@@ -381,12 +403,12 @@ fn probcut_decision(
 }
 
 /// Tells a null-window search to abandon its result.
-pub(super) trait StopCheck {
+trait StopCheck {
     fn should_stop(&self) -> bool;
 }
 
 /// [`StopCheck`] of a search that nothing stops.
-pub(super) struct NeverStop;
+struct NeverStop;
 
 impl StopCheck for NeverStop {
     #[inline(always)]
@@ -399,7 +421,7 @@ impl StopCheck for NeverStop {
 ///
 /// One atomic load per check. It does not see a search abort directly: the
 /// nodes above the leaf do, and the main thread then ends the epoch.
-pub(super) struct RootEpochStop<'a> {
+struct RootEpochStop<'a> {
     epoch: &'a AtomicU64,
     bound: u64,
 }
@@ -408,7 +430,7 @@ impl<'a> RootEpochStop<'a> {
     /// Returns the stop check of `thread`, or `None` when it is not bound to
     /// a root epoch.
     #[inline(always)]
-    pub(super) fn for_thread(thread: &'a Thread) -> Option<Self> {
+    fn for_thread(thread: &'a Thread) -> Option<Self> {
         let bound = thread.bound_root_epoch()?;
         Some(Self {
             epoch: thread.root_epoch().as_atomic(),
@@ -424,11 +446,215 @@ impl StopCheck for RootEpochStop<'_> {
     }
 }
 
+/// Runs [`null_window_search`] under the thread's bound root epoch, if any.
+#[inline(always)]
+fn run_nws(
+    ctx: &mut SearchContext,
+    board: &Board,
+    alpha: DiscScore,
+    caches: &mut EndGameCaches,
+    moves: LegalMoves,
+    empties: Empties,
+    thread: &Thread,
+) -> DiscScore {
+    if let Some(stop) = RootEpochStop::for_thread(thread) {
+        null_window_search(ctx, board, alpha, caches, &stop, moves, empties)
+    } else {
+        null_window_search(ctx, board, alpha, caches, &NeverStop, moves, empties)
+    }
+}
+
+/// Solves positions with at most [`DEPTH_TO_SHALLOW_SEARCH`] empty squares.
+#[inline(always)]
+fn evaluate_very_shallow(
+    ctx: &mut SearchContext,
+    board: &Board,
+    alpha: DiscScore,
+    caches: &mut EndGameCaches,
+    empties: Empties,
+) -> DiscScore {
+    match empties.count() {
+        0 => board.final_disc_diff(),
+        1 => {
+            let [sq] = empties.first();
+            solve1(ctx, board.player(), alpha, sq)
+        }
+        2 => {
+            let [sq1, sq2] = empties.first();
+            solve2(ctx, board, alpha, sq1, sq2)
+        }
+        3 => {
+            let [sq1, sq2, sq3] = empties.first();
+            solve3(ctx, board, alpha, sq1, sq2, sq3)
+        }
+        4 => {
+            let odd_quadrants = odd_quadrants(board.empty_squares());
+            let (sq1, sq2, sq3, sq4) = sort_last4(empties, odd_quadrants);
+            solve4(ctx, board, alpha, sq1, sq2, sq3, sq4)
+        }
+        5 => shallow_search::<5>(
+            ctx,
+            board,
+            alpha,
+            &mut caches.shallow,
+            board.legal_moves(),
+            empties,
+        ),
+        _ => shallow_search::<6>(
+            ctx,
+            board,
+            alpha,
+            &mut caches.shallow,
+            board.legal_moves(),
+            empties,
+        ),
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+#[inline(always)]
+fn store_boundary_tt(
+    ctx: &SearchContext,
+    slot: TTSlot<'_>,
+    board: &Board,
+    score: Score,
+    alpha: Score,
+    beta: Score,
+    depth: Depth,
+    nodes_before: u64,
+    thread: &Thread,
+) {
+    if ctx.n_nodes - nodes_before >= BOUNDARY_STORE_MIN_SUBTREE_NODES && !thread.should_stop() {
+        ctx.tt.store(
+            slot,
+            board,
+            score,
+            Bound::classify::<NonPV>(score, alpha, beta),
+            depth,
+            None,
+            EndGameStrategy::result_selectivity::<NonPV>(depth, ctx.selectivity),
+            true,
+            false,
+        );
+    }
+}
+
+/// Evaluates an endgame NonPV leaf at `depth <= ctx.abdada.leaf_depth`.
+#[inline(always)]
+pub(super) fn evaluate_shallow(
+    ctx: &mut SearchContext,
+    board: &Board,
+    depth: Depth,
+    alpha: Score,
+    beta: Score,
+    thread: &Thread,
+) -> Score {
+    let alpha_d = alpha.to_disc_diff();
+
+    let tt_slot = if depth == ctx.abdada.leaf_depth {
+        let probe = ctx.tt.probe(board, board.hash());
+        if let Some(tt_data) = probe.data()
+            && tt_data.can_cut(beta, depth, ctx.selectivity, true)
+        {
+            return tt_data.score();
+        }
+        Some(probe.slot())
+    } else {
+        None
+    };
+
+    let nodes_before = ctx.n_nodes;
+    let caches = thread.endgame_caches();
+    let empties = Empties::new(board);
+    let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
+        run_nws(
+            ctx,
+            board,
+            alpha_d,
+            caches,
+            board.legal_moves(),
+            empties,
+            thread,
+        )
+    } else {
+        evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
+    };
+
+    let score = Score::from_disc_diff(score_d);
+
+    if let Some(slot) = tt_slot {
+        store_boundary_tt(
+            ctx,
+            slot,
+            board,
+            score,
+            alpha,
+            beta,
+            depth,
+            nodes_before,
+            thread,
+        );
+    }
+
+    score
+}
+
+/// Evaluates a null-window endgame leaf at `depth == ctx.abdada.leaf_depth`,
+/// reusing a precomputed TT hash and optional legal moves.
+#[inline(always)]
+pub(super) fn evaluate_shallow_leaf(
+    ctx: &mut SearchContext,
+    board: &Board,
+    tt_key: u64,
+    alpha: Score,
+    precomputed_moves: Option<LegalMoves>,
+    thread: &Thread,
+) -> Score {
+    let depth = ctx.abdada.leaf_depth;
+    let beta = alpha + 1;
+    let alpha_d = alpha.to_disc_diff();
+    let caches = thread.endgame_caches();
+    if let Some(score_d) = caches.probe_ec_with_hash(board, tt_key, alpha_d) {
+        return Score::from_disc_diff(score_d);
+    }
+
+    let probe = ctx.tt.probe(board, tt_key);
+    if let Some(tt_data) = probe.data()
+        && tt_data.can_cut(beta, depth, ctx.selectivity, true)
+    {
+        return tt_data.score();
+    }
+    let slot = probe.slot();
+
+    let nodes_before = ctx.n_nodes;
+    let empties = Empties::new(board);
+    let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
+        let moves = precomputed_moves.unwrap_or_else(|| board.legal_moves());
+        run_nws(ctx, board, alpha_d, caches, moves, empties, thread)
+    } else {
+        evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
+    };
+
+    let score = Score::from_disc_diff(score_d);
+    store_boundary_tt(
+        ctx,
+        slot,
+        board,
+        score,
+        alpha,
+        beta,
+        depth,
+        nodes_before,
+        thread,
+    );
+    score
+}
+
 /// Null window search using the endgame cache
 /// (`DEPTH_TO_SHALLOW_SEARCH + 1..=DEPTH_TO_NWS` empties).
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
-pub(super) fn null_window_search<C: StopCheck>(
+fn null_window_search<C: StopCheck>(
     ctx: &mut SearchContext,
     board: &Board,
     alpha: DiscScore,
@@ -479,26 +705,22 @@ pub(super) fn null_window_search<C: StopCheck>(
     }
 
     let mut move_list = SmallMoveList::new();
-    if !move_list.generate(board, moves) {
+    if move_list.generate(board, moves) == GenerateOutcome::Wipeout {
         return DISC_SCORE_MAX;
     }
 
     // Enhanced transposition cutoff: a child upper bound at or below `-beta`
     // proves this node fails high.
     if n_empties >= MIN_EC_ETC_EMPTIES {
-        let ec = &mut caches.ec;
         for mv in move_list.iter() {
-            if let Some(score) = ec.probe(ec.slot(mv.next.hash()), &mv.next, -beta)
-                && score <= -beta
-            {
+            if let Some(score) = caches.fail_low_score_with_hash(&mv.next, mv.next.hash(), -beta) {
                 return -score;
             }
         }
     }
 
     let mut best_score = -DISC_SCORE_INF;
-    move_list.evaluate_moves(ctx);
-    for mv in move_list.best_first_iter() {
+    for mv in move_list.evaluate_and_iter(ctx) {
         let next_empties = empties.without(mv.sq);
         let score = search_move_nws_ec(
             ctx,
@@ -546,8 +768,8 @@ fn search_move_nws_ec<C: StopCheck>(
 
     ctx.increment_nodes();
     if next_empties.count() <= DEPTH_TO_SHALLOW_SEARCH {
-        debug_assert_eq!(next_empties.count(), 6);
-        -shallow_search::<6>(
+        debug_assert_eq!(next_empties.count(), DEPTH_TO_SHALLOW_SEARCH);
+        -shallow_search::<DEPTH_TO_SHALLOW_SEARCH>(
             ctx,
             next,
             -beta,
@@ -565,7 +787,7 @@ fn search_move_nws_ec<C: StopCheck>(
 /// Orders moves by isolated empties, quadrant parity, and corner priority.
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
-pub(super) fn shallow_search<const EMPTIES: u32>(
+fn shallow_search<const EMPTIES: u32>(
     ctx: &mut SearchContext,
     board: &Board,
     alpha: DiscScore,
@@ -770,6 +992,7 @@ mod tests {
     use crate::search::threading::ThreadPool;
     use crate::search::time_control::TimeControlMode;
     use crate::transposition_table::TranspositionTable;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct AlwaysStop;
@@ -786,14 +1009,14 @@ mod tests {
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();
         let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
         let pool = ThreadPool::new(1);
         let workers = Workers::single_threaded();
         let score_of = |discs| Score::from_disc_diff(DiscScore::new(discs));
 
         let windows = [(0, 1, Square::H6, -4), (-30, -29, Square::G2, -16)];
         for (idx, (low, high, square, exact)) in windows.into_iter().enumerate() {
-            root_moves.set_pv_idx(idx);
+            ctx.root_moves.set_pv_idx(idx);
             let original = (score_of(low), score_of(high));
             let (mut alpha, mut beta) = original;
             let score = aspiration_search(
@@ -807,14 +1030,15 @@ mod tests {
             assert_ne!((alpha, beta), original);
             assert!(alpha < score && score < beta);
             assert_eq!(score, score_of(exact));
-            root_moves.sort_from_pv_idx();
-            let chosen = root_moves
+            ctx.root_moves.sort_from_pv_idx();
+            let chosen = ctx
+                .root_moves
                 .current_pv()
                 .expect("expected a selected root move");
             assert_eq!((chosen.sq, chosen.score), (square, score));
         }
 
-        let first = root_moves.get(0).expect("expected the first PV line");
+        let first = ctx.root_moves.get(0).expect("expected the first PV line");
         assert_eq!((first.sq, first.score), (Square::H6, score_of(-4)));
     }
 
@@ -828,7 +1052,7 @@ mod tests {
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();
         let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
         let pool = ThreadPool::new(1);
 
         let pass_score = Score::from_disc_diff(DiscScore::new(-2));
@@ -854,7 +1078,7 @@ mod tests {
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();
         let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
         let mut caches = EndGameCaches::for_thread_count(1);
 
         let score = null_window_search(
@@ -885,19 +1109,26 @@ mod tests {
         )
         .unwrap();
         let mut caches = EndGameCaches::for_thread_count(1);
-        let slot = caches.ec.slot(board.hash());
+        let hash = board.hash();
+        let slot = caches.ec.slot(hash);
         let disc = DiscScore::new;
-        assert_eq!(caches.fail_low_score(&board, disc(64)), None);
+        assert_eq!(
+            caches.fail_low_score_with_hash(&board, hash, disc(64)),
+            None
+        );
 
         caches.ec.store(slot, &board, disc(2), disc(3));
         for alpha in [2, 3, 64] {
-            assert_eq!(caches.fail_low_score(&board, disc(alpha)), None);
+            assert_eq!(
+                caches.fail_low_score_with_hash(&board, hash, disc(alpha)),
+                None
+            );
         }
 
         caches.ec.store(slot, &board, disc(7), disc(6));
         for (alpha, expected) in [(2, None), (5, None), (6, Some(6)), (64, Some(6))] {
             assert_eq!(
-                caches.fail_low_score(&board, disc(alpha)),
+                caches.fail_low_score_with_hash(&board, hash, disc(alpha)),
                 expected.map(disc)
             );
         }
@@ -931,7 +1162,7 @@ mod tests {
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();
         let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
         let mut caches = EndGameCaches::for_thread_count(1);
         let moves = board.legal_moves();
         assert!(moves.count() > 1);
@@ -1008,7 +1239,7 @@ mod tests {
         (root_moves, task, completed)
     }
 
-    fn fallback_context<'a>(task: &'a SearchTask, root_moves: &'a RootMoves) -> SearchContext<'a> {
+    fn fallback_context<'a>(task: &'a SearchTask, root_moves: RootMoves) -> SearchContext<'a> {
         SearchContext::new(
             &task.board,
             Selectivity::None,
@@ -1033,7 +1264,7 @@ mod tests {
         let pool = ThreadPool::new(1);
         pool.abort_search();
         let (root_moves, task, completed) = solve_fallback_fixture(&pool, false, None);
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
 
         let result = solve_root(
             &mut ctx,
@@ -1043,6 +1274,25 @@ mod tests {
             completed,
             Selectivity::Level2,
             Selectivity::None,
+        );
+
+        assert_is_fallback_result(&result);
+    }
+
+    #[test]
+    fn solve_root_keeps_fallback_when_last_selectivity_is_below_ladder() {
+        let pool = ThreadPool::new(1);
+        let (root_moves, task, completed) = solve_fallback_fixture(&pool, false, None);
+        let mut ctx = fallback_context(&task, root_moves);
+
+        let result = solve_root(
+            &mut ctx,
+            &task,
+            pool.main(),
+            Score::ZERO,
+            completed,
+            Selectivity::Level1,
+            Selectivity::Mid,
         );
 
         assert_is_fallback_result(&result);
@@ -1061,12 +1311,13 @@ mod tests {
                 },
                 abort_state,
                 task.board.empty_count(),
+                true,
             ));
             task.time_manager = Some(timer.clone());
             if expire_before_level {
                 assert!(timer.check_time_for(generation));
             }
-            let mut ctx = fallback_context(&task, &root_moves);
+            let mut ctx = fallback_context(&task, root_moves);
 
             let result = solve_root(
                 &mut ctx,
@@ -1096,7 +1347,7 @@ mod tests {
                 abort_pool.abort_search();
             })),
         );
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
 
         let result = solve_root(
             &mut ctx,
@@ -1131,7 +1382,7 @@ mod tests {
         let abort_at = Arc::new(AtomicUsize::new(1));
         let (root_moves, task, completed) =
             solve_fallback_fixture(&pool, false, abort_on_report(&pool, &abort_at));
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
 
         let result = solve_root(
             &mut ctx,
@@ -1152,7 +1403,7 @@ mod tests {
         let abort_at = Arc::new(AtomicUsize::new(2));
         let (root_moves, task, completed) =
             solve_fallback_fixture(&pool, false, abort_on_report(&pool, &abort_at));
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
 
         let result = solve_root(
             &mut ctx,
@@ -1175,7 +1426,7 @@ mod tests {
         let abort_at = Arc::new(AtomicUsize::new(0));
         let (root_moves, task, completed) =
             solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
         // Abort once the last PV line finishes its first level, while the
         // other lines have finished every level.
         let n_levels = Selectivity::ENDGAME_LADDER.len();
@@ -1203,15 +1454,15 @@ mod tests {
         let abort_at = Arc::new(AtomicUsize::new(Selectivity::ENDGAME_LADDER.len()));
         let (root_moves, task, mut completed) =
             solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
         let depth = ctx.n_empties;
         let midgame_score = Score::from_disc_diff(DiscScore::new(4));
         let pv = [None; crate::constants::MAX_PLY];
         assert_eq!(ctx.selectivity, Selectivity::None);
-        assert!(root_moves.count() > 1);
-        for (idx, row) in root_moves.snapshot().iter().enumerate() {
-            root_moves.set_pv_idx(idx);
-            root_moves.update(row.sq, midgame_score, true, &pv);
+        assert!(ctx.root_moves.count() > 1);
+        for (idx, row) in ctx.root_moves.snapshot().iter().enumerate() {
+            ctx.root_moves.set_pv_idx(idx);
+            ctx.root_moves.update(row.sq, midgame_score, true, &pv);
             completed.line_completed(&ctx, depth, false);
         }
 
@@ -1237,7 +1488,7 @@ mod tests {
         let abort_at = Arc::new(AtomicUsize::new(0));
         let (root_moves, task, completed) =
             solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
-        let mut ctx = fallback_context(&task, &root_moves);
+        let mut ctx = fallback_context(&task, root_moves);
         let n_levels = Selectivity::ENDGAME_LADDER.len();
         abort_at.store(ctx.root_moves.count() * n_levels, Ordering::Relaxed);
 
@@ -1267,6 +1518,14 @@ mod tests {
                 Score::from_disc_diff(DiscScore::new(9)),
                 Score::from_disc_diff(DiscScore::new(11))
             )
+        );
+        assert_eq!(
+            initial_aspiration_window(0, Score::INF, None),
+            (Score::INF - INITIAL_ASPIRATION_WINDOW, Score::INF)
+        );
+        assert_eq!(
+            initial_aspiration_window(0, -Score::INF, None),
+            (-Score::INF, -Score::INF + INITIAL_ASPIRATION_WINDOW)
         );
     }
 

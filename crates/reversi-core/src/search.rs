@@ -6,7 +6,7 @@
 
 mod aspiration;
 pub(crate) mod context;
-pub(crate) mod correction_history;
+mod correction_history;
 pub mod counters;
 mod endgame;
 pub(crate) mod midgame;
@@ -15,15 +15,14 @@ pub mod options;
 pub mod progress;
 mod pvs;
 pub mod result;
-pub(crate) mod root_move;
+mod root_move;
 pub(crate) mod side_to_move;
-pub(crate) mod stack;
+mod stack;
 mod stop;
 pub(crate) mod strategy;
 pub(crate) mod threading;
 pub mod time_control;
 
-pub(crate) use aspiration::widen_aspiration_window;
 pub use options::{SearchConstraint, SearchRunOptions};
 pub use progress::{SearchProgress, SearchProgressCallback};
 pub(crate) use pvs::{LMR_MIN_DEPTH, search};
@@ -83,6 +82,8 @@ pub(crate) struct SearchTask {
     pub corrections: Arc<CorrectionHistories>,
 }
 
+// The MIR checks under `verification/` name this block `search-{impl#0}`: it
+// must stay the first `impl` written in this file.
 impl SearchTask {
     /// Returns how many PV lines to search: every root move in Multi-PV mode,
     /// otherwise one.
@@ -99,7 +100,7 @@ pub(crate) fn midgame_selectivity(options: &SearchRunOptions) -> Selectivity {
     }
 }
 
-fn search_root(task: SearchTask, thread: &Arc<Thread>) -> SearchResult {
+fn search_root(task: SearchTask, thread: &Thread) -> SearchResult {
     match task.phase {
         RootPhase::Midgame { max_depth } => midgame::search_root(task, max_depth, thread),
         RootPhase::Endgame { last } => endgame::search_root(task, last, thread),
@@ -126,8 +127,6 @@ pub(crate) struct Search {
 
 const TIMED_ENDGAME_ROOT_MAX_EMPTIES: Depth = 14;
 
-// The MIR checks under `verification/` name this block `search-{impl#1}`: it
-// must stay the second `impl` written in this file.
 impl Search {
     /// Creates the search state of a new game on `tt`, for the engine that
     /// owns `turn`.
@@ -284,24 +283,18 @@ impl Search {
                 (None, phase)
             }
             SearchConstraint::Time(mode) => {
+                let phase = self.timed_root_phase(n_empties);
                 let tm = Arc::new(TimeManager::new(
                     *mode,
                     self.threads.abort_state(),
                     n_empties,
+                    matches!(phase, RootPhase::Endgame { .. }),
                 ));
-                (Some(tm), self.timed_root_phase(n_empties))
+                (Some(tm), phase)
             }
         };
         let is_time_mode = time_manager.is_some();
         let deadline = time_manager.clone();
-
-        // The timer starts with the search, so an endgame root must not run
-        // under the smaller midgame deadline even briefly.
-        if let Some(tm) = &time_manager
-            && matches!(phase, RootPhase::Endgame { .. })
-        {
-            tm.set_endgame_mode(true);
-        }
 
         let task = SearchTask {
             board: *board,

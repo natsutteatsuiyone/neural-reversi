@@ -247,7 +247,7 @@ mod tests {
                 .entry(board)
                 .or_insert_with(|| exhaustive_value(board));
             let roots = RootMoves::new(&board);
-            let mut ctx = SearchContext::new(&board, Selectivity::None, &roots, &tt, &eval);
+            let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
             for alpha in [
                 exact,
                 exact - 1,
