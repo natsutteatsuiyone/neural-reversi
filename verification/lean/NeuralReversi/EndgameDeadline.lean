@@ -1,6 +1,7 @@
 module
 public import NeuralReversi.EndgameTiming
 public import NeuralReversi.Threading.SearchAbort
+public import NeuralReversi.Threading.PoolShutdown
 
 @[expose] public section
 
@@ -9,9 +10,9 @@ namespace NeuralReversi.EndgameDeadline
 open EndgameTiming (beforeDeadline)
 open SearchPublication (Attempt Completed Snapshot finish step)
 open Threading.AtomicWord (Event Read SequencedBefore Write)
-open Threading.CutoffVisibility (Coherent FlagRead HappensBefore History)
+open Threading.AtomicHistory (Coherent FlagRead HappensBefore History)
 open Threading.SearchAbort (Stopped generation request requestFor)
-open Threading.SplitShutdown (MessageRead)
+open Threading.PoolShutdown (MessageRead)
 
 structure SignalEffect where
   expired : Bool
@@ -186,7 +187,7 @@ def ResultTimeoutContract : Prop :=
 
 theorem resultTimeoutContract_proven : ResultTimeoutContract := by
   intro history coherent messages sent received load recorded setOnly positive present beforeSend matchResult afterReceive
-  have message := (Threading.SplitShutdown.messageHandoffContract_proven history messages sent received matchResult).2
+  have message := (Threading.PoolShutdown.messageHandoffContract_proven history messages sent received matchResult).2
   exact read_set history coherent load present recorded positive setOnly
     (.trans (.sequenced beforeSend) (.trans message (.sequenced afterReceive)))
 

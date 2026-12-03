@@ -6,6 +6,7 @@ eval*.zst
 .nsh/
 .audit/
 /verification/lean/.lake/
+/verification/lean/difftest/target/
 /verification/lean/NeuralReversi/AuditImports.lean
 /verification/lean/NeuralReversi/AuditModules.lean
 **/__pycache__/
@@ -24,5 +25,3 @@ CLAUDE.md
 GEMINI.md
 CONTEXT.md
 /llms.txt
-/.serena
-/docs/adr/

@@ -1,6 +1,5 @@
 module
 public import NeuralReversi.EndgameSearch.EmptyState
-public import NeuralReversi.Threading.SplitCutoff
 
 @[expose] public section
 
@@ -15,7 +14,30 @@ open Solve2 (NWS)
 open Flip.Dispatch (TargetConfig)
 open ScoreRefresh (Score DiscScore fromDiscDiff toDiscDiff)
 
-open Threading.SplitCutoff (Polling after_latched occurred_latched)
+/-- Finite projection of root-epoch loads. A bound thread sees its epoch for
+    the indicated number of polls before observing a different word. Once
+    observed, that epoch stays finished for this job. The unbound case models
+    NeverStop and also a finite trace in which all observations match. -/
+inductive Polling where
+  | unbound
+  | bound (matching : Nat)
+  | finished
+  deriving DecidableEq
+
+def Polling.after : Polling → Polling
+  | .unbound => .unbound
+  | .bound (n + 1) => .bound n
+  | .bound 0 | .finished => .finished
+
+def Polling.stopped (p : Polling) : Bool := p == .finished
+
+def Polling.occurred (p : Polling) : Bool := p.after.stopped
+
+private theorem after_latched {p : Polling} (h : p.stopped = true) : p.after = p := by
+  cases p <;> simp_all [Polling.stopped, Polling.after]
+
+private theorem occurred_latched {p : Polling} (h : p.stopped = true) : p.occurred = true := by
+  simpa [Polling.occurred, after_latched h] using h
 
 /-- The `Empties` value carried down the endgame search. -/
 abbrev EmptyState := Empties.State
@@ -48,7 +70,7 @@ structure Outcome where
 def State.afterPoll (state : State) : State :=
   { state with polls := state.polls.after }
 
-private theorem State.afterPoll_latched (state : State) (latched : state.polls.cache.latched = true) :
+private theorem State.afterPoll_latched (state : State) (latched : state.polls.stopped = true) :
     state.afterPoll = state := by
   cases state
   simp [State.afterPoll, after_latched latched]
@@ -79,8 +101,8 @@ def scanRaw {Move : Type} (call : Move → State → Outcome) (alpha : Int) :
     else scanRaw call alpha rest (max best score) result.state
 
 private theorem scanRaw_stopped {Move : Type} (call : Move → State → Outcome)
-    (skip : ∀ sq input, input.polls.cache.latched = true → call sq input = ⟨none, input⟩)
-    (alpha : Int) (moves : List Move) (best : Int) (state : State) (cut : state.polls.cache.latched = true) :
+    (skip : ∀ sq input, input.polls.stopped = true → call sq input = ⟨none, input⟩)
+    (alpha : Int) (moves : List Move) (best : Int) (state : State) (cut : state.polls.stopped = true) :
     (scanRaw call alpha moves best state).2 = state := by
   induction moves generalizing best with
   | nil => rfl
@@ -135,7 +157,7 @@ decreasing_by
 
 def ScoreValid (alpha value : Int) (state : State) (score : Option Int) : Prop :=
   match score with
-  | none => state.polls.cache.latched = true
+  | none => state.polls.stopped = true
   | some score => SearchRange score ∧ NWS alpha value score
 
 def Valid (mc : X86Config) (fc : FlipConfig) (input : State) (alpha value : Int)
@@ -196,7 +218,7 @@ private def ScanValid (mc : X86Config) (fc : FlipConfig) (input : State)
 
 private theorem scan_valid {Move : Type} (mc : X86Config) (fc : FlipConfig) (v : Move → Int)
     (call : Move → State → Outcome)
-    (skip : ∀ sq input, input.polls.cache.latched = true → call sq input = ⟨none, input⟩)
+    (skip : ∀ sq input, input.polls.stopped = true → call sq input = ⟨none, input⟩)
     (alpha : Int) (moves : List Move) (seed best : Int)
     (state : State) (sound : soundHistory mc fc state.history)
     (calls : ∀ sq input, sq ∈ moves → input.empties = state.empties →
@@ -216,7 +238,7 @@ private theorem scan_valid {Move : Type} (mc : X86Config) (fc : FlipConfig) (v :
        else scanRaw call alpha rest (max best (result.score.getD 0)) result.state)
     cases response : result.score with
     | none =>
-      have cut : result.state.polls.cache.latched = true := by simpa only [ScoreValid, response] using bounded
+      have cut : result.state.polls.stopped = true := by simpa only [ScoreValid, response] using bounded
       have untouched : (if alpha + 1 ≤ 0 then (0, result.state)
           else scanRaw call alpha rest (max best 0) result.state).2 = result.state := by
         split
@@ -322,23 +344,18 @@ decreasing_by
   · exact (play mc fc b sq).property
 
 def publish (result : Outcome) (aborted : Bool) (score : Score) : Option Score :=
-  if result.state.polls.cache.latched || aborted then none else some score
+  if result.state.polls.stopped || aborted then none else some score
 
-/-- There is no split ancestor in the single-thread specialization. -/
-def NoSplit (p : Polling) : Prop :=
-  p.cache.latched = false ∧ ∀ i, (p.observations i).chain = []
+def Unbound (p : Polling) : Prop := p = .unbound
 
-private theorem after_noSplit {p : Polling} (h : NoSplit p) : NoSplit p.after := by
-  obtain ⟨live, empty⟩ := h
-  refine ⟨?_, by simpa [Polling.after, live] using empty⟩
-  simp only [Polling.after, live, Bool.false_eq_true, ↓reduceIte, Threading.SplitCutoff.poll,
-    Bool.false_or]
-  split <;> simp_all
+private theorem after_unbound {p : Polling} (h : Unbound p) : Unbound p.after := by
+  cases h
+  rfl
 
-private theorem scan_noSplit {Move : Type} (call : Move → State → Outcome)
-    (preserves : ∀ m s, NoSplit s.polls → NoSplit (call m s).state.polls)
-    (alpha : Int) (moves : List Move) (best : Int) (s : State) (h : NoSplit s.polls) :
-    NoSplit (scanRaw call alpha moves best s).2.polls := by
+private theorem scan_unbound {Move : Type} (call : Move → State → Outcome)
+    (preserves : ∀ m s, Unbound s.polls → Unbound (call m s).state.polls)
+    (alpha : Int) (moves : List Move) (best : Int) (s : State) (h : Unbound s.polls) :
+    Unbound (scanRaw call alpha moves best s).2.polls := by
   induction moves generalizing best s with
   | nil => exact h
   | cons m rest ih =>
@@ -347,28 +364,28 @@ private theorem scan_noSplit {Move : Type} (call : Move → State → Outcome)
     · exact preserves m s h
     · exact ih _ _ (preserves m s h)
 
-theorem run_noSplit (mc : X86Config) (fc : FlipConfig) (opts : Options mc)
-    (b : Position) (alpha : Int) (s : State) (h : NoSplit s.polls) :
-    NoSplit (run mc fc opts b alpha s).state.polls := by
+theorem run_unbound (mc : X86Config) (fc : FlipConfig) (opts : Options mc)
+    (b : Position) (alpha : Int) (s : State) (h : Unbound s.polls) :
+    Unbound (run mc fc opts b alpha s).state.polls := by
   rw [run.eq_def]
   split
   next moves =>
     split
-    next mobile => exact run_noSplit mc fc opts (pass b) _ s h
+    next mobile => exact run_unbound mc fc opts (pass b) _ s h
     next => exact h
   next first rest moves =>
     split
     · exact h
     · rw [(storeGateContract_proven _ _ _ _).2.1]
-      apply after_noSplit
-      apply scan_noSplit _ _ _ _ _ _ h
+      apply after_unbound
+      apply scan_unbound _ _ _ _ _ _ h
       intro m input quiet
-      have after := after_noSplit quiet
-      have live : input.polls.occurred = false := after.1
+      have after := after_unbound quiet
+      have live : input.polls.occurred = false := by rw [show input.polls = .unbound from quiet]; rfl
       simp only [moveFrame, live, Bool.false_eq_true, ↓reduceIte, Outcome.negate]
       split
       · exact after
-      · exact run_noSplit mc fc opts (play mc fc b m).val _ _ after
+      · exact run_unbound mc fc opts (play mc fc b m).val _ _ after
 termination_by Board.playRank mc b.val
 decreasing_by
   · apply Board.legalCheckedStep_strict mc (.pass _) b.property
@@ -376,13 +393,13 @@ decreasing_by
   · exact (play mc fc b m).property
 
 /-- A cutoff before the move loop consumes no poll, even when the next poll
-    would observe a newly raised ancestor flag. -/
+    would observe a finished root epoch. -/
 theorem cutoff_before_poll (opts : Options mc) (b : Position) (state : State)
     {first : GeneratedSquare mc b.val} {rest : List (GeneratedSquare mc b.val)}
     (moves : legalSquares mc b.val = first :: rest)
     (cut : EndgameCutoffs.beforeMoves fc b.val state.history opts.address .deep alpha
       ((first :: rest).map Subtype.val) = some bound)
-    (live : state.polls.cache.latched = false) (raw : Score) :
+    (live : state.polls.stopped = false) (raw : Score) :
     let out := run mc fc opts b alpha state
     out.score = some bound ∧ out.state.polls = state.polls ∧ publish out false raw = some raw := by
   have result : run mc fc opts b alpha state = ⟨some bound,state⟩ := by
@@ -457,14 +474,14 @@ theorem boundaryContract_proven : BoundaryContract := by
   · intro cut
     change result.score = none at cut
     change raw.raw.toInt = 0 ∧ publish result aborted raw = none
-    have latched : result.state.polls.cache.latched = true := by
+    have latched : result.state.polls.stopped = true := by
       simpa only [ScoreValid, cut] using valid
     exact ⟨by simpa [cut] using scaled, by simp [publish, latched]⟩
   · intro allowed
     change publish result aborted raw = some raw at allowed
     cases answer : result.score with
     | none =>
-      have latched : result.state.polls.cache.latched = true := by simpa only [ScoreValid, answer] using valid
+      have latched : result.state.polls.stopped = true := by simpa only [ScoreValid, answer] using valid
       simp [publish, latched] at allowed
     | some value =>
       have bound : SearchRange value ∧ NWS threshold (discValue mc fc b.val) value := by

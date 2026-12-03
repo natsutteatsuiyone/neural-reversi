@@ -2,10 +2,55 @@
 
 import argparse
 from pathlib import Path
+import re
+import subprocess
+import tempfile
 
-from mir_common import checked, blocks
+from mir_common import blocks, checked, ordinary
 from extract_endgame_order_mir import read
-from extract_header import ordinary
+
+
+def check_aspiration_constants(repo):
+    key = Path(repo).resolve()
+    endgame = (key / "crates/reversi-core/src/search/endgame.rs").read_text(encoding="utf-8")
+    constants = re.findall(r"^const ASPIRATION_DELTA: Score = [^;]+;", endgame, re.M)
+    checked(len(constants) == 1, "missing or duplicate ASPIRATION_DELTA")
+    score = key / "crates/reversi-core/src/score.rs"
+    source = f'#[path = r#"{score}"#] mod score;\nuse score::{{Score, DiscScore}};\n{constants[0]}\n'
+    source += 'fn main() { println!("{} {}", ASPIRATION_DELTA.value(), Score::INF.value()); }\n'
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        fixture, binary = folder / "constants.rs", folder / "constants.exe"
+        fixture.write_text(source, encoding="utf-8")
+        subprocess.run(["rustc", "--edition=2024", "-Adead_code", str(fixture), "-o", str(binary)], cwd=key, check=True)
+        values = subprocess.check_output([str(binary)], text=True).split()
+    checked(tuple(map(int, values)) == (256, 32767), "the Lean aspiration model assumes delta 256 and infinity 32767")
+
+
+def check_score_operators(repo):
+    key = Path(repo).resolve()
+    score = key / "crates/reversi-core/src/score.rs"
+    rust = [f'#[path = r#"{score}"#] mod score;', "use score::Score;"]
+    operations = {}
+    for name, symbol, compare in [("gt", ">", "sgt"), ("ge", ">=", "sge"), ("lt", "<", "slt")]:
+        rust.append(f'#[unsafe(no_mangle)] pub extern "C" fn score_{name}(left:i32, right:i32)->bool '
+                    f'{{ Score::from_raw(left) {symbol} Score::from_raw(right) }}')
+        operations[name] = f"icmp {compare} i32 %left, %right", "i1"
+    rust.append('#[unsafe(no_mangle)] pub extern "C" fn score_neg(raw:i32)->i32 { (-Score::from_raw(raw)).value() }')
+    operations["neg"] = "sub i32 0, %raw", "i32"
+    rust.append('#[unsafe(no_mangle)] pub extern "C" fn score_successor(raw:i32)->i32 { (Score::from_raw(raw) + 1).value() }')
+    operations["successor"] = "add i32 %raw, 1", "i32"
+    with tempfile.TemporaryDirectory() as scratch:
+        src, ir = Path(scratch) / "ops.rs", Path(scratch) / "ops.ll"
+        src.write_text("\n".join(rust), encoding="utf-8")
+        subprocess.run(["rustc", "--edition=2024", "--crate-type=lib", "-Adead_code", "--emit=llvm-ir",
+                        "-Copt-level=2", str(src), "-o", str(ir)], cwd=key, check=True)
+        llvm = ir.read_text(encoding="utf-8")
+    for name, (operation, ty) in operations.items():
+        body = re.findall(rf"^define [^\n]*@score_{name}\([^\n]*\{{\n(.*?)^\}}", llvm, re.M | re.S)
+        checked(len(body) == 1 and body[0].splitlines() == [
+            "start:", "  %_0 = " + operation, f"  ret {ty} %_0",
+        ], f"unexpected compiled Score::{name} operator")
 
 
 # All normal blocks, including the conditions and destinations of overflow assertions.

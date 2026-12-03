@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from mir_common import PASS, checked
-from check_move_iterator_mir import call, compare, graph
+from mir_common import call, compare, graph
 from mir_mutants import assert_mutants_rejected
 
 

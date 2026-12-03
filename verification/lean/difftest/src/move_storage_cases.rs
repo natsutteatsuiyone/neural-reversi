@@ -61,13 +61,53 @@ mod engine {
     }
 
     pub fn retained_ids(list: &mut MoveList, mask: u64) -> Vec<u8> {
-        list.moves.retain(|mv| mask & (1 << usize::from(mv.id)) != 0);
+        list.moves
+            .retain(|mv| mask & (1 << usize::from(mv.id)) != 0);
         list.moves.iter().map(Move::checked_id).collect()
     }
 }
 
 use crate::legal_moves::LegalMoves;
-use engine::iterator::ConcurrentMoveIterator;
+
+mod pre_leaf {
+    use std::mem::MaybeUninit;
+
+    use crate::board::Board;
+    use crate::legal_moves::LegalMoves;
+    use crate::square::Square;
+
+    include!(concat!(env!("OUT_DIR"), "/pre_leaf_source.rs"));
+
+    pub fn ordered_ids(values: &[i32]) -> Option<Vec<usize>> {
+        if values.len() > MAX_PRE_LEAF_MOVES {
+            return None;
+        }
+        let mut buf = [MaybeUninit::uninit(); MAX_PRE_LEAF_MOVES];
+        for (i, &value) in values.iter().enumerate() {
+            let next = Board::from_bitboards(1u64 << i, 1u64 << (i + 1));
+            buf[i].write(PreLeafMove {
+                next,
+                hash: next.hash(),
+                next_moves: next.legal_moves(),
+                value,
+                sq: Square::from_u8(i as u8).unwrap(),
+            });
+        }
+        Some(
+            (0..values.len())
+                .map(|from| {
+                    let mv = take_best_pre_leaf(&mut buf, from, values.len());
+                    let id = mv.sq.index();
+                    assert_eq!(mv.value, values[id]);
+                    assert_eq!(mv.next.player().bits(), 1u64 << id);
+                    assert_eq!(mv.hash, mv.next.hash());
+                    assert_eq!(mv.next_moves, mv.next.legal_moves());
+                    id
+                })
+                .collect(),
+        )
+    }
+}
 
 fn write_order(out: &mut impl Write, values: &[i32]) -> io::Result<()> {
     let mut list = engine::build(values);
@@ -84,18 +124,14 @@ fn write_order(out: &mut impl Write, values: &[i32]) -> io::Result<()> {
     assert_eq!(iter.size_hint(), (0, Some(0)));
     assert!(iter.next().is_none());
     assert!(iter.next().is_none());
-    writeln!(out, "order {} {} {}", csv(values), csv(&sorted), csv(&best))
-}
-
-fn write_claims(out: &mut impl Write, len: usize, start: usize) -> io::Result<()> {
-    let list = engine::build(&vec![0; len]);
-    let iter = ConcurrentMoveIterator::from_offset(list, start);
-    let mut claims = Vec::new();
-    while let Some((mv, ordinal)) = iter.next() {
-        claims.push(format!("{}:{ordinal}", mv.checked_id()));
-    }
-    assert!(iter.next().is_none());
-    writeln!(out, "claims {} {len} {start} {}", usize::BITS, csv(&claims))
+    let leaf = pre_leaf::ordered_ids(values).map_or_else(|| "skip".into(), csv);
+    writeln!(
+        out,
+        "order {} {} {} {leaf}",
+        csv(values),
+        csv(&sorted),
+        csv(&best)
+    )
 }
 
 fn write_retain(out: &mut impl Write, len: usize, mask: u64) -> io::Result<()> {
@@ -122,11 +158,6 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
             write_order(out, &values)?;
         }
         write_order(out, &vec![0; len])?;
-    }
-    for len in 0..=LegalMoves::MAX_COUNT {
-        for start in [0, 1, len / 2, len, len + 1, usize::MAX] {
-            write_claims(out, len, start)?;
-        }
     }
     for len in 0..=5 {
         for mask in 0..(1 << len) {

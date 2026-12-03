@@ -1,7 +1,9 @@
 //! Move evaluation and ordering.
 
 use crate::board::Board;
+use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::eval::Eval;
+use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::score::{DiscScore, Score};
 use crate::search::context::SearchContext;
@@ -147,8 +149,12 @@ impl MoveList {
         // (deeper sort searches evaluate grandchildren instead). The PVS
         // caller orders moves only with at least two remaining candidates,
         // so the child ply still has an entry in the main network.
+        let child_ply = ctx.ply() + 1;
         let use_cached_child_eval =
-            sort_depth == 0 && Eval::should_use_main_network(ctx.eval_mode, ctx.ply() + 1);
+            sort_depth == 0 && Eval::should_use_main_network(ctx.eval_mode, child_ply);
+        let use_small_child_eval = sort_depth == 0
+            && !use_cached_child_eval
+            && child_ply < crate::constants::INITIAL_EMPTY_COUNT;
 
         // Wipeout moves are filtered out by callers via `wipeout_move()` before
         // reaching this loop, so `mv.flipped == board.opponent()` cannot occur here.
@@ -157,18 +163,23 @@ impl MoveList {
                 mv.value = TT_MOVE_VALUE;
             } else {
                 let next = board.make_move_with_flipped(mv.flipped, mv.sq);
-                let cache_key = if use_cached_child_eval {
-                    ctx.prefetch_eval_cache(&next)
+                mv.value = if use_small_child_eval {
+                    (-ctx.evaluate_child_small(mv.sq, mv.flipped)).value()
                 } else {
-                    0
+                    let cache_key = if use_cached_child_eval {
+                        ctx.prefetch_eval_cache(&next)
+                    } else {
+                        0
+                    };
+                    ctx.update(mv.sq, mv.flipped);
+                    let score = if use_cached_child_eval {
+                        (-ctx.evaluate_main_with_key(&next, cache_key)).value()
+                    } else {
+                        shallow_search_score(ctx, &next, sort_depth).value()
+                    };
+                    ctx.undo();
+                    score
                 };
-                ctx.update(mv.sq, mv.flipped);
-                mv.value = if use_cached_child_eval {
-                    (-ctx.evaluate_main_with_key(&next, cache_key)).value()
-                } else {
-                    shallow_search_score(ctx, &next, sort_depth).value()
-                };
-                ctx.undo();
 
                 if SS::IS_ENDGAME {
                     mv.value +=
@@ -227,10 +238,52 @@ impl MoveList {
 fn shallow_search_score(ctx: &mut SearchContext, next: &Board, sort_depth: i32) -> Score {
     match sort_depth {
         0 => -midgame::evaluate(ctx, next),
-        1 => -midgame::evaluate_depth1(ctx, next, -Score::INF, Score::INF),
+        1 => {
+            let leaf_ply = ctx.ply() + 1;
+            if leaf_ply < INITIAL_EMPTY_COUNT
+                && !Eval::should_use_main_network(ctx.eval_mode, leaf_ply)
+            {
+                -evaluate_depth1_small(ctx, next)
+            } else {
+                -midgame::evaluate_depth1(ctx, next, -Score::INF, Score::INF)
+            }
+        }
         2 => -midgame::evaluate_depth2(ctx, next, -Score::INF, Score::INF),
         _ => unreachable!(),
     }
+}
+
+/// Full-window depth-1 evaluation for small-network endgame move ordering.
+///
+/// Because move ordering uses an infinite window (no beta cutoffs), all legal
+/// moves must be scored regardless of order, so a single pass over `moves`
+/// avoids the 10-mask tier loop and mutating `PatternFeatures`.
+#[inline]
+fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> Score {
+    let moves = board.legal_moves();
+    if moves.is_empty() {
+        let next = board.switch_players();
+        if next.has_legal_moves() {
+            ctx.update_pass();
+            let score = -evaluate_depth1_small(ctx, &next);
+            ctx.undo_pass();
+            return score;
+        }
+        return board.solve(ctx.n_empties);
+    }
+
+    let mut best_score = -Score::INF;
+    let player = board.player();
+    let opponent = board.opponent();
+    for sq in moves.iter() {
+        let flipped = flip::flip(sq, player, opponent);
+        if flipped == opponent {
+            return Score::MAX;
+        }
+        let score = -ctx.evaluate_child_small(sq, flipped);
+        best_score = best_score.max(score);
+    }
+    best_score
 }
 
 #[inline(always)]

@@ -1,11 +1,12 @@
 module
-public import NeuralReversi.PvsParallel.Root
+public import NeuralReversi.Bitboard.SquareProperties
+public import NeuralReversi.PvsMoveLoop
 
 @[expose] public section
 
 namespace NeuralReversi.RootMoveStorage
 
-open Bitboard (Bits Square)
+open Bitboard (Bits Square squareMask)
 open PvsMoveLoop (scoreInf)
 
 structure Row where
@@ -61,8 +62,28 @@ def start (squares : List Square) : Storage := ⟨squares.map fresh, 0⟩
 
 def withIndex (state : Storage) (index : Nat) : Storage := { state with pvIndex := index }
 
+def mask (moves : List Square) : Bits :=
+  moves.foldl (fun bits sq => bits ||| squareMask sq) 0
+
+private theorem fold_bit (moves : List Square) (bits : Bits) (target : Square) :
+    (moves.foldl (fun acc sq => acc ||| squareMask sq) bits).getLsbD target.val = true ↔
+      bits.getLsbD target.val = true ∨ target ∈ moves := by
+  induction moves generalizing bits with
+  | nil => simp
+  | cons move tail ih =>
+    rw [List.foldl_cons, ih, BitVec.getLsbD_or, Bitboard.squareMask_bit]
+    simp only [Bool.or_eq_true, decide_eq_true_eq, List.mem_cons]
+    rw [Fin.ext_iff]
+    exact or_assoc
+
+theorem mask_bit (moves : List Square) (target : Square) :
+    (mask moves).getLsbD target.val = true ↔ target ∈ moves := by
+  unfold mask
+  rw [fold_bit]
+  simp
+
 def remaining (state : Storage) (readIndex : Nat) : Bits :=
-  PvsParallel.Root.mask ((state.rows.drop readIndex).map Row.square)
+  mask ((state.rows.drop readIndex).map Row.square)
 
 def LookupContract : Prop :=
   (∀ squares,
@@ -83,8 +104,8 @@ theorem lookupContract_proven : LookupContract := by
     simp [start, fresh, List.map_map, Function.comp_def]
   · intro state index square
     refine ⟨rfl, rfl, List.getElem?_eq_none_iff, ?_⟩
-    change (PvsParallel.Root.mask ((state.rows.drop index).map Row.square)).getLsbD square.val = true ↔ _
-    rw [PvsParallel.Root.mask_bit]
+    change (mask ((state.rows.drop index).map Row.square)).getLsbD square.val = true ↔ _
+    rw [mask_bit]
     exact List.mem_map
 
 def sortRows (rows : List Row) (index : Nat) : List Row :=

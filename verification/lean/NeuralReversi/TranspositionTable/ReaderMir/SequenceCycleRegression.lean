@@ -2,9 +2,7 @@ module
 public import NeuralReversi.TranspositionTable.ReaderMir.SequenceCycle
 public import NeuralReversi.TranspositionTable.ReaderMir.ProbeProgram
 public import NeuralReversi.Board.Hash
-public import NeuralReversi.AspirationMir.PublicScore
-public import NeuralReversi.AspirationMir.NativeTrials
-public import NeuralReversi.PvsParallel.RootAspiration
+public import NeuralReversi.PvsParallel.Cutoffs
 meta import NeuralReversi.PvsParallel.Cutoffs
 meta import NeuralReversi.TranspositionTable.Clear
 meta import NeuralReversi.TranspositionTable.ReaderMir.SequenceCycle
@@ -70,52 +68,5 @@ theorem wrong_hits :
   refine ⟨valueA.symm,valueB.symm,_,full_cycle _ _ _ _ _ _ _ rfl rfl,rfl,?_,rfl,rfl,?_⟩
   · rw [valueA]; decide
   · rw [valueB]; decide
-
-def firstTrial (seed : EntryData) : AspirationMir.Machine :=
-  let w := PvsParallel.RootAspiration.initialWindow 0 seed.score.toInt none
-  AspirationMir.NativeTrials.initial (BitVec.ofInt 32 w.1) (BitVec.ofInt 32 w.2)
-
-/-- Feed the other board's returned metadata into the first aspiration window.
-    Check the retry loop, row update and public score of the one legal move. -/
-def SeedResult (b : Position) (square : Bitboard.Square) (seed : EntryData) (expected : Int) : Prop :=
-  ∀ paired checked (mem : MoveList.Initialization.Memory Move.Move) (pv : Bitboard.Square → List Bitboard.Square)
-    (sort : PublicationMir.SliceSort) (nodes : Nat) (fallback : Unit → PublicationMir.SearchResult),
-    ∃ writes value last result,
-      AspirationMir.oneEmptyExit mc fc b.val [square] paired checked mem = some (writes,value) ∧
-      AspirationMir.Returns (fun _ _ _ => BitVec.ofInt 32 value) (fun _ => false)
-        (firstTrial seed) (BitVec.ofInt 32 expected) last ∧
-      PublicationMir.completed sort (writes.foldl (AspirationMir.applyRootWrite pv)
-        (RootMoveStorage.resetFrom [RootMoveStorage.fresh square] 0)) 1 5 true nodes fallback = some result ∧
-      PublicationMir.score result = some expected
-
-private theorem oneEmptySeed {b : Position} {m : GeneratedSquare mc b.val} {seed : EntryData}
-    (onlyMove : legalSquares mc b.val = [m]) (one : PvsParallel.ExactDepth.Full b 1)
-    (window : Aspiration.Window (firstTrial seed).regs.alpha.toInt (firstTrial seed).regs.beta.toInt) :
-    SeedResult b m.val seed (minimax mc fc b) := by
-  intro paired checked mem pv sort nodes fallback
-  let rows := [RootMoveStorage.fresh m.val]
-  have covers : PvsParallel.Root.Covers mc b (rows.map RootMoveStorage.Row.square) := by
-    unfold PvsParallel.Root.Covers
-    rw [onlyMove]
-    exact List.Perm.refl _
-  obtain ⟨writes,value,result,word,last,used,ran,published,score,correct⟩ :=
-    AspirationMir.publicOneEmpty mc fc b rows (by simp [rows]) covers one paired checked mem
-      (firstTrial seed) rfl window pv sort nodes fallback
-  refine ⟨writes,value,last,result,used,?_,published,score.trans (congrArg some correct)⟩
-  simpa only [← correct,BitVec.ofInt_toInt] using ran
-
-set_option maxRecDepth 8192 in
-theorem wrong_seed_root_scores :
-    SeedResult first 63 scoreB 6656 ∧ SeedResult last 43 scoreA (-512) := by
-  rw [← valueA,← valueB]
-  constructor
-  · apply oneEmptySeed (m := moveA)
-    · decide
-    · rfl
-    · exact ⟨by decide,by decide,by decide⟩
-  · apply oneEmptySeed (m := moveB)
-    · decide
-    · rfl
-    · exact ⟨by decide,by decide,by decide⟩
 
 end NeuralReversi.TranspositionTable.ReaderMir.SequenceCycleRegression

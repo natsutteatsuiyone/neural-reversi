@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from mir_common import PASS, checked, blocks
-from extract_header import ordinary
+from mir_common import ordinary
 from mir_mutants import assert_mutants_rejected
 
 

@@ -95,6 +95,58 @@ theorem cutBound (entry : EntryData) (alpha beta : Score) (depth : Depth) (check
   · exact ⟨fun impossible => False.elim (by omega), fun _ => sound.1 lower⟩
   · exact ⟨fun _ => sound.2 upper, fun impossible => False.elim (by omega)⟩
 
+/-- The eligible-hit branch of `search_deferred_move`. The stored score is
+    in the child's perspective. A PV improvement inside the live window
+    needs a wide child search unless the stored bound is exact. -/
+def deferredHitScore (pv : Bool) (entry : EntryData) (alpha beta wideChild : Int) : Int :=
+  let cached := -entry.score.toInt
+  if pv = true ∧ alpha < cached ∧ cached < beta ∧ entry.bound ≠ 3 then -wideChild
+  else cached
+
+/-- A deferred TT hit (or the wide search it triggers) is a sound fail-soft
+    score for the move, in the parent's perspective. The TT history is for
+    the actual child board. Eligibility uses the exact endgame selectivity
+    and the negation of the *current* alpha at replay. Only the branch
+    which requests a wide search assumes a result from that search. -/
+def DeferredHitContract : Prop :=
+  ∀ (mc : X86Config) (fc : FlipConfig) (history : History) (child : Position)
+    (entry : EntryData) (threshold : Score) (depth : Depth) (checked pv : Bool)
+    (alpha beta wideChild : Int),
+    SoundHistory mc fc history → (child, entry) ∈ history →
+    threshold.raw.toInt = -alpha → alpha < beta → (pv = false → beta = alpha + 1) →
+    canCut checked entry threshold depth exactSelectivity true = .ok true →
+    (pv = true → alpha < -entry.score.toInt → -entry.score.toInt < beta → entry.bound ≠ 3 →
+      PvsMoveLoop.Bound (minimax mc fc child) (-beta) (-alpha) wideChild) →
+    PvsMoveLoop.Bound (-(minimax mc fc child)) alpha beta
+      (deferredHitScore pv entry alpha beta wideChild)
+
+theorem deferredHitContract_proven : DeferredHitContract := by
+  intro mc fc history child entry threshold depth checked pv alpha beta wideChild
+    historySound present thresholdEq ordered null cut wide
+  obtain ⟨eligible, _, witness⟩ :=
+    (canCut_true_iff checked entry threshold depth exactSelectivity true).mp cut
+  have sound := historySound child entry present (exactEndgame_of_eligible eligible)
+  dsimp only [deferredHitScore]
+  split
+  · rename_i retry
+    exact (wide retry.1 retry.2.1 retry.2.2.1 retry.2.2.2).negate
+  · rename_i direct
+    by_cases exactTag : entry.bound = 3
+    · have eqScore := Int.le_antisymm (sound.1 (by simp [exactTag])) (sound.2 (by simp [exactTag]))
+      simp [PvsMoveLoop.Bound, eqScore]
+    · rcases witness with ⟨_, lower⟩ | ⟨_, upper⟩
+      · have := sound.1 lower
+        constructor <;> intro h <;> omega
+      · have := sound.2 upper
+        have high : beta ≤ -entry.score.toInt := by
+          cases pv with
+          | false => have := null rfl; omega
+          | true =>
+            by_cases inside : -entry.score.toInt < beta
+            · exact (direct ⟨rfl, by omega, inside, exactTag⟩).elim
+            · omega
+        constructor <;> intro h <;> omega
+
 def ProbeMatches (history : History) (b : Position) (attempts : List ProbeRetry.RawAttempt)
     (slot : Fin 2) (entry : EntryData) : Prop :=
   ∀ a ∈ attempts.take 3, a.readSlot slot = some (key b, entry) →

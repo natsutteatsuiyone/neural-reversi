@@ -1,12 +1,11 @@
 import Lean.Data.Json
-import NeuralReversi.PvsParallel.Interleaving.CutClosure
-import NeuralReversi.PvsParallel.Interleaving.MultiSessionCarry
+import NeuralReversi.TranspositionTable.ReadCut
+import NeuralReversi.TranspositionTable.WriterMir
 
 namespace CutBoundaryReplay
 
-open Lean NeuralReversi NeuralReversi.PvsParallel.Interleaving
-open CutClosure (minimalCut)
-open JournalResident (checkDrained)
+open Lean NeuralReversi.TranspositionTable
+open ReadCut (minimalCut)
 
 structure Snapshot where
   phase : String
@@ -27,13 +26,9 @@ private def replay (mode : String) (trace : List Snapshot) : Except String Strin
   let k : Nat := last.cutK.toNat
   let closedK := minimalCut litmusHB litmusRF 7 k
   let hbOnlyK := minimalCut litmusHB [] 7 k
-  let records : List NeuralReversi.PvsParallel.NativeTableWrites.Journal.Record :=
-    if last.session1Drained then
-      [.writer ⟨0,.cas⟩,.writer ⟨0,.fence⟩,.writer ⟨0,.field .player⟩,
-       .writer ⟨0,.field .opponent⟩,.writer ⟨0,.field .metadata⟩,.writer ⟨0,.finish⟩]
-    else
-      [.writer ⟨0,.cas⟩,.writer ⟨0,.fence⟩,.writer ⟨0,.field .player⟩]
-  let drainedOK := checkDrained (fun _ => true) records
+  let (actions, success) := WriterMir.writeStable false ⟨0, rfl⟩ 0 0 (Packing.unpack false 0) true
+  let recorded := if last.session1Drained then actions else actions.take 3
+  let drainedOK := (WriterMir.publication id (recorded, success)).isSome
   let cutValid := (k == closedK) && drainedOK
   match mode with
   | "step" =>
@@ -46,8 +41,8 @@ private def replay (mode : String) (trace : List Snapshot) : Except String Strin
     return s!"hbOnlyCut k={k} rejected (hbOnly={hbOnlyK}, minimalCut expands to {closedK})"
   | "undrainedHandoff" =>
     require (!last.session1Drained && !drainedOK && !cutValid)
-      "expected undrained session handoff to be rejected by JournalResident.checkDrained"
-    return "undrainedHandoff rejected by Lean JournalResident.checkDrained"
+      "expected undrained session handoff to be has no complete writer publication"
+    return "undrainedHandoff has no complete Lean writer publication"
   | _ => throw s!"unknown mode {mode}"
 
 def main (args : List String) : IO Unit := do

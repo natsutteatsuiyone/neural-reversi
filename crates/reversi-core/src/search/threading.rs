@@ -2,19 +2,21 @@
 //!
 //! Thread 0 is the main thread and runs the root search. In the midgame the
 //! other threads run Lazy SMP helper searches on the same root: they share
-//! results through the transposition table. In the endgame they join the
-//! split points of YBWC (Young Brothers Wait Concept).
+//! results through the transposition table. In the endgame every thread
+//! searches the same root as in Simplified ABDADA: the in-flight table keeps
+//! threads off the children another thread is searching, and the root epoch
+//! stops them all once one thread has completed the root.
 //!
 //! Reference: <https://github.com/official-stockfish/Stockfish/blob/5b555525d2f9cbff446b7461d1317948e8e21cd1/src/thread.cpp>
 
 mod abort;
 mod in_flight;
 mod pool;
-mod split_point;
+mod root_epoch;
 mod thread;
 
 pub(crate) use abort::AbortState;
-pub(in crate::search) use in_flight::Claim;
+pub(in crate::search) use in_flight::{Claim, FreshClaim};
 pub(crate) use pool::ThreadPool;
-pub(in crate::search) use split_point::{SplitPoint, SplitPointTask};
-pub(in crate::search) use thread::{HelperJob, SplitRequest, Thread};
+pub(in crate::search) use root_epoch::{RootEpoch, RootEpochState};
+pub(in crate::search) use thread::{HelperJob, Thread};

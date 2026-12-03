@@ -10,15 +10,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 
 WITNESS_SUITES: tuple[tuple[str, str], ...] = (
-    ("call-returns", "check_call_returns.py"),
     ("cut-boundary", "check_cut_boundary.py"),
-    ("nested-cutoff", "check_nested_cutoff.py"),
-    ("owner-active-sync", "check_owner_active_sync.py"),
-    ("parent-mask-zero", "check_parent_mask_zero.py"),
-    ("score-reuse", "check_score_reuse.py"),
-    ("split-lifecycle", "check_split_lifecycle.py"),
     ("tt-readback", "check_tt_readback.py"),
-    ("worker-startup", "check_worker_startup.py"),
 )
 
 SUITE_MAP = dict(WITNESS_SUITES)
@@ -30,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
         "--suite",
         action="append",
         choices=list(SUITE_MAP),
-        help="run only the specified witness suite (repeatable; defaults to all 9)",
+        help="run only the specified witness suite (repeatable; defaults to all suites)",
     )
     ap.add_argument("--quint", default="quint", help="Quint CLI executable")
     ap.add_argument(

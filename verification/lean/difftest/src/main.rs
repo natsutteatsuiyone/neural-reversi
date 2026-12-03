@@ -58,7 +58,7 @@ mod midgame_aspiration_cases;
 mod midgame_probcut_cases;
 mod move_cases;
 mod pv_stack_cases;
-mod split_report_cases;
+mod speculation_cases;
 mod time_settings_cases;
 
 #[path = "."]
@@ -101,7 +101,7 @@ fn main() -> std::io::Result<()> {
         Some("pv-stack-cases") => pv_stack_cases::write_cases(out),
         Some("lazy-smp-cases") => lazy_smp_cases::write_cases(out),
         Some("lmr-cases") => lmr_cases::write_cases(out),
-        Some("split-report-cases") => split_report_cases::write_cases(out),
+        Some("speculation-guess-cases") => speculation_cases::write_cases(out),
         Some("finite-score-cases") => write_finite_scores(out),
         Some("eval-cache-cases") => eval_cache_cases::write_cases(out),
         Some(arg) => panic!("unknown case generator: {arg}"),

@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn recursive_search_preserves_bounds_in_both_caches() {
-        use super::super::{Empties, EndGameCaches, IgnoreSplitPointCutoff, null_window_search};
+        use super::super::{Empties, EndGameCaches, NeverStop, null_window_search};
         use crate::eval::Eval;
         use crate::probcut::Selectivity;
         use crate::search::context::SearchContext;
@@ -260,7 +260,7 @@ mod tests {
                     &board,
                     alpha,
                     &mut caches,
-                    &IgnoreSplitPointCutoff,
+                    &NeverStop,
                     board.legal_moves(),
                     Empties::new(&board),
                 );

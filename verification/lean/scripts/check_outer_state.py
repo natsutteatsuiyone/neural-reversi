@@ -164,7 +164,7 @@ def render_completion(dump, repo):
     """
     check(dump)
     return """module
-public import NeuralReversi.OuterMir.Program
+public import NeuralReversi.PublicationMir.Correct
 
 @[expose] public section
 
@@ -172,6 +172,12 @@ namespace NeuralReversi.OuterMir.Completion
 
 open PublicationMir (Iteration SliceSort SearchResult)
 open RootMoveStorage (Row)
+
+def lineStamp (lines : List (Option (Nat × Nat))) (idx depth level : Nat) :
+    List (Option (Nat × Nat)) × Bool :=
+  let mark := some (depth, level)
+  let next := lines.set idx mark
+  (next, next.all (· == mark))
 
 structure State where
   marks : List (Option (Nat × Nat))

@@ -1,13 +1,13 @@
 module
 public import NeuralReversi.TranspositionTable.WriterMir.Program
-public import NeuralReversi.PvsParallel.ConcurrentReplay
+public import NeuralReversi.TranspositionTable.WriterTrace
+public import NeuralReversi.PvsBoardTree
 
 @[expose] public section
 
 namespace NeuralReversi.TranspositionTable.WriterMir
 
 open SeqLock (Word)
-open PvsParallel
 
 /-- `event i` labels the i-th atomic action in this invocation. -/
 def publication (event : Nat → ε) : List Atom × Bool → Option (WriterTrace.Call ε)
@@ -30,10 +30,10 @@ theorem cas_failure (endian seq p o d) :
     writeStable endian seq p o d false =
       ([.cas .sequence seq.val (seq.val ||| 1) .acqRel .relaxed], false) := rfl
 
-theorem stored_words {board : PvsBoardTree.Position} (frame : Option Nat)
-    {event endian seq d success call}
+theorem stored_words {board : PvsBoardTree.Position}
+    {event : Nat → Nat} {endian seq d success call}
     (hit : publication event (writeStable endian seq board.val.player board.val.opponent d success) =
-      some call) : ConcurrentReplay.Action.Words endian (.stored frame call board d) := by
+      some call) : call.payload = ⟨board.val.player, board.val.opponent, Packing.pack endian d⟩ := by
   cases success with
   | false => simp [writeStable, publication] at hit
   | true =>
@@ -41,14 +41,14 @@ theorem stored_words {board : PvsBoardTree.Position} (frame : Option Nat)
     cases hit
     rfl
 
-theorem cleared_words {event endian seq success call}
+theorem cleared_words {event : Nat → Nat} {endian seq success call}
     (hit : publication event (writeStable endian seq 0 0 (Packing.unpack endian 0) success) =
-      some call) : ConcurrentReplay.Action.Words endian (.cleared call) := by
+      some call) : call.payload = ⟨0, 0, 0⟩ := by
   cases success with
   | false => simp [writeStable, publication] at hit
   | true =>
     rw [published] at hit
     cases hit
-    simp [ConcurrentReplay.Action.Words, Packing.pack_unpack]
+    simp [Packing.pack_unpack]
 
 end NeuralReversi.TranspositionTable.WriterMir

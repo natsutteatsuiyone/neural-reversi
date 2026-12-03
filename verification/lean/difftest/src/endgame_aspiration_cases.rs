@@ -56,6 +56,22 @@ fn search<NT: NodeType, Strategy>(
     score
 }
 
+struct Workers<'a>(std::marker::PhantomData<&'a ()>);
+
+impl Workers<'_> {
+    fn search_root(
+        &self,
+        ctx: &mut SearchContext,
+        board: &Board,
+        alpha: Score,
+        beta: Score,
+        thread: &Arc<Thread>,
+    ) -> Score {
+        let n_empties = ctx.n_empties;
+        search::<Root, EndGameStrategy>(ctx, board, n_empties, alpha, beta, thread, false)
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/endgame_aspiration_source.rs"));
 
 pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
@@ -79,8 +95,10 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                         });
                         let mut alpha = Score::from_raw(lo);
                         let mut beta = Score::from_raw(hi);
-                        let result =
-                            aspiration_search(&mut ctx, &board, &mut alpha, &mut beta, &thread);
+                        let workers = Workers(std::marker::PhantomData);
+                        let result = aspiration_search(
+                            &mut ctx, &board, &mut alpha, &mut beta, &workers, &thread,
+                        );
                         write!(
                             out,
                             "{lo} {hi} {} {} {}",

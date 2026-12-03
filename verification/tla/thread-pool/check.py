@@ -1,4 +1,4 @@
-"""TLC model-checking suite for ThreadPool lifecycle, Lazy SMP <-> YBWC switching, and Arc shutdown."""
+"""TLC model-checking suite for ThreadPool lifecycle, Lazy SMP and ABDADA switching, and Arc shutdown."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tlc_runner import SuiteSpec, run_suite_cli  # noqa: E402
 
 MUTANTS = {
+    "panic_keeps_searching": "FailedWorkersIdle",
+    "rebook_failed_worker": "FailedWorkersIdle",
     "skip_wait_ready": "ReadyBeforeSearch",
-    "skip_stop_helpers_before_split": "NoHelperSplitOverlap",
+    "skip_drain_before_endgame": "JobsMatchPhase",
     "exit_before_zero_refs": "NoExitWhileRefHeld",
     "drop_pool_before_clear_thinking": "NoUseAfterExit",
     "drop_last_ref_self_join": "NoSelfJoin",

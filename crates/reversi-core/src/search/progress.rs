@@ -51,15 +51,40 @@ impl SearchProgress {
         is_endgame: bool,
     ) -> Self {
         Self {
+            nodes,
+            ..Self::from_iteration_with_counters(
+                ctx,
+                rm,
+                depth,
+                target_depth,
+                score,
+                ctx.counters(),
+                is_endgame,
+            )
+        }
+    }
+
+    /// Builds the progress report for a root iteration from counters the
+    /// caller has summed over all threads, node count included.
+    pub(crate) fn from_iteration_with_counters(
+        ctx: &SearchContext,
+        rm: &RootMove,
+        depth: Depth,
+        target_depth: Depth,
+        score: Score,
+        counters: SearchCounters,
+        is_endgame: bool,
+    ) -> Self {
+        Self {
             depth,
             target_depth,
             score,
             best_move: Some(rm.sq),
             selectivity: ctx.selectivity,
-            nodes,
+            nodes: counters.n_nodes,
             pv_line: rm.pv.clone(),
             is_endgame,
-            counters: ctx.counters(),
+            counters,
             #[cfg(feature = "search-stats")]
             endgame_start: None,
         }

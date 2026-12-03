@@ -87,13 +87,4 @@ theorem recapture_same (sort : SliceSort) (rows : List Row) (depth level : Nat)
   rw [iterationCompleted_intoResult, completed_eq_intoResult]
   simp only [intoResult, saved]
 
-theorem normal_finish_same (minimum level : Nat) (sort : SliceSort) (rows : List Row)
-    (depth nodes : Nat) (state : State) (fallback : Unit → SearchResult)
-    (saved : state.last = some (capture sort rows depth level true)) :
-    OuterMir.finish minimum level sort rows depth nodes state.last fallback =
-      intoResult state nodes fallback := by
-  by_cases reportable : minimum ≤ level
-  · simp only [OuterMir.finish, reportable, ↓reduceIte, completed_eq_intoResult, intoResult, saved]
-  · simp only [OuterMir.finish, reportable, ↓reduceIte, intoResult]
-
 end NeuralReversi.OuterMir.Completion

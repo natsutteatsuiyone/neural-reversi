@@ -582,3 +582,39 @@ def run_extractor_cli(
         args.output.write_text(generated, encoding="utf-8")
     else:
         print(generated, end="")
+
+
+def ordinary(instructions):
+    return [i for i in instructions if not re.fullmatch(r"Storage(?:Live|Dead)\(_\d+\);", i)]
+
+
+def graph(source):
+    blocks = {}
+    for match in re.finditer(r"^    bb(\d+)( \(cleanup\))?: \{\n(.*?)^    \}", source, re.M | re.S):
+        index = int(match[1])
+        if index in blocks:
+            raise ValueError(f"duplicate bb{index}")
+        lines = []
+        for line in map(str.strip, match[3].splitlines()):
+            if re.fullmatch(r"Storage(?:Live|Dead)\(_\d+\);|PlaceMention\(_\d+\);|"
+                            r"FakeRead\(For(?:Let|MatchedPlace)\(None\), _\d+\);", line):
+                continue
+            lines.append(line)
+        if match[2]:
+            if lines != ["resume;"]:
+                raise ValueError(f"unrecognized cleanup bb{index}: {lines}")
+            lines = ["unwind"]
+        blocks[index] = lines
+    return blocks
+
+
+def compare(name, body, expected):
+    if len(body) != len(expected) or set(body) != set(range(len(expected))):
+        raise ValueError(f"{name}: unexpected block numbers {list(body)}")
+    for pc, instructions in enumerate(expected):
+        if body[pc] != instructions:
+            raise ValueError(f"{name} bb{pc}: expected {instructions}, got {body[pc]}")
+
+
+def call(assignment, target, unwind):
+    return f"{assignment} -> [return: bb{target}, unwind: bb{unwind}];"

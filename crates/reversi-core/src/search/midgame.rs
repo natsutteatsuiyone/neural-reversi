@@ -53,7 +53,7 @@ const DEPTH1_MOVE_ORDER_MASKS: [Bitboard; 10] = [
 ///
 /// The other threads of a parallel pool run Lazy SMP helper searches on the
 /// same root until this search returns or hands the root to the endgame
-/// solver, whose split points then share the work among the same threads.
+/// solver, which then runs its own helper searches on the same threads.
 pub fn search_root(task: SearchTask, max_depth: Depth, thread: &Arc<Thread>) -> SearchResult {
     let board = task.board;
     let root_moves = RootMoves::new(&board);
@@ -222,7 +222,7 @@ fn aspiration_window(ctx: &SearchContext, depth: Depth) -> (Score, Score, Score)
         .root_moves
         .current_pv()
         .map(|rm| (rm.average_score, rm.mean_squared_score));
-    midgame_window(depth, history, ctx.helper.map_or(0, Helper::index))
+    midgame_window(depth, history, ctx.midgame_helper.map_or(0, Helper::index))
 }
 
 /// Computes the starting depth for iterative deepening.
@@ -352,6 +352,12 @@ pub fn evaluate_shallow_with_tt(
         return Score::MAX;
     }
 
+    if depth == 3 {
+        for mv in move_list.iter() {
+            let next = board.make_move_with_flipped(mv.flipped, mv.sq);
+            ctx.tt.prefetch(next.hash());
+        }
+    }
     if move_list.count() >= 2 {
         move_list.evaluate_moves_fast(ctx, board, tt_move);
     }

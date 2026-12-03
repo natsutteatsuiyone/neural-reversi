@@ -73,6 +73,14 @@ fn parallel_solve_matches_known_score_20_empties() {
 }
 
 #[test]
+fn parallel_solve_with_more_threads_than_moves_matches_known_scores() {
+    for n_threads in [16, 32] {
+        assert_parallel_solve(BOARD_20_EMPTIES, PlayerColor::Black, n_threads, 6);
+        assert_parallel_solve(BOARD_16_EMPTIES, PlayerColor::Black, n_threads, 8);
+    }
+}
+
+#[test]
 fn parallel_solve_reused_search_instance_is_consistent() {
     let (engine, game) = open_game(4);
     let board = Board::from_string(BOARD_16_EMPTIES, PlayerColor::Black).unwrap();

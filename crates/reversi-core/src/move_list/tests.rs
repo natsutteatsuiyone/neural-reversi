@@ -4,7 +4,7 @@ use crate::player_color::PlayerColor;
 use crate::square::Square;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use super::{ConcurrentMoveIterator, MoveList};
+use super::MoveList;
 
 /// Tests move generation when no moves are available.
 #[test]
@@ -83,65 +83,6 @@ fn test_best_first_iter_single_move() {
 
     let mut iter = move_list.best_first_iter();
     assert!(iter.next().is_some());
-    assert!(iter.next().is_none());
-}
-
-#[test]
-fn test_concurrent_move_iterator_from_offset() {
-    let board = Board::new();
-    let move_list = MoveList::new(&board);
-    let all_moves: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
-
-    // Create iterator starting from offset 2 (skip first 2 moves)
-    let concurrent_iter = ConcurrentMoveIterator::from_offset(move_list, 2);
-
-    // First next() should return move at index 2 with move_count 3
-    let (mv1, idx1) = concurrent_iter.next().unwrap();
-    assert_eq!(mv1.sq, all_moves[2]);
-    assert_eq!(idx1, 3); // 1-based: offset(2) + 1
-
-    // Second next() should return move at index 3 with move_count 4
-    let (mv2, idx2) = concurrent_iter.next().unwrap();
-    assert_eq!(mv2.sq, all_moves[3]);
-    assert_eq!(idx2, 4);
-
-    // No more moves
-    assert!(concurrent_iter.next().is_none());
-}
-
-#[test]
-fn concurrent_move_iterator_stays_exhausted_at_max_offset() {
-    let iter = ConcurrentMoveIterator::from_offset(MoveList::new(&Board::new()), usize::MAX);
-    assert!(iter.next().is_none());
-    assert!(
-        iter.next().is_none(),
-        "an exhausted iterator reissued a move"
-    );
-}
-
-#[test]
-fn concurrent_move_iterator_shares_the_suffix_once() {
-    let moves = MoveList::new(&Board::new());
-    let expected: Vec<_> = moves
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(index, mv)| (index + 1, mv.sq))
-        .collect();
-    let iter = ConcurrentMoveIterator::from_offset(moves, 1);
-    let start = std::sync::Barrier::new(3);
-    let mut claimed = std::thread::scope(|scope| {
-        let workers = [(); 3].map(|()| {
-            scope.spawn(|| {
-                start.wait();
-                let (mv, index) = iter.next().expect("each worker should claim one move");
-                (index, mv.sq)
-            })
-        });
-        workers.map(|worker| worker.join().unwrap())
-    });
-    claimed.sort_unstable_by_key(|&(index, _)| index);
-    assert_eq!(claimed.as_slice(), expected.as_slice());
     assert!(iter.next().is_none());
 }
 
@@ -282,7 +223,7 @@ fn wipeout_move_and_retain_refresh_wipeout_cache() {
 }
 
 #[test]
-fn swap_moves_and_postpone_move_reorder_list() {
+fn swap_moves_reorders_list() {
     let board = Board::new();
     let mut move_list = MoveList::new(&board);
     let original: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
@@ -293,13 +234,6 @@ fn swap_moves_and_postpone_move_reorder_list() {
     assert_eq!(
         after_swap,
         vec![original[2], original[1], original[0], original[3]]
-    );
-
-    move_list.postpone_move(1);
-    let after_postpone: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
-    assert_eq!(
-        after_postpone,
-        vec![original[2], original[0], original[3], original[1]]
     );
 }
 

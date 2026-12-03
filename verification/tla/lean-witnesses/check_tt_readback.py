@@ -21,7 +21,7 @@ def replay(work, label, mode, state, expected_error=None):
 def main():
     quint, work, jar = prepare(__doc__, "tt-readback")
     compile_model(quint, work, HERE / "TTReadback.qnt")
-    build_lean("NeuralReversi.PvsParallel.Interleaving.AtomicReadback")
+    build_lean("NeuralReversi.TranspositionTable.Readback")
     tlc(work, jar, "TTReadback", "step", "exact")
     for mode, prop in [
         ("step", "noStale"), ("step", "noAmbiguity"), ("step", "noBracket"),

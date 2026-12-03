@@ -16,7 +16,7 @@ AllActors == Threads \cup {CallerId}
 NONE == -1
 SearchKinds == {"Midgame", "Endgame", "MidToEnd"}
 Messages == SearchKinds \cup {"Exit"}
-WorkModes == {"idle", "helper", "split"}
+WorkModes == {"idle", "Midgame", "Endgame"}
 
 (* --algorithm ThreadPool
 
@@ -28,12 +28,11 @@ variables
     resultReady = FALSE,
     searchesSent = 0,
     searching = [t \in Threads |-> FALSE],
-    helperJob = [w \in Workers |-> FALSE],
+    helperJob = [w \in Workers |-> "idle"],
     helperJobAborted = [w \in Workers |-> FALSE],
+    failed = [w \in Workers |-> FALSE],
     workMode = [w \in Workers |-> "idle"],
-    spActive = FALSE,
-    helpersMask = {},
-    activeSplit = [w \in Workers |-> FALSE],
+    phase = "idle",
     sleeping = [w \in Workers |-> FALSE],
     exitFlag = [t \in Threads |-> FALSE],
     exited = [t \in Threads |-> FALSE],
@@ -55,12 +54,11 @@ define
         /\ resultReady \in BOOLEAN
         /\ searchesSent \in 0..MaxSearches
         /\ searching \in [Threads -> BOOLEAN]
-        /\ helperJob \in [Workers -> BOOLEAN]
+        /\ helperJob \in [Workers -> WorkModes]
         /\ helperJobAborted \in [Workers -> BOOLEAN]
+        /\ failed \in [Workers -> BOOLEAN]
         /\ workMode \in [Workers -> WorkModes]
-        /\ spActive \in BOOLEAN
-        /\ helpersMask \subseteq Threads
-        /\ activeSplit \in [Workers -> BOOLEAN]
+        /\ phase \in WorkModes
         /\ sleeping \in [Workers -> BOOLEAN]
         /\ exitFlag \in [Threads -> BOOLEAN]
         /\ exited \in [Threads -> BOOLEAN]
@@ -73,27 +71,26 @@ define
     ReadyBeforeSearch ==
         (poolReady \/ searchesSent > 0 \/ thinking) => \A t \in Threads : ready[t]
 
-    \* No worker simultaneously holds or executes Lazy SMP helper work and YBWC
-    \* split-point work, and no YBWC split point runs while Lazy SMP helpers are
-    \* still booked or executing.
-    NoHelperSplitOverlap ==
-        /\ \A w \in Workers : ~(helperJob[w] /\ activeSplit[w])
-        /\ \A w \in Workers : workMode[w] = "helper" => ~spActive /\ ~activeSplit[w]
-        /\ \A w \in Workers : workMode[w] = "split" => ~helperJob[w]
-        /\ spActive => \A w \in Workers : workMode[w] # "helper" /\ ~helperJob[w]
+    JobsMatchPhase ==
+        \A w \in Workers :
+            /\ helperJob[w] \in {"idle", phase}
+            /\ workMode[w] \in {"idle", phase}
+            /\ (helperJob[w] # "idle" => workMode[w] = "idle")
+
+    FailedWorkersIdle ==
+        \A w \in Workers : failed[w] => ~searching[w] /\ helperJob[w] = "idle" /\ workMode[w] = "idle"
 
     \* ThreadPool::exit() never begins while any Arc<ThreadPool> reference is held.
     NoExitWhileRefHeld ==
         exiting => RefCount = 0
 
-    \* No search, helper job, or split point is active or starts once exit begins.
+    \* No search or helper job is active or starts once exit begins.
     NoUseAfterExit ==
         exiting =>
             /\ ~thinking
-            /\ ~spActive
-            /\ \A w \in Workers : workMode[w] = "idle" /\ ~helperJob[w] /\ ~activeSplit[w]
+            /\ \A w \in Workers : workMode[w] = "idle" /\ helperJob[w] = "idle"
 
-    \* A thread never attempts to join() itself during shutdown (pool.rs:174-179).
+    \* A thread never attempts to join() itself during shutdown.
     NoSelfJoin ==
         \A t \in Threads : joining[t] # t
 
@@ -173,7 +170,7 @@ C_Done:
 end process;
 
 fair process Main = MainId
-variables curMsg = "Exit";
+variables curMsg = "Exit", worker = 1;
 begin
 M_Loop:
     if exitFlag[MainId] then
@@ -188,44 +185,49 @@ M_Recv:
         goto M_Exit;
     else
         searching[MainId] := TRUE;
-        \* pool.notify_all() on StartThinking (thread.rs:654)
+        \* pool.notify_all() on StartThinking
         sleeping := [w \in Workers |-> FALSE];
     end if;
 M_Dispatch:
-    if curMsg \in {"Midgame", "MidToEnd"} then
-        assert \A w \in Workers : ~searching[w];
-        helperJob := [w \in Workers |-> TRUE];
-        searching := [t \in Threads |-> TRUE];
-        goto M_StopHelpers;
-    else
-        goto M_StartSplit;
-    end if;
+    phase := IF curMsg = "Endgame" THEN "Endgame" ELSE "Midgame";
+M_Book:
+    worker := 1;
+M_BookNext:
+    while worker < N do
+        if ~failed[worker] \/ Mutant = "rebook_failed_worker" then
+            helperJob[worker] := phase;
+            searching[worker] := TRUE;
+        end if;
+        worker := worker + 1;
+    end while;
 M_StopHelpers:
-    if Mutant = "skip_stop_helpers_before_split" /\ curMsg = "MidToEnd" then
-        goto M_StartSplit;
-    else
-        helperJobAborted := [w \in Workers |-> TRUE];
+    if Mutant = "skip_drain_before_endgame" /\ curMsg = "MidToEnd" /\ phase = "Midgame" then
+        goto M_Handoff;
     end if;
-M_WaitHelpers:
-    await \A w \in Workers : ~searching[w];
-    helperJobAborted := [w \in Workers |-> FALSE];
-    if curMsg = "MidToEnd" then
-        goto M_StartSplit;
-    else
-        goto M_FinishSearch;
+M_StartAbort:
+    worker := 1;
+M_AbortNext:
+    while worker < N do
+        helperJobAborted[worker] := TRUE;
+        worker := worker + 1;
+    end while;
+M_StartWait:
+    worker := 1;
+M_WaitNext:
+    while worker < N do
+        await ~searching[worker];
+        helperJobAborted[worker] := FALSE;
+        worker := worker + 1;
+    end while;
+    if curMsg = "MidToEnd" /\ phase = "Midgame" then
+        goto M_Handoff;
     end if;
-M_StartSplit:
-    spActive := TRUE;
-    with idle = {w \in Workers : ~searching[w]} do
-        helpersMask := {MainId} \cup idle;
-        activeSplit := [w \in Workers |-> IF w \in idle THEN TRUE ELSE activeSplit[w]];
-        searching := [t \in Threads |-> IF t \in idle THEN TRUE ELSE searching[t]];
-    end with;
-M_MainSplitDone:
-    helpersMask := helpersMask \ {MainId};
-M_WaitSplit:
-    await helpersMask = {};
-    spActive := FALSE;
+M_EndPhase:
+    phase := "idle";
+    goto M_FinishSearch;
+M_Handoff:
+    phase := "Endgame";
+    goto M_Book;
 M_FinishSearch:
     searching[MainId] := FALSE;
     if Mutant # "drop_pool_before_clear_thinking" then
@@ -251,15 +253,9 @@ W_Loop:
     if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
         goto W_Exit;
     elsif searching[self] then
-        if helperJob[self] then
-            helperJob[self] := FALSE;
-            workMode[self] := "helper";
-            goto W_RunHelper;
-        else
-            assert activeSplit[self];
-            workMode[self] := "split";
-            goto W_RunSplit;
-        end if;
+        workMode[self] := helperJob[self];
+        helperJob[self] := "idle";
+        goto W_RunHelper;
     elsif ~thinking then
         goto W_SleepCheck;
     else
@@ -267,32 +263,45 @@ W_Loop:
         goto W_Loop;
     end if;
 W_RunHelper:
-    workMode[self] := "idle";
-    searching[self] := FALSE;
-    goto W_Loop;
-W_RunSplit:
-    activeSplit[self] := FALSE;
-    workMode[self] := "idle";
-    searching[self] := FALSE;
-    helpersMask := helpersMask \ {self};
-W_TryLateJoin:
-    \* Models self.pool.upgrade() in try_late_join() (thread.rs:715):
-    \* retains an Arc<ThreadPool> after clearing helpers_mask, so this worker
-    \* may drop the last pool reference after root search returns.
-    if RefCount > 0 then
+    either
         holdsRef[self] := TRUE;
+    or
+        skip;
+    end either;
+W_Execute:
+    either
+        await helperJobAborted[self];
+    or
+        skip;
+    or
+        goto W_Unwind;
+    end either;
+W_FinishJob:
+    workMode[self] := "idle";
+    searching[self] := FALSE;
+    goto W_DropJob;
+W_Unwind:
+    failed[self] := TRUE;
+    workMode[self] := "idle";
+    if Mutant # "panic_keeps_searching" then
+        searching[self] := FALSE;
+    end if;
+W_DropJob:
+    \* The job closure may own a pool reference until the worker drops it.
+    if holdsRef[self] then
+        holdsRef[self] := FALSE;
+        if OtherRefs(self) = {} then
+            call RunExit();
+        end if;
+    end if;
+W_AfterDrop:
+    if failed[self] then
+        goto W_Exit;
     else
         goto W_Loop;
     end if;
-W_DropLateJoin:
-    holdsRef[self] := FALSE;
-    if OtherRefs(self) = {} then
-        call RunExit();
-    end if;
-W_AfterDrop:
-    goto W_Loop;
 W_SleepCheck:
-    \* Under mutex_for_sleep_condition (thread.rs:521-525):
+    \* Under mutex_for_sleep_condition:
     \* publish ready and enter sleep_condition.wait iff !exit && !thinking.
     ready[self] := TRUE;
     if ~exitFlag[self] /\ ~thinking then

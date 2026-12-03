@@ -1,20 +1,6 @@
-"""Verify and compose normal MIR returns of NonPV endgame PVS and its short leaves."""
-
 import re
-
-from extract_fixed_leaf_mir import constant, expected, path_result, read_body
-from mir_common import (
-    run_extractor_cli,
-    PASS,
-    Block,
-    parse_blocks as blocks,
-    checked,
-    glob_mir,
-    normal_target,
-    split_call,
-)
-
-FILTER = "pvs::search|shallow_search|DEPTH_TO_SHALLOW|DEPTH_TO_NWS|IS_ENDGAME|PV_NODE|evaluate|final_score"
+from extract_endgame_thresholds import constant
+from mir_common import PASS, Block, parse_blocks as blocks, checked, glob_mir, normal_target, split_call
 
 
 def impl_constant(repo, dump, module, source_decl, name, typ):
@@ -161,48 +147,3 @@ def final_evaluation(repo, dump):
     checked(final == {0: Block(["_3 = &(*_1);"], "_2 = Board::final_disc_diff(move _3) -> [return: bb1, unwind: bb3];", False),
                       1: Block([], "_0 = Score::from_disc_diff(move _2) -> [return: bb2, unwind: bb3];", False),
                       2: Block([], "return;", False), 3: Block([], "resume;", True)}, "unknown final_score return")
-
-
-def verify(dump, repo):
-    body = pvs_body(dump)
-    params = parameters(repo, dump, False)
-    pv_params = parameters(repo, dump, True)
-    for cut in (False, True):
-        follow_pvs(body, pv_params, 0, cut, True)
-    final_evaluation(repo, dump)
-    fixed = read_body(dump, repo)
-    limit = constant(dump, "DEPTH_TO_NWS")
-    shallow = constant(dump, "DEPTH_TO_SHALLOW_SEARCH")
-    arms = []
-    for n in range(7):
-        for cut in (False, True):
-            follow_pvs(body, params, n, cut)
-        actual = path_result(fixed, n, limit, shallow)
-        checked(actual == expected(n), f"PVS leaf result or arguments differ at {n} empty squares")
-        leaf = actual[0][1][0]
-        arms.append(".shallow" if leaf in ("shallow5", "shallow6") else ".fixed ." + leaf)
-    return "\n".join(["module", "public import NeuralReversi.EndgameSearch.Direct.Mir.Program", "public import NeuralReversi.ScoreRefresh.BoardBridge", "",
-                      "@[expose] public section", "", "namespace NeuralReversi.PvsParallel.NonPvMir", "",
-                      "def pvZeroScore (checked : Bool) (board : Board.Board) : Except String ScoreRefresh.Score :=",
-                      "  ScoreRefresh.BoardBridge.finalScore checked board", "",
-                      "inductive Arm where", "  | fixed (arm : EndgameSearch.Direct.Mir.Arm)", "  | shallow", "",
-                      "def dispatch : Nat → Option Arm",
-                      *(f"  | {n} => some ({arm})" for n, arm in enumerate(arms)),
-                      "  | _ => none", "", "end NeuralReversi.PvsParallel.NonPvMir", ""])
-
-
-def main():
-    run_extractor_cli(
-        __doc__,
-        verify,
-        filters=FILTER,
-        check_message="generated NonPV MIR program differs",
-        check_ok_message="MIR NonPV and endgame leaf returns verified for full depths zero through six",
-        exclude_alloc_bytes=False,
-        extra_env={"CARGO_INCREMENTAL": "0"},
-    )
-
-
-if __name__ == "__main__":
-    main()
-

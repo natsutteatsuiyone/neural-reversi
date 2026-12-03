@@ -2,13 +2,13 @@ module
 public import NeuralReversi.TranspositionTable.WriterMir.Origins
 public import NeuralReversi.TranspositionTable.WriterMir
 public import NeuralReversi.TranspositionTable.Penalty
+public import NeuralReversi.TranspositionTable.Save
 
 @[expose] public section
 
 namespace NeuralReversi.TranspositionTable.WriterMir
 
 open SeqLock (Word)
-open PvsParallel
 
 def requested : List SourceOp → Option Request
   | [] => none
@@ -130,13 +130,13 @@ def publishRound (event : Nat → Nat) (endian : Bool) (current : Word) (s : Sou
     return (req, ← publication event trace)
   else none
 
-theorem save_publication {board : PvsBoardTree.Position} (frame : Option Nat)
+theorem save_publication {board : PvsBoardTree.Position}
     {event endian entry obs req call}
     (hit : publishRound event endian obs.current
       (saveRound endian board.val.player board.val.opponent entry obs) = some (req, call)) :
-    Save.attempt endian (Cutoffs.key board) entry obs =
+    Save.attempt endian (board.val.player, board.val.opponent) entry obs =
         .written (SeqLock.publish call.expected) req.entry ∧
-      ConcurrentReplay.Action.Words endian (.stored frame call board req.entry) := by
+      call.payload = ⟨board.val.player, board.val.opponent, Packing.pack endian req.entry⟩ := by
   generalize issued : requested (saveRound endian board.val.player board.val.opponent entry obs).ops =
     candidate
   unfold publishRound at hit
@@ -155,7 +155,7 @@ theorem save_publication {board : PvsBoardTree.Position} (frame : Option Nat)
       · change Save.attempt endian (board.val.player,board.val.opponent) entry obs = _
         rw [← round_agrees, outcome, issued]
         exact (Save.claimWrite_iff ..).2 ⟨fresh,rfl,rfl⟩
-      · simp [ConcurrentReplay.Action.Words, SlotJournal.packed, key]
+      · simp [key]
     · simp [fresh, writeStable, publication] at hit
 
 theorem clear_request (endian more cas : Bool) (seq metadata last : Word) :

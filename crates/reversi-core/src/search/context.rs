@@ -10,13 +10,15 @@ use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::correction_history::CorrectionHistory;
 use crate::search::counters::{SearchCounters, SearchStats};
+use crate::search::endgame::{self, AncestorStack};
 use crate::search::midgame::Helper;
+use crate::search::pvs::SpeculationTarget;
 use crate::search::root_move::RootMoves;
 use crate::search::side_to_move::SideToMove;
 use crate::search::stack::SearchStack;
-use crate::search::threading::SplitPointTask;
 use crate::square::Square;
 use crate::transposition_table::TranspositionTable;
+use crate::types::Depth;
 
 /// The search context that maintains all state during search operations.
 // The field order is the layout: `n_nodes`, `tt`, `eval`, the three scalars
@@ -32,8 +34,8 @@ pub struct SearchContext<'a> {
     /// Number of nodes visited by this context.
     pub n_nodes: u64,
     /// Lazy SMP helper thread searching with this context; `None` for the
-    /// main thread's search and for split points.
-    pub(in crate::search) helper: Option<Helper>,
+    /// main thread's search and for endgame searches.
+    pub(in crate::search) midgame_helper: Option<Helper>,
     /// Corrections applied to main-network evaluations; set only while a
     /// midgame root search or a Lazy SMP helper search runs.
     pub(in crate::search) correction_history: Option<Box<CorrectionHistory>>,
@@ -52,10 +54,32 @@ pub struct SearchContext<'a> {
     pub n_empties: u32,
     /// Search stack for maintaining PV and search state at each ply
     pub stack: SearchStack,
-    /// Diagnostic counters other than `n_nodes`; last so that the
-    /// `search-stats` feature leaves the offsets above unchanged.
+    /// Diagnostic counters other than `n_nodes`; after the fields above so
+    /// that the `search-stats` feature leaves their offsets unchanged.
     pub(crate) stats: SearchStats,
+    /// Endgame ancestors of the current node that a TT entry may cut.
+    pub(in crate::search) ancestors: AncestorStack,
+    /// Endgame depth at and below which a node goes to the null-window
+    /// solver.
+    pub(in crate::search) leaf_depth: Depth,
+    /// Minimum endgame node depth at which children are claimed in the
+    /// in-flight table.
+    pub(in crate::search) defer_depth: Depth,
+    /// Whether this context is currently executing an abortable PV sibling
+    /// speculation search.
+    pub(in crate::search) speculation_active: bool,
+    /// Set for one call when joining a contended child right below
+    /// `defer_depth`, so the joining thread splits work against the first
+    /// searcher instead of replaying the same move order.
+    pub(in crate::search) defer_first_once: bool,
+    /// Cold target metadata for an active PV sibling speculation.
+    pub(in crate::search) speculation_target: SpeculationTarget,
 }
+
+const _: () = assert!(
+    std::mem::offset_of!(SearchContext<'_>, n_empties)
+        < std::mem::offset_of!(SearchContext<'_>, stats)
+);
 
 impl<'a> SearchContext<'a> {
     /// Creates a new search context for the given board position.
@@ -83,41 +107,15 @@ impl<'a> SearchContext<'a> {
             pattern_features: PatternFeatures::new(board, ply),
             stack: SearchStack::new(),
             eval_mode: EvalMode::Main,
-            helper: None,
+            midgame_helper: None,
             correction_history: None,
             stats: SearchStats::default(),
-        }
-    }
-
-    /// Creates a search context from a published split task.
-    ///
-    /// # Safety
-    ///
-    /// The task's table, evaluator, and root moves must remain valid for shared
-    /// access throughout the lifetime of the resulting context.
-    #[inline]
-    pub unsafe fn from_split_task(task: &'a SplitPointTask) -> Self {
-        let n_empties = task.board.empty_count();
-        let ply = INITIAL_EMPTY_COUNT - n_empties as usize;
-        let pattern_features =
-            PatternFeatures::from_features(ply, &task.p_feature, &task.o_feature);
-        let (tt, eval, root_moves) = task.shared_ptrs();
-        // SAFETY: The caller keeps the pointees valid for the resulting borrows.
-        let (tt, eval, root_moves) = unsafe { (tt.as_ref(), eval.as_ref(), root_moves.as_ref()) };
-        SearchContext {
-            n_nodes: 0,
-            side_to_move: task.side_to_move,
-            n_empties,
-            selectivity: task.selectivity,
-            tt,
-            root_moves,
-            eval,
-            pattern_features,
-            stack: SearchStack::new(),
-            eval_mode: task.eval_mode,
-            helper: None,
-            correction_history: None,
-            stats: SearchStats::default(),
+            ancestors: AncestorStack::default(),
+            leaf_depth: endgame::DEPTH_TO_NWS,
+            defer_depth: endgame::DEPTH_TO_NWS + 1,
+            speculation_active: false,
+            defer_first_once: false,
+            speculation_target: SpeculationTarget::default(),
         }
     }
 
@@ -141,6 +139,45 @@ impl<'a> SearchContext<'a> {
             .update(sq, flipped, self.ply(), self.side_to_move);
         self.switch_players();
         self.n_empties -= 1;
+    }
+
+    /// Updates the search context without advancing pattern features.
+    ///
+    /// Caller must ensure neither the child nor any descendant reads
+    /// [`pattern_feature`](Self::pattern_feature).
+    #[inline(always)]
+    pub(in crate::search) fn update_without_features(&mut self) {
+        self.increment_nodes();
+        self.switch_players();
+        self.n_empties -= 1;
+    }
+
+    /// Updates the search context for a child move, skipping pattern-feature
+    /// updates when `skip_features` is true.
+    #[inline(always)]
+    pub(in crate::search) fn update_for_child(
+        &mut self,
+        sq: Square,
+        flipped: Bitboard,
+        skip_features: bool,
+    ) {
+        if skip_features {
+            self.update_without_features();
+        } else {
+            self.update(sq, flipped);
+        }
+    }
+
+    /// Evaluates the position after `(sq, flipped)` with the small network
+    /// without mutating `pattern_features` or board-side state.
+    #[inline(always)]
+    pub fn evaluate_child_small(&mut self, sq: Square, flipped: Bitboard) -> Score {
+        self.increment_nodes();
+        let ply = self.ply();
+        let feature = self
+            .pattern_features
+            .child_feature(sq, flipped, ply, self.side_to_move);
+        self.eval.evaluate_small(&feature, ply + 1)
     }
 
     /// Undoes the most recent midgame move after its descendant updates are undone.
@@ -181,6 +218,13 @@ impl<'a> SearchContext<'a> {
     /// Returns a snapshot of the search counters.
     pub fn counters(&self) -> SearchCounters {
         self.stats.with_nodes(self.n_nodes)
+    }
+
+    /// Returns the counters accumulated so far and resets them.
+    pub(in crate::search) fn take_counters(&mut self) -> SearchCounters {
+        let n_nodes = std::mem::take(&mut self.n_nodes);
+        let stats = std::mem::take(&mut self.stats);
+        stats.with_nodes(n_nodes)
     }
 
     /// Adds `other`, counted by another search, to this context's counters.

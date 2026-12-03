@@ -1,7 +1,5 @@
 module
 public import NeuralReversi.AspirationMir.NativeRootBirth.Program
-public import NeuralReversi.PvsParallel.GeneralNonPvMir
-public import NeuralReversi.AspirationMir.NativeRowLines
 
 @[expose] public section
 
@@ -19,7 +17,7 @@ theorem boot_eq (mc : X86Config) (fc : Cutoffs.FlipConfig) (b : Position) (paire
   let ls := legalSquares mc b.val
   have reads (i : Fin ls.length) : ((PvEntryMir.generated mc fc b paired mem).slots i.val).map (fun mv => fresh mv.sq) =
       (pure (RootMoveStorage.fresh ls[i].val) : Option _) := by
-    rw [GeneralNonPvMir.physicalMoves mc fc b paired mem i.val i.isLt]
+    rw [PvEntryMir.physicalMoves mc fc b paired mem i.val i.isLt]
     rfl
   simp only [boot,PvEntryMir.generated_count]
   split <;> rename_i bound
@@ -64,30 +62,4 @@ theorem no_moves (noMoves : legalSquares mc b.val = []) :
     boot mc fc b paired mem = some (0,[]) ∧ started mc fc b paired mem = none := by
   simp [boot_eq,started,noMoves,initial]
 
-theorem covers (active : started mc fc b paired mem = some rows) :
-    Root.Covers mc b (rows.map RootMoveStorage.Row.square) ∧ rows ≠ [] := by
-  simp only [started,boot_eq] at active
-  split at active <;> simp_all
-  obtain ⟨nonempty,rfl⟩ := active
-  exact ⟨by simp [Root.Covers,initial,Function.comp_def,RootMoveStorage.fresh],nonempty⟩
-
-/-- The direct endgame entry builds the root vector before any selected line is searched. -/
-def run (c : NativeFrames.Capture pool) (log : FrameReturns.Log mc fc) (inputs : Nat → Nat → Option NativeFrames.Args)
-    (samples : List NativeRows.Sample) (b : Position) (worker solve object : Nat)
-    (supply : NativeRowLines.Supply c log b worker) (paired : Bool) (mem : MoveList.Initialization.Memory Move.Move)
-    (stages : List NativeRowLines.Stage) :
-    Option (List RootMoveStorage.Row) := do
-  let rows ← started mc fc b paired mem
-  (NativeRowLines.run c log inputs samples b worker solve object supply solve 0 rows stages).map NativeRowLines.Batch.final
-
-theorem lines {log : FrameReturns.Log mc fc} {c : NativeFrames.Capture pool} {b : Position} {worker : Nat}
-    {supply : NativeRowLines.Supply c log b worker}
-    (ran : run c log inputs samples b worker solve object supply paired mem stages = some final) :
-    ∃ rows, (NativeRowLines.run c log inputs samples b worker solve object supply solve 0 rows stages).map
-        NativeRowLines.Batch.final = some final ∧
-      Root.Covers mc b (rows.map RootMoveStorage.Row.square) ∧ rows ≠ [] := by
-  obtain ⟨rows,launched,ok⟩ := Option.bind_eq_some_iff.mp ran
-  exact ⟨rows,ok,covers launched⟩
-
 end NeuralReversi.AspirationMir.NativeRootBirth
-

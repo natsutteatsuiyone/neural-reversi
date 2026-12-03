@@ -1,16 +1,8 @@
-"""Recover the receiver of a call from all reaching typed MIR definitions."""
-
 from collections import defaultdict
 import re
-
 from mir_common import CALL, blocks, checked
-
-
 PASS = ".SimplifyCfg-initial.after.mir"
 THREAD = "threading::thread::Thread"
-POOL = "search-threading-pool-{impl#0}-"
-WORKER = "search-threading-thread-{impl#1}-"
-CLOSURE = r"\{closure@[^}]+\}"
 
 
 class Body:

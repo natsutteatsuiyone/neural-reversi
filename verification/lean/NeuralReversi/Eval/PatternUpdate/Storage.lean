@@ -111,6 +111,25 @@ theorem kernelRebuildContract_proven : KernelRebuildContract := by
   rw [boardUpdateContract_proven side b sq flipped lane compatible]
   exact wordUpdateContract_proven side _ _ _ _
 
+/-- Lane read by the small network after a placement, without writing either feature stack. -/
+def childWord (opponentMoves : Bool) (p o place flips : Word) : Word :=
+  (if opponentMoves then p else o) - place + flips
+
+def ChildFeatureContract : Prop :=
+  ∀ side b sq flipped (lane : Fin 32), placeCompatible (moverBoard side b) sq flipped →
+    let squares := pattern lane
+    let before := wordPair (pairedCode squares b)
+    childWord side before.1 before.2 (BitVec.ofInt 16 (lookupWeight sq.val squares))
+      (BitVec.ofInt 16 (flipCode squares flipped)) =
+      BitVec.ofInt 16 (code (digit (NeuralReversi.Board.place (moverBoard side b) flipped sq)) squares)
+
+theorem childFeatureContract_proven : ChildFeatureContract := by
+  intro side b sq flipped lane valid
+  have pair := (kernelRebuildContract_proven side b sq flipped lane valid).1
+  cases side
+  · exact congrArg Prod.snd pair
+  · exact congrArg Prod.fst pair
+
 def storeSuccessor {α : Type} (slots : Nat → α) (ply : Nat) (next : α) (i : Nat) : α :=
   if i = ply + 1 then next else slots i
 

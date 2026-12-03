@@ -1,12 +1,12 @@
 module
-public import NeuralReversi.Threading.CutoffVisibility
+public import NeuralReversi.Threading.AtomicHistory
 
 @[expose] public section
 
 namespace NeuralReversi.Threading.ArcDrop
 
 open AtomicWord (Event SequencedBefore Write Read InReleaseSequence)
-open CutoffVisibility (History HappensBefore)
+open AtomicHistory (History HappensBefore)
 
 inductive StrongUpdate : BitVec 64 → Write → Prop
   | retain : count ≠ 0 → count ≠ -1 →

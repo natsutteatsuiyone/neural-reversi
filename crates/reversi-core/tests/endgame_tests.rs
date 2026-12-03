@@ -8,6 +8,7 @@ use reversi_core::level::Level;
 use reversi_core::obf::ObfPosition;
 use reversi_core::player_color::PlayerColor;
 use reversi_core::probcut::Selectivity;
+use reversi_core::score::Score;
 use reversi_core::search::result::SearchResult;
 use reversi_core::search::time_control::TimeControlMode;
 use reversi_core::search::{SearchRunOptions, StopToken};
@@ -186,6 +187,32 @@ fn multi_pv_solve_18_reports_each_legal_root_move() {
         );
         pv_moves.sort_by_key(|(sq, _score)| sq.index());
         assert_eq!(pv_moves, expected);
+    }
+}
+
+#[test]
+fn parallel_exact_multi_pv_matches_every_ffo44_move() {
+    // FFO #44 has 23 empties and two equally good moves. The bundled move
+    // scores also appear in abulmo/edax-reversi's problem/fforum-40-59.obf.
+    let line = include_str!("../../../problem/fforum-40-59.obf")
+        .lines()
+        .nth(44 - 40)
+        .unwrap();
+    let problem = ObfPosition::parse(line).unwrap().unwrap();
+    let (engine, game) = open_game_with_threads(2);
+    let options = SearchRunOptions::with_level(Level::perfect()).multi_pv(true);
+    let result = engine.search(game, &problem.board, &options);
+
+    assert_exact_score(&result, problem.expected_score().unwrap());
+    let best_move = result.best_move().unwrap();
+    assert!(problem.best_moves().any(|sq| sq == best_move));
+    let legal = problem.board.legal_moves();
+    assert_eq!(result.pv_moves().len(), legal.count() as usize);
+    for sq in legal.iter() {
+        let row = result.pv_moves().iter().find(|row| row.sq == sq).unwrap();
+        let expected = problem.score_of(sq).unwrap();
+        assert_eq!(row.score.value(), expected * Score::SCALE, "{sq}");
+        replay_pv(problem.board, sq, &row.pv_line);
     }
 }
 

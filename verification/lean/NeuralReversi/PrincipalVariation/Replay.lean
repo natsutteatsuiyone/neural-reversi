@@ -129,6 +129,53 @@ theorem replayContract_proven : ReplayContract := by
   intro mc fc board line after
   exact ⟨⟨replay_sound mc fc board line after, replay_complete⟩, line_stats⟩
 
+/-- One lookup observation per remaining buffer slot. A miss or an illegal
+    TT move ends the line. Forced passes between placements consume no slot. -/
+def followTT (mc : X86Config) (fc : FlipConfig) (board : Position) :
+    List (Option Square) → List Square
+  | some sq :: rest =>
+    if h : (Board.getMoves mc board.val).getLsbD sq.val = true then
+      let next := (play mc fc board ⟨sq, h⟩).val
+      sq :: (if hasLegalMoves mc next.val then followTT mc fc next rest
+             else if hasLegalMoves mc (pass next).val then followTT mc fc (pass next) rest
+             else [])
+    else []
+  | _ => []
+
+def TTLineContract : Prop :=
+  ∀ mc fc board replies,
+    let line := followTT mc fc board replies
+    line.length ≤ replies.length ∧ ∃ after, Legal mc fc board line after
+
+theorem ttLineContract_proven : TTLineContract := by
+  intro mc fc board replies
+  induction replies generalizing board with
+  | nil => exact ⟨Nat.le_refl 0, _, .empty⟩
+  | cons reply rest ih =>
+    cases reply with
+    | none => exact ⟨Nat.zero_le _, _, .empty⟩
+    | some sq =>
+      simp only [followTT]
+      split
+      next h =>
+        let move : GeneratedSquare mc board.val := ⟨sq, h⟩
+        let next := (play mc fc board move).val
+        split
+        · obtain ⟨bound, after, legal⟩ := ih next
+          exact ⟨Nat.succ_le_succ bound, after, .move move legal⟩
+        next immobile =>
+          split
+          next mobile =>
+            obtain ⟨bound, after, legal⟩ := ih (pass next)
+            refine ⟨Nat.succ_le_succ bound, ?_⟩
+            cases line : followTT mc fc (pass next) rest with
+            | nil => exact ⟨next, .move move .empty⟩
+            | cons first later =>
+              rw [line] at legal
+              exact ⟨after, .move move (.forcedPass (Bool.eq_false_iff.mpr immobile) mobile legal)⟩
+          next => exact ⟨Nat.succ_le_succ (Nat.zero_le _), next, .move move .empty⟩
+      next => exact ⟨Nat.zero_le _, _, .empty⟩
+
 def InstallContract : Prop :=
   ∀ (mc : X86Config) (fc : FlipConfig) (board after : Position)
     (square : GeneratedSquare mc board.val) (child current : Buffer),

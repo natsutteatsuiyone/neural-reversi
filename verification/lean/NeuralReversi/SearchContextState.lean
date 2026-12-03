@@ -47,25 +47,16 @@ theorem currentContract_proven : CurrentContract := by
   rw [agrees.2]
   cases turn : s.opponentTurn <;> rfl
 
-def withFeatures (empties : EmptyState) (side : Bool) (features : Features) : State :=
-  ⟨empties, side, fun i => if i = 60 - empties.count.toNat then features else fun _ => (0, 0), 0⟩
-
 def init (board : Position) : State :=
-  withFeatures ⟨Board.emptyCount board.val⟩ false (rebuild board.val)
+  let count := Board.emptyCount board.val
+  ⟨⟨count⟩, false, fun i => if i = 60 - count.toNat then rebuild board.val else fun _ => (0, 0), 0⟩
 
 def InitialContract : Prop :=
-  (∀ board, (Board.emptyCount board.val).toNat ≤ 60 → Matches (init board) board ∧ (init board).nodes = 0) ∧
-  ∀ board empties side features, empties.matches board → features = rebuild (moverBoard side board.val) →
-    Matches (withFeatures empties side features) board ∧ (withFeatures empties side features).nodes = 0
+  ∀ board, (Board.emptyCount board.val).toNat ≤ 60 → Matches (init board) board ∧ (init board).nodes = 0
 
 theorem initialContract_proven : InitialContract := by
-  have seed (board : Position) (empties : EmptyState) (side : Bool) (features : Features)
-      (empty : empties.matches board) (view : features = rebuild (moverBoard side board.val)) :
-      Matches (withFeatures empties side features) board ∧ (withFeatures empties side features).nodes = 0 := by
-    exact ⟨⟨empty, by simpa [withFeatures, ply] using view⟩, rfl⟩
-  refine ⟨?_, seed⟩
   intro board fits
-  exact seed board _ false _ ⟨rfl, fits⟩ rfl
+  exact ⟨⟨⟨rfl, fits⟩, by simp [init, ply, moverBoard]⟩, rfl⟩
 
 def remove (e : EmptyState) : EmptyState := ⟨e.count - 1⟩
 
@@ -187,19 +178,6 @@ theorem passContract_proven : PassContract := by
   refine ⟨⟨⟨agrees.1.1.trans passCount.symm, agrees.1.2⟩, ?_⟩, rfl, rfl, ?_⟩
   · exact agrees.2.trans (congrArg rebuild turn.symm)
   · simp [undoPass, passTurn]
-
-def SplitContract : Prop :=
-  ∀ s board, Matches s board →
-    let copy := withFeatures s.empties s.opponentTurn (s.slots (ply s))
-    Matches copy board ∧ copy.empties = s.empties ∧ copy.opponentTurn = s.opponentTurn ∧
-    ply copy = ply s ∧ (∀ lane, current copy lane = current s lane) ∧ copy.nodes = 0
-
-theorem splitContract_proven : SplitContract := by
-  intro s board agrees
-  have copied := initialContract_proven.2 board s.empties s.opponentTurn (s.slots (ply s)) agrees.1 agrees.2
-  refine ⟨copied.1, rfl, rfl, rfl, ?_, rfl⟩
-  intro lane
-  exact (currentContract_proven _ _ copied.1 lane).trans (currentContract_proven _ _ agrees lane).symm
 
 inductive Action where
   | move (sq : Bitboard.Square)

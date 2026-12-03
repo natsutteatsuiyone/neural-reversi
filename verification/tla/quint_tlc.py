@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -67,7 +68,10 @@ def prepare(description, group):
     print(f"Model, TLC logs and witnesses: {work}", flush=True)
     home = Path(os.environ.get("QUINT_HOME", Path.home() / ".quint"))
     jar = (args.apalache_jar or home / f"apalache-dist-{APALACHE}" / "apalache/lib/apalache.jar").resolve()
-    return args.quint, work, jar
+    quint = shutil.which(args.quint)
+    if quint is None:
+        parser.error(f"Quint executable not found: {args.quint}")
+    return quint, work, jar
 
 
 def build_lean(*modules):

@@ -2,12 +2,15 @@
 //!
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/endgame.c>
 
+mod abdada;
+mod ancestors;
 mod cache;
 mod empties;
 mod small_move_list;
 mod solve;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -19,18 +22,20 @@ use crate::probcut::Selectivity;
 use crate::score::{DISC_SCORE_INF, DISC_SCORE_MAX};
 use crate::score::{DiscScore, Score};
 use crate::search::context::SearchContext;
-use crate::search::node_type::Root;
 use crate::search::result::{CompletedState, SearchResult};
 use crate::search::root_move::RootMoves;
-use crate::search::strategy::EndGameStrategy;
 use crate::search::threading::Thread;
 use crate::search::time_control::{TimeManager, record_abort};
-use crate::search::{SearchProgress, SearchTask, midgame, search, widen_aspiration_window};
+use crate::search::{SearchProgress, SearchTask, midgame, widen_aspiration_window};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
 use crate::transposition_table::Bound;
 use crate::types::Depth;
 
+#[cfg(test)]
+pub(in crate::search) use self::abdada::MIN_DEFER_DEPTH;
+use self::abdada::Workers;
+pub(in crate::search) use self::ancestors::{ANCESTOR_MIN_DEPTH, AncestorMark, AncestorStack};
 use self::cache::{CacheSlot, Deep, EndGameCache, Shallow};
 use self::empties::quadrant;
 pub(super) use self::empties::{Empties, odd_quadrants};
@@ -39,13 +44,6 @@ pub(super) use self::solve::{solve1, solve2, solve3, solve4, sort_last4};
 
 /// Depth threshold for switching to null window search in endgame.
 pub const DEPTH_TO_NWS: Depth = 12;
-
-/// Minimum depth at which an endgame node splits its moves among threads.
-pub(super) const MIN_SPLIT_DEPTH: Depth = DEPTH_TO_NWS;
-
-/// Maximum depth at which an All-node may split before its first child is
-/// searched.
-pub(super) const SPECULATIVE_SPLIT_MAX_DEPTH: Depth = 24;
 
 /// Depth threshold for switching to specialized shallow search.
 pub(super) const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
@@ -77,8 +75,8 @@ const INTER_SELECTIVITY_DELTA: Score = Score::from_disc_diff(DiscScore::new(1));
 /// Initial aspiration window widening delta.
 const ASPIRATION_DELTA: Score = Score::from_disc_diff(DiscScore::new(1));
 
-/// Dummy score returned while unwinding a branch after a split-point beta cutoff.
-const SPLIT_CUTOFF_SCORE: DiscScore = DiscScore::new(0);
+/// Dummy score returned while unwinding a stopped null-window search.
+const ABORT_SCORE: DiscScore = DiscScore::new(0);
 
 pub(in crate::search) struct EndGameCaches {
     ec: EndGameCache<Deep>,
@@ -99,11 +97,32 @@ impl EndGameCaches {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline(always)]
     pub(super) fn fail_low_score(&self, board: &Board, alpha: DiscScore) -> Option<DiscScore> {
+        self.fail_low_score_with_hash(board, board.hash(), alpha)
+    }
+
+    #[inline(always)]
+    pub(super) fn fail_low_score_with_hash(
+        &self,
+        board: &Board,
+        hash: u64,
+        alpha: DiscScore,
+    ) -> Option<DiscScore> {
         self.ec
-            .probe(self.ec.slot(board.hash()), board, alpha)
+            .probe(self.ec.slot(hash), board, alpha)
             .filter(|&score| score <= alpha)
+    }
+
+    #[inline(always)]
+    pub(super) fn probe_ec_with_hash(
+        &self,
+        board: &Board,
+        hash: u64,
+        alpha: DiscScore,
+    ) -> Option<DiscScore> {
+        self.ec.probe(self.ec.slot(hash), board, alpha)
     }
 }
 
@@ -170,6 +189,9 @@ pub(super) fn solve_root(
     ctx.eval_mode = EvalMode::Small;
 
     let pv_count = task.pv_count(ctx.root_moves.count());
+    let workers = Workers::start(task, n_empties);
+    workers.configure_context(ctx);
+    let mut interrupted = false;
 
     // Multi-PV loop: search each PV line with its own aspiration window
     for pv_idx in 0..pv_count {
@@ -189,7 +211,7 @@ pub(super) fn solve_root(
             }
 
             ctx.selectivity = selectivity;
-            let score = aspiration_search(ctx, board, &mut alpha, &mut beta, thread);
+            let score = aspiration_search(ctx, board, &mut alpha, &mut beta, &workers, thread);
 
             // Update aspiration window for next selectivity
             let delta = INTER_SELECTIVITY_DELTA;
@@ -212,14 +234,10 @@ pub(super) fn solve_root(
             if let Some(ref callback) = task.callback
                 && let Some(rm) = ctx.root_moves.current_pv()
             {
-                let progress = SearchProgress::from_iteration(
-                    ctx,
-                    &rm,
-                    n_empties,
-                    n_empties,
-                    score,
-                    ctx.n_nodes,
-                    true,
+                let mut counters = ctx.counters();
+                counters.merge(&workers.snapshot_counters());
+                let progress = SearchProgress::from_iteration_with_counters(
+                    ctx, &rm, n_empties, n_empties, score, counters, true,
                 );
                 #[cfg(feature = "search-stats")]
                 let progress = SearchProgress {
@@ -240,13 +258,17 @@ pub(super) fn solve_root(
 
         // Check abort or time limit
         if thread.is_search_aborted() || time_manager.is_some_and(|tm| tm.check_time()) {
-            return completed.into_result(ctx, board);
+            interrupted = true;
+            break;
         }
     }
 
+    let worker_counters = workers.stop();
+    ctx.merge_counters(&worker_counters);
+
     // The fixed budget and increasing elapsed time make each later PV stop at
     // the same or a lower selectivity, so `ctx.selectivity` is that level.
-    if ctx.selectivity >= min_reported {
+    if !interrupted && ctx.selectivity >= min_reported {
         completed.iteration_completed(ctx, n_empties, true);
     }
     completed.into_result(ctx, board)
@@ -294,14 +316,13 @@ fn aspiration_search(
     board: &Board,
     alpha: &mut Score,
     beta: &mut Score,
+    workers: &Workers<'_>,
     thread: &Arc<Thread>,
 ) -> Score {
     let mut delta = ASPIRATION_DELTA;
-    let n_empties = ctx.n_empties;
 
     loop {
-        let score =
-            search::<Root, EndGameStrategy>(ctx, board, n_empties, *alpha, *beta, thread, false);
+        let score = workers.search_root(ctx, board, *alpha, *beta, thread);
 
         if thread.is_search_aborted() {
             return score;
@@ -359,23 +380,47 @@ fn probcut_decision(
     (score >= pc_beta).then_some(beta)
 }
 
-pub(super) trait SplitPointCutoff {
-    fn occurred(&self) -> bool;
+/// Tells a null-window search to abandon its result.
+pub(super) trait StopCheck {
+    fn should_stop(&self) -> bool;
 }
 
-pub(super) struct IgnoreSplitPointCutoff;
+/// [`StopCheck`] of a search that nothing stops.
+pub(super) struct NeverStop;
 
-impl SplitPointCutoff for IgnoreSplitPointCutoff {
+impl StopCheck for NeverStop {
     #[inline(always)]
-    fn occurred(&self) -> bool {
+    fn should_stop(&self) -> bool {
         false
     }
 }
 
-impl SplitPointCutoff for Thread {
+/// [`StopCheck`] that fires when the root epoch the thread is bound to ends.
+///
+/// One atomic load per check. It does not see a search abort directly: the
+/// nodes above the leaf do, and the main thread then ends the epoch.
+pub(super) struct RootEpochStop<'a> {
+    epoch: &'a AtomicU64,
+    bound: u64,
+}
+
+impl<'a> RootEpochStop<'a> {
+    /// Returns the stop check of `thread`, or `None` when it is not bound to
+    /// a root epoch.
     #[inline(always)]
-    fn occurred(&self) -> bool {
-        self.split_point_cutoff_occurred()
+    pub(super) fn for_thread(thread: &'a Thread) -> Option<Self> {
+        let bound = thread.bound_root_epoch()?;
+        Some(Self {
+            epoch: thread.root_epoch().as_atomic(),
+            bound: bound.get(),
+        })
+    }
+}
+
+impl StopCheck for RootEpochStop<'_> {
+    #[inline(always)]
+    fn should_stop(&self) -> bool {
+        self.epoch.load(Ordering::Relaxed) != self.bound
     }
 }
 
@@ -383,12 +428,12 @@ impl SplitPointCutoff for Thread {
 /// (`DEPTH_TO_SHALLOW_SEARCH + 1..=DEPTH_TO_NWS` empties).
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
-pub(super) fn null_window_search<C: SplitPointCutoff>(
+pub(super) fn null_window_search<C: StopCheck>(
     ctx: &mut SearchContext,
     board: &Board,
     alpha: DiscScore,
     caches: &mut EndGameCaches,
-    cutoff: &C,
+    stop: &C,
     moves: LegalMoves,
     empties: Empties,
 ) -> DiscScore {
@@ -404,7 +449,7 @@ pub(super) fn null_window_search<C: SplitPointCutoff>(
             return board.solve_disc_diff(n_empties);
         }
         ctx.increment_nodes();
-        return -null_window_search(ctx, &next, -beta, caches, cutoff, next_moves, empties);
+        return -null_window_search(ctx, &next, -beta, caches, stop, next_moves, empties);
     }
 
     let cache_idx = caches.ec.slot(board.hash());
@@ -425,9 +470,9 @@ pub(super) fn null_window_search<C: SplitPointCutoff>(
         let next = board.make_move_with_flipped(flipped, sq);
         let next_moves = next.legal_moves();
         let next_empties = empties.without(sq);
-        let score = search_move_nws_ec(ctx, &next, next_moves, next_empties, beta, caches, cutoff);
-        if cutoff.occurred() {
-            return SPLIT_CUTOFF_SCORE;
+        let score = search_move_nws_ec(ctx, &next, next_moves, next_empties, beta, caches, stop);
+        if stop.should_stop() {
+            return ABORT_SCORE;
         }
         caches.ec.store(cache_idx, board, alpha, score);
         return score;
@@ -462,7 +507,7 @@ pub(super) fn null_window_search<C: SplitPointCutoff>(
             next_empties,
             beta,
             caches,
-            cutoff,
+            stop,
         );
 
         if score >= beta {
@@ -472,8 +517,8 @@ pub(super) fn null_window_search<C: SplitPointCutoff>(
         best_score = best_score.max(score);
     }
 
-    if cutoff.occurred() {
-        return SPLIT_CUTOFF_SCORE;
+    if stop.should_stop() {
+        return ABORT_SCORE;
     }
 
     caches.ec.store(cache_idx, board, alpha, best_score);
@@ -486,17 +531,17 @@ pub(super) fn null_window_search<C: SplitPointCutoff>(
 /// `next_moves` must be the legal moves of `next` and `next_empties` its
 /// empty squares.
 #[inline(always)]
-fn search_move_nws_ec<C: SplitPointCutoff>(
+fn search_move_nws_ec<C: StopCheck>(
     ctx: &mut SearchContext,
     next: &Board,
     next_moves: LegalMoves,
     next_empties: Empties,
     beta: DiscScore,
     caches: &mut EndGameCaches,
-    cutoff: &C,
+    stop: &C,
 ) -> DiscScore {
-    if cutoff.occurred() {
-        return SPLIT_CUTOFF_SCORE;
+    if stop.should_stop() {
+        return ABORT_SCORE;
     }
 
     ctx.increment_nodes();
@@ -511,7 +556,7 @@ fn search_move_nws_ec<C: SplitPointCutoff>(
             next_empties,
         )
     } else {
-        -null_window_search(ctx, next, -beta, caches, cutoff, next_moves, next_empties)
+        -null_window_search(ctx, next, -beta, caches, stop, next_moves, next_empties)
     }
 }
 
@@ -721,16 +766,16 @@ mod tests {
     use crate::player_color::PlayerColor;
     use crate::search::RootPhase;
     use crate::search::result::Iteration;
-    use crate::search::strategy::SearchStrategy;
+    use crate::search::strategy::{EndGameStrategy, SearchStrategy};
     use crate::search::threading::ThreadPool;
     use crate::search::time_control::TimeControlMode;
     use crate::transposition_table::TranspositionTable;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CutoffOccurred;
+    struct AlwaysStop;
 
-    impl SplitPointCutoff for CutoffOccurred {
-        fn occurred(&self) -> bool {
+    impl StopCheck for AlwaysStop {
+        fn should_stop(&self) -> bool {
             true
         }
     }
@@ -743,6 +788,7 @@ mod tests {
         let root_moves = RootMoves::new(&board);
         let mut ctx = SearchContext::new(&board, Selectivity::None, &root_moves, &tt, &eval);
         let pool = ThreadPool::new(1);
+        let workers = Workers::single_threaded();
         let score_of = |discs| Score::from_disc_diff(DiscScore::new(discs));
 
         let windows = [(0, 1, Square::H6, -4), (-30, -29, Square::G2, -16)];
@@ -750,7 +796,14 @@ mod tests {
             root_moves.set_pv_idx(idx);
             let original = (score_of(low), score_of(high));
             let (mut alpha, mut beta) = original;
-            let score = aspiration_search(&mut ctx, &board, &mut alpha, &mut beta, pool.main());
+            let score = aspiration_search(
+                &mut ctx,
+                &board,
+                &mut alpha,
+                &mut beta,
+                &workers,
+                pool.main(),
+            );
             assert_ne!((alpha, beta), original);
             assert!(alpha < score && score < beta);
             assert_eq!(score, score_of(exact));
@@ -792,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn split_point_cutoff_unwinds_ec_search_without_caching_dummy_score() {
+    fn stop_check_unwinds_ec_search_without_caching_dummy_score() {
         let board = Board::from_string(
             "XXXXXXXXXXXXXXXXOOOXXXOXXOXXXXOX-OOXXOOX--OOOXXX--OOXXXX----XXXX",
             PlayerColor::Black,
@@ -809,12 +862,12 @@ mod tests {
             &board,
             DiscScore::new(49),
             &mut caches,
-            &CutoffOccurred,
+            &AlwaysStop,
             board.legal_moves(),
             Empties::new(&board),
         );
 
-        assert_eq!(score, SPLIT_CUTOFF_SCORE);
+        assert_eq!(score, ABORT_SCORE);
         let cache_idx = caches.ec.slot(board.hash());
         assert!(
             caches
@@ -851,13 +904,13 @@ mod tests {
     }
 
     #[test]
-    fn split_point_cutoff_preserves_completed_child_bound() {
+    fn stop_check_preserves_completed_child_bound() {
         use std::cell::Cell;
 
-        struct CutoffAfter(Cell<usize>);
+        struct StopAfter(Cell<usize>);
 
-        impl SplitPointCutoff for CutoffAfter {
-            fn occurred(&self) -> bool {
+        impl StopCheck for StopAfter {
+            fn should_stop(&self) -> bool {
                 let remaining = self.0.get();
                 self.0.set(remaining.saturating_sub(1));
                 remaining == 0
@@ -888,14 +941,14 @@ mod tests {
             &board,
             alpha,
             &mut caches,
-            &CutoffAfter(Cell::new(2)),
+            &StopAfter(Cell::new(2)),
             moves,
             Empties::new(&board),
         );
 
         let slot = caches.ec.slot(board.hash());
         assert_eq!(caches.ec.probe(slot, &board, alpha), None);
-        assert_eq!(score, SPLIT_CUTOFF_SCORE);
+        assert_eq!(score, ABORT_SCORE);
         let mut completed_shallow_children = 0;
         for sq in moves.iter() {
             let child = board.make_move(sq);
@@ -1232,5 +1285,24 @@ mod tests {
         let (_alpha, beta) = initial_aspiration_window(1, Score::ZERO, None);
 
         assert_eq!(beta, Score::INF);
+    }
+
+    #[test]
+    fn root_epoch_stop_tracks_bound_epoch_until_epoch_changes() {
+        let pool = ThreadPool::new(1);
+        let thread = pool.main();
+        let root_epoch = thread.root_epoch();
+
+        assert!(RootEpochStop::for_thread(thread).is_none());
+        assert!(!NeverStop.should_stop());
+
+        let epoch = root_epoch.publish_next(|_| {});
+        let _guard = thread.bind_root_epoch(epoch);
+        let stop = RootEpochStop::for_thread(thread).expect("bound thread must yield a stop check");
+        assert!(!stop.should_stop());
+
+        root_epoch.finish(epoch);
+        assert!(stop.should_stop());
+        assert!(!NeverStop.should_stop());
     }
 }

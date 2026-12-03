@@ -149,7 +149,7 @@ impl HelperSearch {
             &self.tt,
             &self.eval,
         );
-        ctx.helper = Some(helper);
+        ctx.midgame_helper = Some(helper);
         ctx.correction_history = Some(self.corrections.take(thread.idx()));
         if let Some(mode) = self.eval_mode {
             ctx.eval_mode = mode;

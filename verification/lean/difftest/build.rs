@@ -41,18 +41,28 @@ fn main() {
         Some("\nfn lmr_max_reduction("),
     );
     write_out(&out, "lmr_source.rs", lmr);
-    let (_, worker) = pvs.split_once("pub(super) fn search_split_point").unwrap();
-    let (_, publish) = worker.split_once("        // Best score update\n").unwrap();
-    let (publish, _) = publish
-        .split_once("        if cutoff {\n            break;\n")
-        .unwrap();
-    write_out(
-        &out,
-        "split_report_source.rs",
-        format!("{{\n{publish}cutoff\n}}"),
-    );
+    let guess = slice_fn(&pvs, "fn unique_even_disc_score(", None);
+    write_out(&out, "speculation_guess_source.rs", guess);
 
     let endgame = read_core("src/search/endgame.rs");
+    let leaf_depth = endgame
+        .lines()
+        .find(|line| line.starts_with("pub const DEPTH_TO_NWS:"))
+        .unwrap();
+    let capacity = pvs
+        .lines()
+        .find(|line| line.starts_with("const MAX_PRE_LEAF_MOVES:"))
+        .unwrap();
+    let selection = slice_fn(
+        &pvs,
+        "#[derive(Clone, Copy)]\nstruct PreLeafMove {",
+        Some("fn take_best_pre_leaf("),
+    );
+    write_out(
+        &out,
+        "pre_leaf_source.rs",
+        format!("mod endgame {{ use crate::types::Depth; {leaf_depth} }}\n{capacity}\n{selection}"),
+    );
     let delta = endgame
         .lines()
         .find(|l| l.starts_with("const ASPIRATION_DELTA:"))

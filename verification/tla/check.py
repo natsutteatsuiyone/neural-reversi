@@ -14,12 +14,15 @@ if str(TLA_DIR) not in sys.path:
 from tlc_runner import SuiteSpec, run_suite
 
 SUITE_NAMES = (
-    "split-point",
+    "abdada-root",
+    "abdada-root-moves",
+    "abdada-claims",
+    "abdada-moves",
+    "abdada-pre-leaf",
+    "abdada-prefill",
     "thread-pool",
     "stop-abort",
     "transposition-table",
-    "parallel-move-list",
-    "endgame-result",
 )
 
 

@@ -94,6 +94,12 @@ fn write_cases(out: &mut impl Write) -> io::Result<()> {
             let ply = (series * 7 + sq) % (constants::MAX_PLY - 1);
             let mut features =
                 PatternFeatures::new(&board::Board(Bitboard::new(p), Bitboard::new(o)), ply);
+            let child = features.child_feature(
+                Square::from_u8(sq as u8).unwrap(),
+                Bitboard::new(flips),
+                ply,
+                mover(side),
+            );
             features.update(
                 Square::from_u8(sq as u8).unwrap(),
                 Bitboard::new(flips),
@@ -102,11 +108,12 @@ fn write_cases(out: &mut impl Write) -> io::Result<()> {
             );
             writeln!(
                 out,
-                "board {p} {o} {sq} {flips} {side} {ply} {} {} {} {}",
+                "board {p} {o} {sq} {flips} {side} {ply} {} {} {} {} {}",
                 lanes(features.p_feature(ply)),
                 lanes(features.o_feature(ply)),
                 lanes(features.p_feature(ply + 1)),
                 lanes(features.o_feature(ply + 1)),
+                lanes(&child),
             )?;
         }
     }

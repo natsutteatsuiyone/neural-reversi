@@ -158,6 +158,27 @@ impl RootMoves {
             .iter()
             .fold(Bitboard::new(0), |bb, rm| bb | rm.sq.bitboard())
     }
+
+    /// Sets the PV index to `pv_idx` and moves the root moves outside
+    /// `moves_mask` to the front, so that `root_moves[pv_idx..]` are the
+    /// moves in the mask.
+    ///
+    /// `moves_mask` must exclude exactly `pv_idx` root moves.
+    pub(in crate::search) fn prepare_for_mask(&self, pv_idx: usize, moves_mask: Bitboard) {
+        self.pv_idx.store(pv_idx, Ordering::Relaxed);
+        if pv_idx == 0 {
+            return;
+        }
+        let mut moves = self.moves.lock().unwrap();
+        let mut excluded_end = 0;
+        for i in 0..moves.len() {
+            if !moves_mask.contains(moves[i].sq) {
+                moves.swap(excluded_end, i);
+                excluded_end += 1;
+            }
+        }
+        debug_assert_eq!(excluded_end, pv_idx);
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +358,58 @@ mod tests {
         );
         for i in 1..sqs.len() {
             assert_eq!(rms.get(i).unwrap().score, -Score::INF);
+        }
+    }
+
+    #[test]
+    fn prepare_for_mask_preserves_rows_for_every_published_opening_subset() {
+        let board = Board::new();
+        let main = RootMoves::new(&board);
+        let helper = RootMoves::new(&board);
+        let sqs = squares(&main);
+        assert_eq!(sqs.len(), 4);
+
+        for (i, &sq) in sqs.iter().enumerate() {
+            let pv = pv_array(&[sq, Square::H8]);
+            helper.update(sq, Score::from_raw(10 + i as i32), true, &pv);
+            helper.update(sq, Score::from_raw(i as i32), true, &pv);
+        }
+        helper.sort_all(); // Each helper keeps its own order across root jobs.
+        assert_eq!(
+            squares(&helper),
+            sqs.iter().rev().copied().collect::<Vec<_>>()
+        );
+        let original = helper.snapshot();
+
+        for subset in 0u32..(1 << sqs.len()) {
+            let mut expected = Bitboard::new(0);
+            for (i, &sq) in sqs.iter().enumerate() {
+                let active = subset & (1 << i) != 0;
+                if active {
+                    expected |= sq.bitboard();
+                }
+                // Sorting puts the previously selected PV moves first.
+                let score = Score::from_raw(if active { 0 } else { 1 });
+                main.update(sq, score, true, &pv_array(&[sq]));
+            }
+            main.sort_all();
+            main.set_pv_idx(sqs.len() - subset.count_ones() as usize);
+            let published = main.moves_bb_from_pv_idx();
+            assert_eq!(published, expected, "subset {subset:#06b}");
+
+            helper.prepare_for_mask(main.pv_idx(), published);
+            let rows = helper.snapshot();
+            assert_eq!(helper.pv_idx(), main.pv_idx());
+            assert_eq!(helper.moves_bb_from_pv_idx(), expected);
+            assert_eq!(rows.len(), original.len());
+            for row in &original {
+                let i = rows.iter().position(|r| r.sq == row.sq).unwrap();
+                assert_eq!(i >= helper.pv_idx(), expected.contains(row.sq));
+                assert_eq!(rows[i].score, row.score);
+                assert_eq!(rows[i].average_score, row.average_score);
+                assert_eq!(rows[i].mean_squared_score, row.mean_squared_score);
+                assert_eq!(rows[i].pv, row.pv);
+            }
         }
     }
 }

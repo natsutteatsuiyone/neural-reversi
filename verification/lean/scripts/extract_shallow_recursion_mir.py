@@ -2,7 +2,7 @@
 import re
 
 from mir_common import checked, split_call, PASS, blocks
-from extract_header import ordinary
+from mir_common import ordinary
 from extract_cache_owner import END, routing
 
 
@@ -268,7 +268,7 @@ def verify(dump,repo):
         ("shallow_search_moves", GROUP, verify_group),
         ("shallow_search_move", MOVE, verify_child),
     ):
-        sites = {pc: ordinal for ordinal, (pc, _, _) in enumerate(routing(dump, END + name))}
+        sites = {pc: ordinal for ordinal, pc in enumerate(routing(dump, END + name))}
         verify_path(body(dump, name, sig), sites)
     return f"""module
 public import NeuralReversi.EndgameSearch.FourOrder

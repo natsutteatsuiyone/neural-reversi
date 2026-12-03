@@ -1,7 +1,5 @@
 //! Iterators over generated move lists.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::{Move, MoveList};
 
 impl MoveList {
@@ -9,44 +7,6 @@ impl MoveList {
     #[inline]
     pub fn best_first_iter(&mut self) -> BestFirstMoveIterator<'_> {
         BestFirstMoveIterator::new(&mut self.moves)
-    }
-}
-
-/// Thread-safe iterator for distributing moves across multiple search threads.
-pub(crate) struct ConcurrentMoveIterator {
-    move_list: MoveList,
-    current: AtomicUsize,
-}
-
-impl ConcurrentMoveIterator {
-    /// Creates a concurrent iterator starting from the given offset.
-    ///
-    /// Moves before `start` are skipped. The `next()` method returns 1-based
-    /// indices relative to the original list, so helpers at a split point
-    /// correctly see `move_count > 1`.
-    pub fn from_offset(move_list: MoveList, start: usize) -> ConcurrentMoveIterator {
-        ConcurrentMoveIterator {
-            move_list,
-            current: AtomicUsize::new(start),
-        }
-    }
-
-    /// Returns the next move and its 1-based index atomically.
-    /// An exhausted iterator stays exhausted.
-    #[inline]
-    pub fn next(&self) -> Option<(&Move, usize)> {
-        let len = self.move_list.moves.len();
-        let current = self
-            .current
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
-                (index < len).then(|| index + 1)
-            })
-            .ok()?;
-        // SAFETY: The successful update requires `current < len`.
-        Some((
-            unsafe { self.move_list.moves.get_unchecked_ref(current) },
-            current + 1,
-        ))
     }
 }
 

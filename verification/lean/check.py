@@ -2,7 +2,6 @@
 
 Usage (from anywhere inside the repo):
     python verification/lean/check.py [--lean-only] [--move-bound-certificate FILE]
-        [--pvs-trace FILE]
 
 Steps:
 1. audit_modules.py --write (generates the audit inventory) and
@@ -13,7 +12,8 @@ Steps:
 4. check_policy_lean_regression.py, in parallel with the following optional checks
 5. (Unless --lean-only) difftest/ prints cases from the Rust flip, move generation,
    activation, timing, fixed endgame, game analysis, OBF, empties, board hash, move storage and generation, ProbCut, PV, aspiration,
-   Lazy SMP, LMR, stop token, in-flight claims, time settings, score range, evaluation cache,
+   Lazy SMP, LMR, stop token, root epoch, in-flight claims, ancestor cutoffs, PV speculation guesses,
+   time settings, score range, evaluation cache,
    TT saves and snapshots, aligned-buffer, Windows large-page calls, weight streams, pattern-feature, and search counter routines,
    plus generated pattern-table bytes.
    revmodel compares them with the Lean models. The engine turn/shared-table
@@ -76,13 +76,7 @@ def main() -> int:
         type=Path,
         help="Check a move-bound LRAT proof for the query of 36 or more legal moves.",
     )
-    parser.add_argument("--pvs-trace", type=Path, help="Replay an instrumented exact-solve transcript.")
-    parser.add_argument("--pvs-threshold-depth", type=int, metavar="EMPTIES",
-                        help="Maximum empties for direct threshold checks with --pvs-trace (default: 8).")
     args = parser.parse_args()
-    if args.pvs_threshold_depth is not None and (args.pvs_trace is None or not 0 <= args.pvs_threshold_depth <= 64):
-        parser.error("--pvs-threshold-depth requires --pvs-trace and an integer from 0 to 64")
-
     audit_cmd = [sys.executable, str(SCRIPTS_DIR / "audit_modules.py"), "--write"]
     if run(audit_cmd, REPO).returncode != 0:
         print("FAIL: audit_modules.py")
@@ -148,19 +142,6 @@ def main() -> int:
                 print("FAIL: move-bound certificate")
                 stage2_failed = True
 
-        if not stage2_failed and args.pvs_trace is not None:
-            WORK.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="pvs-trace-", dir=WORK) as directory:
-                certificate = Path(directory) / "trace.jsonl"
-                normalize = [sys.executable, str(SCRIPTS_DIR / "normalize_pvs_trace.py"),
-                             str(args.pvs_trace.resolve()), str(certificate)]
-                replay = [str(REVMODEL), "pvs-trace-check", str(certificate)]
-                if args.pvs_threshold_depth is not None:
-                    replay.append(str(args.pvs_threshold_depth))
-                if run(normalize, REPO).returncode or run(replay, LEAN_DIR).returncode:
-                    print("FAIL: PVS trace")
-                    stage2_failed = True
-
         if not stage2_failed and not args.lean_only:
             assert case_files is not None
             if run_revmodel_checks(case_files) != 0:
@@ -191,8 +172,9 @@ def differential_case_specs() -> list[tuple[str, tuple[tuple[str, tuple[str, ...
                 "move-storage-cases", "move-generation-cases", "tt-save-cases", "stability-cases"),
         *_cases("default", "endgame-probcut-cases", "midgame-probcut-cases", "pv-stack-cases",
                 "midgame-aspiration-cases", "endgame-aspiration-cases", "lazy-smp-cases",
-                "lmr-cases", "split-report-cases"),
-        *_cases("bin", "stop-token-cases", "in-flight-cases", "sync-primitive-cases"),
+                "lmr-cases", "speculation-guess-cases"),
+        *_cases("bin", "stop-token-cases", "root-epoch-cases", "in-flight-cases",
+                "ancestor-cases"),
         *_cases("default", "finite-score-cases", "eval-cache-cases"),
         *_cases("bin", "aligned-buffer-cases", "large-page-cases"),
         ("weight-stream-cases", (("weight_stream_cases", ()),)),

@@ -469,21 +469,6 @@ impl PatternFeatures {
         &self.o_features[ply]
     }
 
-    /// Creates pattern features by copying pre-computed features at the given ply.
-    ///
-    /// This avoids the full board scan of [`PatternFeatures::new`] by reusing
-    /// features that were already computed (e.g., from the split point owner's context).
-    pub(crate) fn from_features(
-        ply: usize,
-        p_feature: &PatternFeature,
-        o_feature: &PatternFeature,
-    ) -> Self {
-        let mut pf = Self::zeroed();
-        pf.p_features[ply] = *p_feature;
-        pf.o_features[ply] = *o_feature;
-        pf
-    }
-
     /// Creates new pattern features from the given board position.
     pub fn new(board: &Board, ply: usize) -> Self {
         let mut pattern_features = Self::zeroed();
@@ -535,6 +520,223 @@ impl PatternFeatures {
             _ => {
                 self.update_scalar(sq, flipped, ply, side_to_move);
             }
+        }
+    }
+
+    /// Computes only the successor side-to-move's [`PatternFeature`] after
+    /// `(sq, flipped)` without modifying `self`.
+    ///
+    /// Used by leaf move-ordering evaluations that only need the child's
+    /// side-to-move feature and immediately discard it.
+    #[inline(always)]
+    pub(crate) fn child_feature(
+        &self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) -> PatternFeature {
+        debug_assert!(ply < MAX_PLY - 1, "child_feature requires a valid ply");
+        debug_assert!(!flipped.is_empty(), "a move must flip at least one disc");
+
+        cfg_select! {
+            all(target_arch = "x86_64", target_feature = "avx512bw") => unsafe {
+                self.child_feature_avx512(sq, flipped, ply, side_to_move)
+            },
+            all(target_arch = "x86_64", target_feature = "avx2") => unsafe {
+                self.child_feature_avx2(sq, flipped, ply, side_to_move)
+            },
+            all(target_arch = "aarch64", target_feature = "neon") => unsafe {
+                self.child_feature_neon(sq, flipped, ply, side_to_move)
+            },
+            _ => self.child_feature_scalar(sq, flipped, ply, side_to_move),
+        }
+    }
+
+    #[allow(dead_code)]
+    fn child_feature_scalar(
+        &self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) -> PatternFeature {
+        let mut out = if side_to_move == SideToMove::Player {
+            self.o_features[ply]
+        } else {
+            self.p_features[ply]
+        };
+
+        for &[feature_idx, power] in EVAL_X2F[sq.index()].features() {
+            let idx = feature_idx as usize;
+            out.data[idx] = out.data[idx].wrapping_sub(power as u16);
+        }
+        for x in flipped.iter() {
+            for &[feature_idx, power] in EVAL_X2F[x as usize].features() {
+                let idx = feature_idx as usize;
+                out.data[idx] = out.data[idx].wrapping_add(power as u16);
+            }
+        }
+        out
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[target_feature(enable = "avx512bw")]
+    fn child_feature_avx512(
+        &self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) -> PatternFeature {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let base = if side_to_move == SideToMove::Player {
+                self.o_features.get_unchecked(ply)
+            } else {
+                self.p_features.get_unchecked(ply)
+            };
+            let base_v = _mm512_load_si512(base.as_m512_ptr());
+            let f = _mm512_load_si512(EVAL_FEATURE.get_unchecked(sq.index()).as_m512_ptr());
+            let base_minus_f = _mm512_sub_epi16(base_v, f);
+
+            let flipped_bits = flipped.bits();
+            let sum_table = EVAL_FEATURE_U16_SUM.as_ptr().cast::<PatternFeature>();
+            let load_u16_sum = |i: usize| {
+                let mask = ((flipped_bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize;
+                _mm512_load_si512((&*sum_table.add(i * FLIP_U16_VALUES + mask)).as_m512_ptr())
+            };
+            let s0 = load_u16_sum(0);
+            let s1 = load_u16_sum(1);
+            let s2 = load_u16_sum(2);
+            let s3 = load_u16_sum(3);
+
+            let sum = _mm512_add_epi16(_mm512_add_epi16(s0, s1), _mm512_add_epi16(s2, s3));
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            _mm512_store_si512(
+                out.as_mut_ptr().cast::<__m512i>(),
+                _mm512_add_epi16(base_minus_f, sum),
+            );
+            out.assume_init()
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[target_feature(enable = "avx2")]
+    #[allow(dead_code)]
+    fn child_feature_avx2(
+        &self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) -> PatternFeature {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let base = if side_to_move == SideToMove::Player {
+                self.o_features.get_unchecked(ply)
+            } else {
+                self.p_features.get_unchecked(ply)
+            };
+            let base_ptr = base.as_m256_ptr();
+            let f_ptr = EVAL_FEATURE.get_unchecked(sq.index()).as_m256_ptr();
+            let base_minus_f0 =
+                _mm256_sub_epi16(_mm256_load_si256(base_ptr), _mm256_load_si256(f_ptr));
+            let base_minus_f1 = _mm256_sub_epi16(
+                _mm256_load_si256(base_ptr.add(1)),
+                _mm256_load_si256(f_ptr.add(1)),
+            );
+
+            let flipped_bits = flipped.bits();
+            let sum_table = EVAL_FEATURE_U16_SUM.as_ptr().cast::<PatternFeature>();
+            let load_u16_sum = |i: usize| {
+                let mask = ((flipped_bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize;
+                (&*sum_table.add(i * FLIP_U16_VALUES + mask)).as_m256_ptr()
+            };
+            let s0 = load_u16_sum(0);
+            let s1 = load_u16_sum(1);
+            let s2 = load_u16_sum(2);
+            let s3 = load_u16_sum(3);
+
+            let sum0 = _mm256_add_epi16(
+                _mm256_add_epi16(_mm256_load_si256(s0), _mm256_load_si256(s1)),
+                _mm256_add_epi16(_mm256_load_si256(s2), _mm256_load_si256(s3)),
+            );
+            let sum1 = _mm256_add_epi16(
+                _mm256_add_epi16(_mm256_load_si256(s0.add(1)), _mm256_load_si256(s1.add(1))),
+                _mm256_add_epi16(_mm256_load_si256(s2.add(1)), _mm256_load_si256(s3.add(1))),
+            );
+
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let out_ptr = out.as_mut_ptr().cast::<__m256i>();
+            _mm256_store_si256(out_ptr, _mm256_add_epi16(base_minus_f0, sum0));
+            _mm256_store_si256(out_ptr.add(1), _mm256_add_epi16(base_minus_f1, sum1));
+            out.assume_init()
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon")]
+    fn child_feature_neon(
+        &self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) -> PatternFeature {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let base = if side_to_move == SideToMove::Player {
+                self.o_features.get_unchecked(ply)
+            } else {
+                self.p_features.get_unchecked(ply)
+            };
+            let base_ptr = base.as_neon_ptr();
+            let f_ptr = EVAL_FEATURE.get_unchecked(sq.index()).as_neon_ptr();
+            let bf0 = vsubq_s16(vld1q_s16(base_ptr), vld1q_s16(f_ptr));
+            let bf1 = vsubq_s16(vld1q_s16(base_ptr.add(8)), vld1q_s16(f_ptr.add(8)));
+            let bf2 = vsubq_s16(vld1q_s16(base_ptr.add(16)), vld1q_s16(f_ptr.add(16)));
+            let bf3 = vsubq_s16(vld1q_s16(base_ptr.add(24)), vld1q_s16(f_ptr.add(24)));
+
+            let flipped_bits = flipped.bits();
+            let load_u16_sum = |i: usize| {
+                EVAL_FEATURE_U16_SUM
+                    .get_unchecked(i)
+                    .get_unchecked(((flipped_bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize)
+                    .as_neon_ptr()
+            };
+            let s0 = load_u16_sum(0);
+            let s1 = load_u16_sum(1);
+            let s2 = load_u16_sum(2);
+            let s3 = load_u16_sum(3);
+
+            let sum0 = vaddq_s16(
+                vaddq_s16(vld1q_s16(s0), vld1q_s16(s1)),
+                vaddq_s16(vld1q_s16(s2), vld1q_s16(s3)),
+            );
+            let sum1 = vaddq_s16(
+                vaddq_s16(vld1q_s16(s0.add(8)), vld1q_s16(s1.add(8))),
+                vaddq_s16(vld1q_s16(s2.add(8)), vld1q_s16(s3.add(8))),
+            );
+            let sum2 = vaddq_s16(
+                vaddq_s16(vld1q_s16(s0.add(16)), vld1q_s16(s1.add(16))),
+                vaddq_s16(vld1q_s16(s2.add(16)), vld1q_s16(s3.add(16))),
+            );
+            let sum3 = vaddq_s16(
+                vaddq_s16(vld1q_s16(s0.add(24)), vld1q_s16(s1.add(24))),
+                vaddq_s16(vld1q_s16(s2.add(24)), vld1q_s16(s3.add(24))),
+            );
+
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let out_ptr = out.as_mut_ptr().cast::<i16>();
+            vst1q_s16(out_ptr, vaddq_s16(bf0, sum0));
+            vst1q_s16(out_ptr.add(8), vaddq_s16(bf1, sum1));
+            vst1q_s16(out_ptr.add(16), vaddq_s16(bf2, sum2));
+            vst1q_s16(out_ptr.add(24), vaddq_s16(bf3, sum3));
+            out.assume_init()
         }
     }
 
@@ -1143,36 +1345,6 @@ mod tests {
     }
 
     #[test]
-    fn pattern_features_from_features_copies_the_requested_ply() {
-        let board = board(
-            &[Square::A1, Square::B2, Square::C3],
-            &[Square::H8, Square::G7],
-        );
-        let source_ply = 4;
-        let target_ply = 11;
-        let source = PatternFeatures::new(&board, source_ply);
-
-        let copied = PatternFeatures::from_features(
-            target_ply,
-            source.p_feature(source_ply),
-            source.o_feature(source_ply),
-        );
-
-        assert_pattern_feature_eq(
-            "from_features",
-            "player",
-            source.p_feature(source_ply),
-            copied.p_feature(target_ply),
-        );
-        assert_pattern_feature_eq(
-            "from_features",
-            "opponent",
-            source.o_feature(source_ply),
-            copied.o_feature(target_ply),
-        );
-    }
-
-    #[test]
     fn forward_and_reverse_square_maps_are_exact_inverses() {
         for (sq_idx, sq) in Square::iter().enumerate() {
             let mut expected_feature = [0u16; FEATURE_VECTOR_SIZE];
@@ -1235,7 +1407,7 @@ mod tests {
     #[test]
     fn update_rejects_a_missing_successor_without_writing() {
         let zero = PatternFeature::new();
-        let mut features = PatternFeatures::from_features(MAX_PLY - 1, &zero, &zero);
+        let mut features = PatternFeatures::zeroed();
         for ply in [MAX_PLY - 1, MAX_PLY, usize::MAX] {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 features.update(Square::A1, Square::B1.bitboard(), ply, SideToMove::Player);
@@ -1248,8 +1420,7 @@ mod tests {
 
     #[test]
     fn scalar_update_wraps_raw_seeded_features() {
-        let zero = PatternFeature::new();
-        let mut features = PatternFeatures::from_features(0, &zero, &zero);
+        let mut features = PatternFeatures::zeroed();
         features.update_scalar(Square::A1, Square::B1.bitboard(), 0, SideToMove::Player);
 
         for lane in 0..NUM_PATTERN_FEATURES {
@@ -1302,6 +1473,37 @@ mod tests {
             }
 
             assert_features_match(case.label, &expected, &actual, case.ply + 1);
+        }
+    }
+
+    #[test]
+    fn child_feature_matches_scalar_update_for_move_cases() {
+        for case in update_cases() {
+            let mut expected = PatternFeatures::new(&case.board, case.ply);
+            expected.update_scalar(case.sq, case.flipped, case.ply, case.side_to_move);
+            let expected_child = if case.side_to_move == SideToMove::Player {
+                expected.o_feature(case.ply + 1)
+            } else {
+                expected.p_feature(case.ply + 1)
+            };
+
+            let features = PatternFeatures::new(&case.board, case.ply);
+            let scalar =
+                features.child_feature_scalar(case.sq, case.flipped, case.ply, case.side_to_move);
+            let active = features.child_feature(case.sq, case.flipped, case.ply, case.side_to_move);
+
+            assert_eq!(
+                scalar.data[..NUM_PATTERN_FEATURES],
+                expected_child.data[..NUM_PATTERN_FEATURES],
+                "scalar child_feature mismatch for {}",
+                case.label
+            );
+            assert_eq!(
+                active.data[..NUM_PATTERN_FEATURES],
+                expected_child.data[..NUM_PATTERN_FEATURES],
+                "active child_feature mismatch for {}",
+                case.label
+            );
         }
     }
 }

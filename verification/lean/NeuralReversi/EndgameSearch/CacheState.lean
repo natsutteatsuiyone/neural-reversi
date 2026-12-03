@@ -62,7 +62,7 @@ theorem probe_bound (prior : represents address history cells) (valid : soundHis
 inductive Call where
   | shallow (b : Position) (alpha : ScoreRefresh.Score)
   | deep (b : Position) (alpha : ScoreRefresh.Score) (empties : Cancellation.EmptyState)
-      (polls : Threading.SplitCutoff.Polling) (aligned : empties.matches b)
+      (polls : Cancellation.Polling) (aligned : empties.matches b)
 
 def Call.historyAfter (mc : Bitboard.Moves.X86Config) (fc : FlipConfig)
     (options : Options mc) (history : List Store) : Call → List Store

@@ -8,20 +8,36 @@ These models check hand-written protocol specifications under small bounds rathe
 
 | Suite | Model | Covered `reversi-core` code | Focus |
 | --- | --- | --- | --- |
-| [`split-point`](split-point/README.md) | `SplitPoint.tla` | `search/threading/{split_point.rs,thread.rs}`, `util/{bitset.rs,spinlock.rs}` | Endgame YBWC split-point lifecycle, booking, cutoff propagation, slot reuse, and panic unwinding |
-| [`thread-pool`](thread-pool/README.md) | `ThreadPool.tla` | `search/threading/{pool.rs,thread.rs}` | `ThreadPool` lifecycle, Lazy SMP <-> YBWC mode switching, and `Arc<ThreadPool>` shutdown |
+| [`abdada-root`](abdada-root/AbdadaRoot.tla) | `AbdadaRoot.tla` | `search/endgame/abdada.rs`, `search/threading/{root_epoch.rs,thread.rs}` | Root job publication, winner readback, cancellation and counter snapshots |
+| [`abdada-root-moves`](abdada-root-moves/AbdadaRootMoves.tla) | `AbdadaRootMoves.tla` | `search/endgame/abdada.rs`, `search/root_move.rs` | Multi-PV helper mask partition, winner selection and transfer by square |
+| [`abdada-claims`](abdada-claims/AbdadaClaims.tla) | `AbdadaClaims.tla` | `search/threading/in_flight.rs` | Separate bucket loads, failed CAS, untracked fallback and counted guard release |
+| [`abdada-moves`](abdada-moves/AbdadaMoves.tla) | `AbdadaMoves.tla` | `search/pvs.rs` | Deferred eldest and siblings, PV re-search, move coverage and fail-soft bounds |
+| [`abdada-pre-leaf`](abdada-pre-leaf/AbdadaPreLeaf.tla) | `AbdadaPreLeaf.tla` | `search/pvs.rs` | Pre-leaf TT move, two-move shortcut, in-place selection and indexed deferred replay |
+| [`abdada-prefill`](abdada-prefill/AbdadaPrefill.tla) | `AbdadaPrefill.tla` | `search/pvs.rs`, `search/endgame/ancestors.rs` | Speculative sibling unwind, publication of TT bounds and replay at the current alpha |
+| [`thread-pool`](thread-pool/README.md) | `ThreadPool.tla` | `search/threading/{pool.rs,thread.rs}` | `ThreadPool` lifecycle, Lazy SMP to ABDADA helper handoff, and `Arc<ThreadPool>` shutdown |
 | [`stop-abort`](stop-abort/README.md) | `StopAbort.tla` | `search/stop.rs`, `search/threading/{abort.rs,pool.rs}`, `search/time_control.rs` | Scoped `StopToken` attachment, timer aborts, and wrapping `AbortState` generations |
 | [`transposition-table`](transposition-table/README.md) | `TranspositionTable.tla` | `transposition_table.rs` | Lock-free SeqLock concurrent probe, save, clear, and replacement protocol |
-| [`parallel-move-list`](parallel-move-list/README.md) | `ConcurrentMoveList.tla` | `move_list/{iterator.rs,move_array.rs}`, `search/threading/in_flight.rs`, `search/pvs.rs` | Weak-CAS `ConcurrentMoveIterator`, `InFlightTable` slot ownership, and bounded `Busy` postponement |
-| [`endgame-result`](endgame-result/README.md) | `EndgameResult.tla` | `search/pvs.rs`, `search/threading/{thread.rs,split_point.rs}` | Split search values, stale-alpha PV re-search, locked result publication, cancellation, and owner readback |
+
+## Simplified ABDADA
+
+The pre-leaf suite exhausts one to three child records, all TT move choices, busy decisions and replay orders. The selected slot may be anywhere in the unread suffix. Each step preserves the partition of moves and a completed node returns a fail-soft bound on the best child. It assumes a completed child search or eligible TT hit supplies a valid bound. Cancellation, parent cache cutoffs and native pointer safety are outside this model. The four mutants repeat the TT move, lose the first record, replay the wrong slot or use the child's score with the wrong sign.
+
+The deferred PV suite also checks exact and fail-high TT hits during replay. An in-window improvement from an inexact child bound needs a wide search. The `trust_pv_bound` mutant exercises this case.
+
+- **Speculative siblings.** The prefill suite follows a single negamax return path through two frames (four with `--deep`). Each frame can return a completed bound, propagate a stop or unwind marker, or deliver a saved cutoff to a target ancestor inside that path. The checker distinguishes a genuine zero from the placeholder returned on interruption and checks each TT publication and the subsequent deferred PV result. Other sibling values and scheduling, eligibility of the ancestor hit, and the wide child search are abstracted.
+- **Root jobs.** Two helpers can poll, join, finish searching, merge counters and publish at different times across two jobs. A helper may still be processing the first job when the main thread starts the second. TLC checks the epoch and identity of the returned result, snapshot completeness and eventual drain under weak fairness. Critical sections on the job mutex serialize publication and completion. Child searches eventually return. The model uses sequentially consistent observations and distinct epochs within one solve.
+- **Multi-PV handoff.** Given a completed helper job with at least one candidate, TLC checks every relative main/helper root order for up to three moves (four with `--deep`). It follows the helper's in-place swaps, selection of the first highest-scoring eligible row, and the main thread's update by square. The earlier PV rows retain their scores and lines. The winner keeps its own score and line even when the root search returns a different bound. The model treats the PV payload as opaque and varies the scores independently of search. Epoch arbitration is covered by `abdada-root`.
+- **In-flight table.** Two workers scan two ways with two tags and a count limit of two. The deep configuration uses three workers and one way to exercise saturation and a full bucket. Each slot's count must equal the number of live guards for that slot and tag after every transition. A worker may explicitly release a claim and keep the handle while others acquire or release the same slot. Its later destructor calls `release` again. The `retain_released` mutant keeps the consumed slot reference and can decrement another guard's count. CAS failure, bucket exhaustion and a fresh claim reporting busy create no guard. The model permits duplicate tags in different ways. Spurious weak-CAS failures stutter. Memory ordering and wait-free progress are outside this safety check.
+- **Deferred moves.** Three moves range independently over four integer scores. TLC explores PV and null windows, any busy decision, and any pending sibling order after the PV eldest. It checks that a completed fail-low or in-window node covered every move, and that every returned score is a valid bound on the maximum child value. Recursive searches and eligible TT hits supply fail-soft bounds. Timed waiting ends in a search. The model covers the uninterrupted move loop and abstracts parent TT cutoffs, ProbCut and speculative TT contents.
+- **Lean and Rust.** The [Lean proofs](../lean/NeuralReversi/EndgameSearch/Abdada.lean) check odd/even publication across all 64-bit epoch words, the choice and delivery of an eligible ancestor cutoff across arbitrary well-nested returns, and the unique even-disc score in a narrow window. The Lean file also proves that an in-flight slot is empty or holds its tag plus the number of live guards. The Lean gate replays Rust runs of the epoch transitions (including wraparound), the in-flight table, the ancestor stack and the speculation guess against these models. The ancestor replay supplies eligibility through a stand-in TT predicate, and the in-flight replay runs one operation at a time.
 
 ## Run
 
 Run from the repository root with Java 11 or later and Python 3.10 or later on `PATH`:
 
 ```bash
-python3 verification/tla/check.py                          # clean check across all 6 suites
-python3 verification/tla/check.py --mutants                # run every mutant across all 6 suites
+python3 verification/tla/check.py                          # clean check across all suites
+python3 verification/tla/check.py --mutants                # run every mutant across all suites
 python3 verification/tla/check.py --deep                   # run deep bounds where configured
 python3 verification/tla/check.py --all                    # clean + deep + all mutants
 python3 verification/tla/check.py --suite stop-abort --all # run one suite
@@ -35,7 +51,7 @@ Each suite can also be run directly via `python3 verification/tla/<suite>/check.
 
 ## Quint -> TLC -> Lean witness replay
 
-[`lean-witnesses/`](lean-witnesses/README.md) holds the nine Quint models (`*.qnt`), TLC replay drivers (`check_*.py`), and Lean replay scripts (`Replay*.lean`) that extract positive and negative traces from TLC and verify them against the Lean 4 interleaving theorems.
+[`lean-witnesses/`](lean-witnesses/README.md) holds the TT readback and cut-boundary Quint models (`*.qnt`), TLC replay drivers (`check_*.py`), and Lean replay scripts (`Replay*.lean`) that extract positive and negative traces from TLC and verify them against the Lean 4 interleaving theorems.
 
 ```bash
 npm exec --yes --package=@informalsystems/quint@0.34.0 -- python3 verification/tla/lean-witnesses/check.py
@@ -44,7 +60,7 @@ npm exec --yes --package=@informalsystems/quint@0.34.0 -- python3 verification/t
 ## Shared files
 
 - [`tlc_runner.py`](tlc_runner.py): Shared `SuiteSpec`, `tla2tools.jar` fetcher/verifier, PlusCal translator, TLC runner, and mutant matcher.
-- [`check.py`](check.py): Top-level runner that dynamically loads `SUITE` from all six TLA+ suites.
+- [`check.py`](check.py): Top-level runner that dynamically loads each TLA+ suite.
 - [`trace.py`](trace.py): Pretty-prints a TLC counterexample one step per line (`python3 verification/tla/trace.py target/tla/<suite>/<run>/tlc.out`).
 - [`quint_tlc.py`](quint_tlc.py): Shared Quint-to-TLA+ compiler, TLC witness extractor, and Lean replay helper used by [`lean-witnesses/`](lean-witnesses/README.md).
 

@@ -10,6 +10,7 @@ public import NeuralReversi.Board.Hash
 public import NeuralReversi.Board.InitializationModel
 public import NeuralReversi.Board.MovesModel
 public import NeuralReversi.Empties
+public import NeuralReversi.EndgameSearch.Abdada
 public import NeuralReversi.EndgameProbCutModel
 public import NeuralReversi.EndgameProgress
 public import NeuralReversi.EndgameTiming
@@ -35,12 +36,8 @@ public import NeuralReversi.MoveList.Retain
 public import NeuralReversi.Obf
 public import NeuralReversi.PerftModel
 public import NeuralReversi.PrincipalVariation.StackAccessModel
-public import NeuralReversi.PvsParallel.TraceCheckModel
 public import NeuralReversi.SearchCounters
 public import NeuralReversi.Stability.CutoffModel
-public import NeuralReversi.Threading.AtomicBitSet
-public import NeuralReversi.Threading.InFlight
-public import NeuralReversi.Threading.SplitWindow
 public import NeuralReversi.Threading.StopToken
 public import NeuralReversi.TimeSettings
 public import NeuralReversi.TranspositionTable.Access
@@ -510,34 +507,118 @@ private def runEngineSharedTableCases (path : String) : IO CaseOutput := do
   IO.ofExcept (Engine.SourceCases.check (← IO.FS.lines path))
   return { exitCode := 0, stdout := "128 engine shared-table cases, 0 mismatches\n" }
 
+private def checkRootEpochCase (line : String) : Except String Unit := do
+  let [previous, active, idle] ← (line.trimAscii.toString.splitOn " ").mapM (parseU64 "epoch") |
+    throw s!"invalid root epoch case: {line}"
+  let next := EndgameSearch.Abdada.publish previous
+  unless active == next && idle == EndgameSearch.Abdada.retire next do
+    throw s!"root epoch disagrees with Rust: {line}"
+
 private def checkInFlightCase (line : String) : Except String Unit := do
-  let [first, second, dropFirst, observed] := line.splitOn " " |
+  let fields := (line.trimAscii.toString.splitOn " ").toArray
+  unless fields.size ≥ 6 && (fields.size - 6) % 9 == 0 do
     throw s!"malformed in-flight case: {line}"
-  let a ← parseU64 "first hash" first
-  let b ← parseU64 "second hash" second
-  let dropA ← parseFlag "in-flight drop flag" dropFirst
-  let index := Threading.InFlight.slot
-  let claim := Threading.InFlight.claim
-  let code : Threading.InFlight.Claim → Char
-    | .owned => 'o'
-    | .busy => 'b'
-    | .untracked => 'u'
-  let set (slots : BitVec 16 → BitVec 64) hash word :=
-    fun i => if i = index hash then word else slots i
-  let start : BitVec 16 → BitVec 64 := fun _ => 0
-  let (wordA, claimA) := claim 0 a
-  let slotsA := set start a wordA
-  let (wordB, claimB) := claim (slotsA (index b)) b
-  let both := set slotsA b wordB
-  let dropGuard slots hash outcome :=
-    if outcome = Threading.InFlight.Claim.owned then set slots hash 0 else slots
-  let one := if dropA then dropGuard both a claimA else dropGuard both b claimB
-  let probe slots hash := code (claim (slots (index hash)) hash).2
-  let expected := String.ofList
-    [code claimA, code claimB, probe both a, probe both b, probe one a, probe one b,
-      probe start a, probe start b]
-  unless observed == expected do
-    throw s!"in-flight outcomes differ: native {observed}, Lean {expected} in {line}"
+  let hashes ← (fields.extract 0 6).mapM (parseNat "in-flight hash")
+  let bucketOf (table : List (Nat × List Nat)) (hash : Nat) : List Nat :=
+    (List.lookup (EndgameSearch.Abdada.InFlight.bucketOf hash) table).getD [0, 0, 0, 0]
+  let store (table : List (Nat × List Nat)) (hash : Nat) (bucket : List Nat) :=
+    (EndgameSearch.Abdada.InFlight.bucketOf hash, bucket) :: table
+  let mut table : List (Nat × List Nat) := []
+  let mut claims : Array (Nat × EndgameSearch.Abdada.InFlight.Outcome) := #[]
+  for op in [0:(fields.size - 6) / 9] do
+    let base := 6 + 9 * op
+    let operand ← parseNat "in-flight operand" fields[base + 1]!
+    let mut acquired := "1"
+    match fields[base]! with
+    | "F" =>
+      let hash := hashes[operand]!
+      let (bucket, outcome) := EndgameSearch.Abdada.InFlight.claimFresh (bucketOf table hash) hash
+      table := store table hash bucket
+      if outcome == .busy then acquired := "0" else claims := claims.push (hash, outcome)
+    | "E" =>
+      let hash := hashes[operand]!
+      let (bucket, outcome) := EndgameSearch.Abdada.InFlight.enter (bucketOf table hash) hash
+      table := store table hash bucket
+      claims := claims.push (hash, outcome)
+    | "R" =>
+      let some (hash, outcome) := claims[operand]? |
+        throw s!"in-flight release of an unknown claim in {line}"
+      table := store table hash
+        (EndgameSearch.Abdada.InFlight.release (bucketOf table hash) hash outcome)
+    | other => throw s!"invalid in-flight operation {other} in {line}"
+    unless fields[base + 2]! == acquired do
+      throw s!"in-flight outcome of operation {op} differs from Lean {acquired} in {line}"
+    for way in [0:6] do
+      let count ← parseNat "in-flight count" fields[base + 3 + way]!
+      let hash := hashes[way]!
+      unless count == EndgameSearch.Abdada.InFlight.activeCount (bucketOf table hash) hash do
+        throw s!"in-flight count of hash {way} differs after operation {op} in {line}"
+
+private def checkAncestorCase (line : String) : Except String Unit := do
+  let head :: tokens := line.trimAscii.toString.splitOn " " |
+    throw s!"malformed ancestor case: {line}"
+  unless head == "A" do throw s!"malformed ancestor case: {line}"
+  let mut entries : List (Nat × Int) := []
+  let mut frames : List (Option Nat) := []
+  let mut cutoff : Option (Nat × Int) := none
+  let mut nextCheck := 1024
+  let mut table : List (Nat × Int) := []
+  for token in tokens do
+    match token.splitOn "," with
+    | ["N"] => frames := none :: frames
+    | ["S", hash, score] =>
+      let hash ← parseNat "ancestor hash" hash
+      let score ← parseInt "ancestor score" score
+      table := (hash, score) :: table
+    | ["P", hash, beta, tracked] =>
+      let hash ← parseNat "ancestor hash" hash
+      let beta ← parseInt "ancestor beta" beta
+      let tracked ← parseFlag "ancestor mark" tracked
+      let mark := if entries.length < 32 then some entries.length else none
+      unless tracked == mark.isSome do throw s!"ancestor capacity differs in {line}"
+      if mark.isSome then entries := entries ++ [(hash, beta)]
+      frames := mark :: frames
+    | ["T", flag] | ["F", flag] =>
+      let stack := (⟨entries.length, cutoff⟩ : EndgameSearch.Abdada.Stack)
+      cutoff := (if token.startsWith "T," then EndgameSearch.Abdada.triggerSpeculation stack
+                 else EndgameSearch.Abdada.clearSpeculation stack).cutoff
+      unless (← parseFlag "unwinding" flag) == cutoff.isSome do
+        throw s!"speculation cutoff differs in {line}"
+    | ["C", nodes, due, flag] =>
+      let nodes ← parseNat "ancestor nodes" nodes
+      let due ← parseFlag "ancestor check due" due
+      unless due == decide (nodes ≥ nextCheck) do throw s!"ancestor check interval differs in {line}"
+      if due then nextCheck := nodes + (if entries.length ≥ 8 then 2048 else 1024)
+      let flag ← parseFlag "ancestor cut" flag
+      let eligible := entries.map fun (hash, beta) =>
+        (List.lookup hash table).filter fun score => decide (beta ≤ score)
+      let found := if due then EndgameSearch.Abdada.firstCut 0 eligible else none
+      unless flag == found.isSome do throw s!"ancestor cut differs in {line}"
+      if found.isSome then cutoff := found
+    | ["O", delivered] =>
+      let mark :: rest := frames | throw s!"ancestor pop without a frame in {line}"
+      let (next, score) :=
+        EndgameSearch.Abdada.pop (⟨entries.length, cutoff⟩ : EndgameSearch.Abdada.Stack) mark
+      let expected := match score with
+        | some score => toString score
+        | none => "-"
+      unless delivered == expected do
+        throw s!"ancestor delivery differs: native {delivered}, Lean {expected} in {line}"
+      frames := rest
+      entries := entries.take next.len
+      cutoff := next.cutoff
+    | _ => throw s!"invalid ancestor step {token} in {line}"
+
+private def checkSpeculationGuessCase (line : String) : Except String Unit := do
+  let [alpha, beta, guess] := line.trimAscii.toString.splitOn " " |
+    throw s!"malformed speculation guess case: {line}"
+  let alpha ← parseInt "speculation bound" alpha
+  let beta ← parseInt "speculation bound" beta
+  let expected := match EndgameSearch.Abdada.speculationGuess alpha beta with
+    | some score => toString score
+    | none => "-"
+  unless guess == expected do
+    throw s!"speculation guess differs: native {guess}, Lean {expected} in {line}"
 
 private def checkLmrCase (line : String) : Except String Unit := do
   let (expected, actual) ← match line.splitOn " " with
@@ -561,22 +642,6 @@ private def checkLmrCase (line : String) : Except String Unit := do
     | _ => throw s!"malformed LMR case: {line}"
   unless actual == expected do
     throw s!"LMR result differs: native {actual}, Lean {expected} in {line}"
-
-open Threading.SplitWindow in
-private def checkSplitReportCase (line : String) : Except String Unit := do
-  let pv :: alpha :: best :: beta :: score :: observed := line.splitOn " " |
-    throw s!"malformed split report case: {line}"
-  let pv ← parseFlag "split node type" pv
-  let state : State := ⟨← parseInt "split report score" alpha, ← parseInt "split report score" best⟩
-  let beta ← parseInt "split report score" beta
-  let score ← parseInt "split report score" score
-  let update := publish pv beta state score
-  let expected := [toString update.alpha, toString update.best,
-    boolBit (decide (raisesAlpha pv beta state score)),
-    boolBit (decide (state.best < score ∧ state.alpha < score)),
-    boolBit (marksCutoff pv beta state score)]
-  unless observed == expected do
-    throw s!"split report differs (Lean {String.intercalate " " expected}): {line}"
 
 private def checkLargePageCase (line : String) : Except String Unit := do
   let [width, bytes, boundary, flags, allocated, requested, observed] := line.splitOn " " |
@@ -650,7 +715,7 @@ private def checkWeightStreamCase (line : String) : Except String Unit := do
 
 private def checkMoveStorageCase (line : String) : Except String Unit := do
   match line.splitOn " " with
-  | ["order", values, sorted, selected] =>
+  | ["order", values, sorted, selected, leaf] =>
     let scores ← (parseCsv values).mapM fun token => do
       let value ← parseInt "ordering value" token
       unless -2147483648 ≤ value && value ≤ 2147483647 do throw s!"out-of-range score: {line}"
@@ -661,6 +726,10 @@ private def checkMoveStorageCase (line : String) : Except String Unit := do
     let best ← (parseCsv selected).mapM (parseNat "move storage integer")
     let expected := MoveList.Ordering.sortByKeyDesc (fun row => row.2.toInt) input
     let expectedBest := (MoveList.BestFirst.ordered Prod.snd input).map Prod.fst
+    if scores.length ≤ 13 then
+      let leafIds ← (parseCsv leaf).mapM (parseNat "pre-leaf move")
+      unless leafIds == expectedBest do throw s!"pre-leaf selection differs: {line}"
+    else unless leaf == "skip" do throw s!"pre-leaf capacity differs: {line}"
     if scores.length ≤ 3 then
       unless sorted == expected.map Prod.fst do throw s!"small move sort differs: {line}"
     else
@@ -668,14 +737,6 @@ private def checkMoveStorageCase (line : String) : Except String Unit := do
           sorted.filterMap (fun i => scores[i]?) == expected.map Prod.snd do
         throw s!"large move sort differs: {line}"
     unless best == expectedBest do throw s!"best-first selection differs: Lean {expectedBest} in {line}"
-  | ["claims", width, count, offset, claimed] =>
-    let bits ← parseNat "move storage integer" width
-    let len ← parseNat "move storage integer" count
-    let start ← parseNat "move storage integer" offset
-    unless (bits == 32 || bits == 64) && len ≤ 35 && start < 2 ^ bits do
-      throw s!"out-of-range move claim: {line}"
-    let expected := (List.range' start (len - start)).map fun i => s!"{i}:{i+1}"
-    unless parseCsv claimed == expected do throw s!"move claims differ: Lean {expected} in {line}"
   | ["retain", count, pattern, retained] =>
     let len ← parseNat "move storage integer" count
     let mask ← parseNat "move storage integer" pattern
@@ -1023,7 +1084,7 @@ private def checkPatternFeatureCase (line : String) : Except String Unit := do
     if hi : index < 32 then
       unless pattern ⟨index, hi⟩ == actual do throw s!"pattern geometry disagrees: {line}"
     else throw "invalid pattern index"
-  | ["board", player, opponent, sq, flip, side, ply, p₀, o₀, p₁, o₁] =>
+  | ["board", player, opponent, sq, flip, side, ply, p₀, o₀, p₁, o₁, child] =>
     let b : Board := ⟨← parseU64 "pattern bitboard" player, ← parseU64 "pattern bitboard" opponent⟩
     let (placed, flipped, opponentMoves) ← patternLocation sq flip side ply
     let actor := moverBoard opponentMoves b
@@ -1036,6 +1097,10 @@ private def checkPatternFeatureCase (line : String) : Except String Unit := do
       (pairs.map (·.1.toNat), pairs.map (·.2.toNat))
     let beforeActual := (← patternLanes p₀, ← patternLanes o₀)
     let afterActual := (← patternLanes p₁, ← patternLanes o₁)
+    let childExpected := (List.finRange 32).toArray.map fun i =>
+      (code (digit (NeuralReversi.Board.place actor flipped placed)) (pattern i)).toNat
+    unless (← patternLanes child) == childExpected do
+      throw s!"one-sided child features disagree with board encoding: {line}"
     unless beforeActual == codes b && afterActual == codes after do
       throw s!"incremental features disagree with board encoding: {line}"
   | ["raw", sq, flip, side, ply, p₀, o₀, p₁, o₁] =>
@@ -1115,39 +1180,6 @@ private def runStabilityCases (path : String) : IO CaseOutput := do
     throw (IO.userError s!"incomplete stability fixture: {tables} entries, {moves} moves, {cases.size} cases")
   return { exitCode := 0, stdout := s!"{cases.size} stability cases, 0 mismatches\n" }
 
-private def checkSyncPrimitiveCase (line : String) : Except String Unit := do
-  let input :: observed := line.splitOn "|" | throw s!"missing synchronization input: {line}"
-  match input.splitOn " " with
-  | ["mask", raw, first, second] =>
-    let start ← parseU64 "mask" raw
-    let a ← parseSquare "mask index" first
-    let b ← parseSquare "mask index" second
-    let first := (Threading.AtomicBitSet.Update.set a).apply start
-    let booked := (Threading.AtomicBitSet.Update.set b).apply first
-    let afterFirst := (Threading.AtomicBitSet.Update.reset a).apply booked
-    let finished := (Threading.AtomicBitSet.Update.reset b).apply afterFirst
-    let cleared := Threading.AtomicBitSet.Update.clear.apply finished
-    let expected := [0, booked, afterFirst, finished, cleared].map fun bits =>
-      let count := Threading.AtomicBitSet.count bits
-      let empty := boolBit (Threading.AtomicBitSet.none bits)
-      s!"{bits.toNat} {count} {empty}"
-    unless observed == expected do
-      throw s!"atomic bitset disagrees for {input}: {observed} vs {expected}"
-  | ["guard", transfer, published, read] =>
-    unless (transfer == "0" || transfer == "1") && observed.isEmpty && published == read do
-      throw s!"guard handoff disagrees: {line}"
-  | _ => throw s!"invalid synchronization row: {line}"
-
-private def runSyncPrimitiveCases (path : String) : IO CaseOutput := do
-  let cases ← IO.FS.lines path
-  let masks := cases.countP (·.startsWith "mask ")
-  let guards := cases.countP (·.startsWith "guard ")
-  unless masks == 4096 && guards == 8 && cases.size == masks + guards do
-    throw (IO.userError "missing synchronization primitive cases")
-  for line in cases do
-    IO.ofExcept (checkSyncPrimitiveCase line)
-  return { exitCode := 0, stdout := s!"{masks} atomic bitset traces and {guards} lock handoffs, 0 mismatches\n" }
-
 private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("activation-cases", runHeaderCaseFile "activation backend" activationHeader
     (fun (fused, scRelu) => checkActivationCase fused scRelu)),
@@ -1167,11 +1199,13 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("tt-save-cases", runCaseFileWith "TT save" checkTtSaveCase (some 1008)
     (some "TT snapshot, lookup and save cases")),
   ("stability-cases", runStabilityCases),
-  ("sync-primitive-cases", runSyncPrimitiveCases),
   ("stop-token-cases", runCaseFile "stop token" checkStopTokenCase),
+  ("root-epoch-cases", runCaseFile "root epoch" checkRootEpochCase),
   ("engine-shared-table-cases", runEngineSharedTableCases),
-  ("in-flight-cases", runCaseFileWith "in-flight" checkInFlightCase none
-    (some "in-flight slot cases")),
+  ("in-flight-cases", runCaseFile "in-flight" checkInFlightCase),
+  ("ancestor-cases", runCaseFile "ancestor cutoff" checkAncestorCase),
+  ("speculation-guess-cases", runCaseFileWith "speculation guess" checkSpeculationGuessCase
+    (some 1024) none),
   ("endgame-probcut-cases", runCaseFile "endgame ProbCut" checkEndgameProbCutCase),
   ("midgame-probcut-cases", runCaseFile "midgame ProbCut" checkMidgameProbCutCase),
   ("pv-stack-cases", runCaseFile "PV stack" checkPvStackCase),
@@ -1179,7 +1213,6 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("endgame-aspiration-cases", runCaseFile "endgame aspiration" checkEndgameAspirationCase),
   ("lazy-smp-cases", runCaseFile "Lazy SMP" checkLazySmpCase),
   ("lmr-cases", runCaseFile "LMR" checkLmrCase),
-  ("split-report-cases", runCaseFileWith "split report" checkSplitReportCase (some 4704) none),
   ("finite-score-cases", runCaseFile "finite score" checkFiniteScoreCase),
   ("eval-cache-cases", runCaseFile "evaluation cache" checkEvalCacheCase),
   ("aligned-buffer-cases", runCaseFile "aligned buffer" checkAlignedBufferCase),
@@ -1270,16 +1303,6 @@ def main (args : List String) : IO UInt32 := do
     return 2
   | "perft-root" :: _ =>
     (← IO.getStderr).putStrLn "usage: revmodel perft-root <depth 0..9>"
-    return 2
-  | ["pvs-trace-check", path] =>
-    return ← PvsParallel.TraceCheck.runFile path
-  | ["pvs-trace-check", path, depth] =>
-    if let some n := depth.toNat? then
-      if n ≤ 64 then return ← PvsParallel.TraceCheck.runFile path n
-    IO.eprintln "pvs-trace-check: expected a threshold depth from 0 to 64"
-    return 1
-  | "pvs-trace-check" :: _ =>
-    (← IO.getStderr).putStrLn "usage: revmodel pvs-trace-check <path>"
     return 2
   | [name, path] =>
     if let some run := caseCommands.lookup name then

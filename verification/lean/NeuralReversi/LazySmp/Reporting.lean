@@ -1,7 +1,7 @@
 module
 public import NeuralReversi.LazySmp.Schedule
 public import NeuralReversi.LazySmp.Voting
-public import NeuralReversi.Threading.CutoffVisibility
+public import NeuralReversi.Threading.AtomicHistory
 
 @[expose] public section
 
@@ -212,7 +212,7 @@ theorem reportVoteContract_proven : ReportVoteContract := by
 
 open Threading
 open AtomicWord (Event ReadWindow SequencedBefore)
-open CutoffVisibility (History HappensBefore)
+open AtomicHistory (History HappensBefore)
 
 structure JobReturn (history : History) (waited : AtomicWord.Read history.epochs)
     (booked finished : Fin history.epochs.length) (published drained : Event) : Prop where
@@ -247,7 +247,7 @@ theorem jobHandoffContract_proven : JobHandoffContract := by
     omega
   have sync : HappensBefore history (history.epochs.get finished).event waited.event := by
     apply HappensBefore.synchronized finished waited matched.read matched.acquire
-    unfold CutoffVisibility.InReleaseSequence AtomicWord.InReleaseSequence
+    unfold AtomicHistory.InReleaseSequence AtomicWord.InReleaseSequence
     rw [last]
     exact ⟨matched.release, Nat.le_refl _, fun _ lo hi => False.elim (by omega)⟩
   exact ⟨last, .trans (.sequenced matched.publishedBeforeFinish)

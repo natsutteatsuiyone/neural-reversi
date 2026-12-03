@@ -1,10 +1,5 @@
-"""Compile cache construction, table length and both integer-cast configurations."""
-
 import re
-
 from mir_common import blocks, CALL, checked
-
-
 PASS = ".SimplifyCfg-initial.after.mir"
 PREFIX = "reversi_core.search-endgame-cache-"
 RAW = "search::endgame::cache::RawEntry"

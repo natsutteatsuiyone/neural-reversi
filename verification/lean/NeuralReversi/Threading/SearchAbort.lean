@@ -1,13 +1,9 @@
 module
-public import NeuralReversi.Threading.SplitShutdown
+public import NeuralReversi.Threading.AtomicWord
 
 @[expose] public section
 
 namespace NeuralReversi.Threading.SearchAbort
-
-open AtomicWord (Event Write Read ReadWindow SequencedBefore)
-open CutoffVisibility (History HappensBefore)
-open SplitCompletion (RetainedThrough)
 
 def generation (word : BitVec 64) : BitVec 32 :=
   word.extractLsb' 32 32
@@ -106,72 +102,5 @@ theorem generationWordContract_proven : GenerationWordContract := by
   · rw [begin, packed_stopped]
     intro same
     exact (by decide : (1 : BitVec 32) ≠ 0) (BitVec.add_right_eq_self.mp same)
-
-structure FailedSplitCheck (history : History) {writes : List Write} (read : Read writes)
-    (panicAbort : Fin writes.length) (last : Nat) : Prop where
-  retained : ∃ wait : Event, RetainedThrough history (writes.get panicAbort).event wait ∧
-    SequencedBefore wait read.event
-  beforeNext : ∀ i : Fin writes.length, i.val = last + 1 →
-    HappensBefore history read.event (writes.get i).event
-  writeRead : ∀ i : Fin writes.length, HappensBefore history (writes.get i).event read.event →
-    i.val ≤ read.source.val
-  readWrite : ∀ i : Fin writes.length, HappensBefore history read.event (writes.get i).event →
-    read.source.val < i.val
-  requests : ∀ i : Fin writes.length, panicAbort.val ≤ i.val → i.val ≤ last →
-    ∃ previous : Fin writes.length, previous.val + 1 = i.val ∧
-      (writes.get i).value = request (writes.get previous).value
-
-def ObserveFailedSplitContract : Prop :=
-  ∀ (history : History) (writes : List Write) (read : Read writes)
-    (panicAbort : Fin writes.length) (last : Nat),
-    FailedSplitCheck history read panicAbort last → Stopped (writes.get read.source).value
-
-theorem observeFailedSplitContract_proven : ObserveFailedSplitContract := by
-  intro history writes read panicAbort last check
-  obtain ⟨wait, kept, tested⟩ := check.retained
-  have visible := SplitCompletion.retainedAccessContract_proven history
-    (writes.get panicAbort).event wait read.event kept tested
-  have window : ReadWindow read (HappensBefore history) panicAbort last :=
-    ⟨visible, check.beforeNext, check.writeRead, check.readWrite⟩
-  obtain ⟨prior, _, request⟩ := check.requests read.source window.bounds.1 window.bounds.2
-  rw [request]
-  exact request_stops (writes.get prior).value
-
-def ResultBoundaryContract : Prop :=
-  ∀ (history : History) (messages : List Write) (sent : Fin messages.length)
-    (received : Read messages) (check wait nextBegin : Event),
-    RetainedThrough history check wait →
-    SequencedBefore wait (messages.get sent).event →
-    SplitShutdown.MessageRead history sent received →
-    HappensBefore history received.event nextBegin →
-    HappensBefore history check nextBegin
-
-theorem resultBoundaryContract_proven : ResultBoundaryContract := by
-  intro history messages sent received check wait nextBegin retained beforeSend matchResult next
-  have order := SplitCompletion.retainedAccessContract_proven history check wait
-    (messages.get sent).event retained beforeSend
-  have message := (SplitShutdown.messageHandoffContract_proven history messages sent received matchResult).2
-  exact .trans order (.trans message next)
-
-def checkedResult (word : BitVec 64) (candidate : α) : Option α :=
-  if Stopped word then none else some candidate
-
-def FailedSplitPublicationContract : Prop :=
-  ∀ (history : History) (writes : List Write) (ownerRead rootRead : Read writes)
-    (panicAbort : Fin writes.length) (last : Nat) (Score Snapshot : Type)
-    (score : Score) (candidate : Snapshot) (previous : Option Snapshot),
-    FailedSplitCheck history ownerRead panicAbort last →
-    FailedSplitCheck history rootRead panicAbort last →
-    checkedResult (writes.get ownerRead.source).value score = none ∧
-    (checkedResult (writes.get rootRead.source).value candidate).or previous = previous
-
-theorem failedSplitPublicationContract_proven : FailedSplitPublicationContract := by
-  intro history writes ownerRead rootRead panicAbort last Score Snapshot score candidate previous owner root
-  have reject := observeFailedSplitContract_proven history writes ownerRead panicAbort last owner
-  have preserve := observeFailedSplitContract_proven history writes rootRead panicAbort last root
-  refine ⟨ite_eq_left reject, ?_⟩
-  unfold checkedResult
-  rw [ite_eq_left preserve]
-  rfl
 
 end NeuralReversi.Threading.SearchAbort

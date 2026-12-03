@@ -50,21 +50,17 @@ theorem producedContract_proven : ProducedContract := by
 
 def ProducerSelectionContract : Prop :=
   ∀ (mc : X86Config) (fc : FlipConfig) (board : Position) (square : GeneratedSquare mc board.val)
-    (first root aborted : Bool) (alpha fresh locked scout wide : Int)
+    (first root aborted : Bool) (alpha scout wide : Int)
     (old completed carried current : Buffer),
     (Board.emptyCount board.val).toNat ≤ 60 → current.length = capacity →
     Produced mc fc (play mc fc board square).val completed →
-    (serialChild root first aborted alpha scout wide old completed = some carried ∨
-      (alpha ≤ locked ∧ splitChild aborted alpha fresh locked scout wide old completed = some carried)) →
+    serialChild root first aborted alpha scout wide old completed = some carried →
     Produced mc fc board (prepend square.val carried current)
 
 theorem producerSelectionContract_proven : ProducerSelectionContract := by
-  intro mc fc board square first root aborted alpha fresh locked scout wide old completed carried current
+  intro mc fc board square first root aborted alpha scout wide old completed carried current
     fits sized searched selected
-  have same : carried = completed := by
-    rcases selected with serial | ⟨ordered, split⟩
-    · exact ((serialContract_proven root first aborted alpha scout wide old completed carried).2 serial).2
-    · exact ((splitContract_proven aborted alpha fresh locked scout wide old completed carried ordered).2 split).2
+  have same := ((serialContract_proven root first aborted alpha scout wide old completed carried).2 selected).2
   rw [same]
   exact .place square fits sized searched
 

@@ -17,7 +17,6 @@ use crate::legal_moves::{LegalMoves, NonEmptyLegalMoves};
 use crate::square::Square;
 
 pub use iterator::BestFirstMoveIterator;
-pub(crate) use iterator::ConcurrentMoveIterator;
 use move_array::MoveArray;
 pub(crate) use ordering::fast_move_value;
 
@@ -265,11 +264,6 @@ impl MoveList {
     #[inline(always)]
     pub fn swap_moves(&mut self, a: usize, b: usize) {
         self.moves.as_mut_slice().swap(a, b);
-    }
-
-    #[inline]
-    pub(crate) fn postpone_move(&mut self, index: usize) {
-        self.moves.as_mut_slice()[index..].rotate_left(1);
     }
 
     /// Returns an iterator over all moves in the list.

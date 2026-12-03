@@ -1,7 +1,6 @@
 import Lean.Data.Json
-import NeuralReversi.PvsParallel.Interleaving.AtomicReadback
-open Lean NeuralReversi NeuralReversi.PvsParallel
-open TranspositionTable NativeTableWrites.Journal Interleaving
+import NeuralReversi.TranspositionTable.Readback
+open Lean NeuralReversi.TranspositionTable
 
 structure Observation where
   workers : List Nat
@@ -11,44 +10,21 @@ structure Observation where
   candidates : List Nat
   deriving FromJson
 
-private def addr : FrameTableReads.Address := ⟨1,0⟩
-private def loc : SeqLock.Location := .payload .player
-private def pcs : List Pc := [.cas,.fence,.field .player,.field .opponent,.field .metadata,.finish]
-
-private def attempt (o : Observation) (j : Nat) : Attempt :=
-  let player := BitVec.ofNat 64 (o.words[j+1]?.getD 0)
-  let b : PvsBoardTree.Position := ⟨⟨player,0⟩,by simp [Board.wellFormed]⟩
-  let seq := (BitVec.ofNat 64 j) <<< 1
-  have seqEven : seq &&& 1 = 0 := by
-    apply BitVec.eq_of_toNat_eq
-    simp [seq, Nat.and_one_is_mod, Nat.shiftLeft_eq]
-  ⟨addr,⟨seq,seqEven⟩,.store none b (Packing.unpack false 0),true,
-    fun pc => 7*j+1+pc+(if j < o.cut then 0 else 1)⟩
-
-private def writes (o : Observation) (j : Nat) : List (Joint.Event Unit) :=
-  let w := o.workers[j]?.getD 0
-  .engine (.beginWrite w j ()) :: pcs.map (fun _ => .engine (.atomic w j))
-
 private def replay (o : Observation) (mode : String) : Except String (List Nat) := do
   unless o.workers.length == 3 && o.words.length == 4 && o.words.head? == some 0 &&
       o.cut ≤ 3 && o.source ≤ 3 && (o.workers ++ o.words).all (· ≤ 1) do
     throw "invalid one-word transcript"
-  let ids := List.range o.workers.length
-  let records := ids.flatMap fun j => pcs.map fun pc => Record.writer ⟨j,pc⟩
-  let seen := BitVec.ofNat 64 (o.words[o.source]?.getD 0)
-  -- Deliberately impossible source label. Reconstruction reads only the word and tape.
-  let load : Joint.Event Unit := .issue 0 (.load addr loc .relaxed) 99 seen
-  let tape := (ids.take o.cut).flatMap (writes o) ++ [load] ++ (ids.drop o.cut).flatMap (writes o)
-  let r := 7 * o.cut
-  let exact := AtomicReadback.candidates (attempt o) false records tape r addr loc 0
+  let words := o.words.map (BitVec.ofNat 64)
+  let seen := words[o.source]?.getD 0
+  let own := o.workers.zipIdx.filterMap fun (worker, i) => if worker == 0 then some (i + 1) else none
+  let lo := ((own.filter (· ≤ o.cut)).getLast?).getD 0
+  let hi := (own.find? (o.cut < ·)).getD words.length
+  let exact := Readback.candidates words seen lo hi
   unless exact.contains o.source do throw "Lean excluded the semantic source"
-  let sanity := AtomicReadback.uniqueSource (attempt o) false records tape (fun _ _ => 0) r
-  unless sanity == (match exact with | [i] => some i | _ => none) do
-    throw "Lean singleton decoding disagrees"
   let decoded ← match mode with
     | "step" => pure exact
     | "latestOnly" => pure (exact.filter (· == o.cut))
-    | "omitUpper" => pure (ReadCandidates.onTape (attempt o) false records tape r addr loc 0)
+    | "omitUpper" => pure (Readback.candidates words seen lo words.length)
     | _ => throw "unknown replay policy"
   unless o.candidates == decoded do throw "candidate indices disagree with Lean"
   unless (exact == o.candidates) == (mode == "step") do throw "expected a decoder difference"

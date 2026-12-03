@@ -1,6 +1,6 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -8,11 +8,10 @@ use crate::search::SearchTask;
 use crate::search::result::SearchResult;
 use crate::search::stop::{StopAttachment, StopToken};
 use crate::search::time_control::TimeManager;
-use crate::util::align::Align64;
 
 use super::AbortState;
 use super::in_flight::InFlightTable;
-use super::split_point::{MAX_THREADS_PER_SPLITPOINT, SplitPoint};
+use super::root_epoch::RootEpochState;
 use super::thread::{HelperJob, Thread};
 
 /// Interval in milliseconds at which the timer thread checks the search deadline.
@@ -52,9 +51,10 @@ pub struct ThreadPool {
     /// Generation-tagged state for aborting the current search.
     abort_state: Arc<AbortState>,
 
-    /// Incremented whenever a split point first records a cutoff.
-    cutoff_epoch: Arc<Align64<AtomicU64>>,
+    /// Epoch of the endgame root search, shared by all threads.
+    root_epoch: Arc<RootEpochState>,
 
+    /// Endgame child positions being searched; absent in a single-thread pool.
     in_flight: Option<Arc<InFlightTable>>,
 
     /// Handle for the timer thread (protected by mutex for interior mutability).
@@ -68,60 +68,57 @@ impl ThreadPool {
     /// Creates a new thread pool with the specified number of threads and starts them
     /// immediately.
     pub fn new(n_threads: usize) -> Arc<ThreadPool> {
-        Arc::new_cyclic(|weak| {
-            let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel();
 
-            let mut pool = ThreadPool {
-                threads: Vec::new(),
-                thread_handles: Vec::new(),
-                size: n_threads,
-                thinking: Arc::new(AtomicBool::new(false)),
-                sender,
-                abort_state: Arc::new(AbortState::new()),
-                cutoff_epoch: Arc::new(Align64(AtomicU64::new(0))),
-                in_flight: (n_threads > 1).then(|| Arc::new(InFlightTable::new())),
-                timer_handle: Mutex::new(None),
-                timer_stop: Arc::new(AtomicBool::new(false)),
-            };
+        let mut pool = ThreadPool {
+            threads: Vec::new(),
+            thread_handles: Vec::new(),
+            size: n_threads,
+            thinking: Arc::new(AtomicBool::new(false)),
+            sender,
+            abort_state: Arc::new(AbortState::new()),
+            root_epoch: Arc::new(RootEpochState::new()),
+            in_flight: (n_threads > 1).then(|| Arc::new(InFlightTable::new())),
+            timer_handle: Mutex::new(None),
+            timer_stop: Arc::new(AtomicBool::new(false)),
+        };
 
-            pool.init(weak, receiver);
-            pool
-        })
+        pool.init(receiver);
+        Arc::new(pool)
     }
 
     /// Initializes the thread pool by creating and starting all threads.
-    fn init(&mut self, pool: &Weak<ThreadPool>, receiver: Receiver<Message>) {
-        self.create_main_thread(pool, receiver);
-        self.create_worker_threads(pool);
+    fn init(&mut self, receiver: Receiver<Message>) {
+        self.create_main_thread(receiver);
+        self.create_worker_threads();
         self.wait_for_threads_ready();
     }
 
     /// Creates a `Thread` sharing this pool's flags and registers it in `threads`.
-    fn add_thread(&mut self, idx: usize, pool: &Weak<ThreadPool>) -> Arc<Thread> {
+    fn add_thread(&mut self, idx: usize) -> Arc<Thread> {
         let thread = Arc::new(Thread::new(
             idx,
             self.thinking.clone(),
             self.abort_state.clone(),
-            self.cutoff_epoch.clone(),
+            self.root_epoch.clone(),
             self.size,
             self.in_flight.clone(),
-            pool.clone(),
         ));
         self.threads.push(thread.clone());
         thread
     }
 
     /// Creates and starts the main thread that handles control messages.
-    fn create_main_thread(&mut self, pool: &Weak<ThreadPool>, receiver: Receiver<Message>) {
-        let thread = self.add_thread(0, pool);
+    fn create_main_thread(&mut self, receiver: Receiver<Message>) {
+        let thread = self.add_thread(0);
         self.thread_handles
             .push(thread::spawn(move || thread.main_thread_loop(receiver)));
     }
 
     /// Creates and starts worker threads that wait in idle loops.
-    fn create_worker_threads(&mut self, pool: &Weak<ThreadPool>) {
+    fn create_worker_threads(&mut self) {
         for i in 1..self.size {
-            let thread = self.add_thread(i, pool);
+            let thread = self.add_thread(i);
             let handle = thread::spawn(move || thread.idle_loop());
 
             self.thread_handles.push(handle);
@@ -166,11 +163,10 @@ impl ThreadPool {
         // Ignore send error if receiver is already dropped
         let _ = self.sender.send(Message::Exit);
 
-        // Join all threads; panic info is absorbed (the panicking thread has
-        // already logged at the panic site). A worker can drop the last pool
-        // reference (the one `try_late_join` upgrades), running this on the
-        // worker itself; it exits on its own once it returns, and joining it
-        // from itself would never return.
+        // Panic info is absorbed (the panicking thread has already logged at
+        // the panic site). A pool thread can drop the last pool reference,
+        // running this on itself; it exits on its own once it returns, and
+        // joining it from itself would never return.
         let current = thread::current().id();
         for handle in self.thread_handles.drain(..) {
             if handle.thread().id() != current {
@@ -180,27 +176,6 @@ impl ThreadPool {
 
         // Clear thread references
         self.threads.clear();
-    }
-
-    /// Assigns idle threads to work on a split point.
-    pub(super) fn assign_helpers_to_split_point(&self, sp: &Arc<SplitPoint>) {
-        let sp_state = sp.state();
-
-        for thread in &self.threads {
-            if sp_state.helpers_mask.count() >= MAX_THREADS_PER_SPLITPOINT {
-                break;
-            }
-
-            // Quick check before acquiring thread lock
-            if !thread.can_join(sp) {
-                continue;
-            }
-
-            let _guard = thread.lock();
-            if thread.can_join(sp) {
-                thread.book_into(sp, sp_state);
-            }
-        }
     }
 
     /// Starts a new search task on the thread pool and returns a receiver for the result.
@@ -323,7 +298,6 @@ impl ThreadPool {
     pub(crate) fn stop_timer(&self) {
         self.timer_stop.store(true, Ordering::Release);
 
-        // Join the timer thread if it exists
         if let Some(handle) = self.timer_handle.lock().unwrap().take() {
             let _ = handle.join();
         }
@@ -373,10 +347,108 @@ mod tests {
         }
     }
 
+    fn ffo_41() -> Board {
+        Board::from_string(
+            "-OOOOO----OOOOX--OOOOOO-XXXXXOO--XXOOX--OOXOXX----OXXO---OOO--O-",
+            PlayerColor::Black,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn workers_republish_a_searched_child_bound_at_its_parent() {
+        use crate::score::DiscScore;
+        use crate::search::context::SearchContext;
+        use crate::search::node_type::NonPV;
+        use crate::search::root_move::RootMoves;
+        use crate::search::strategy::EndGameStrategy;
+        use crate::square::Square;
+        use crate::transposition_table::Bound;
+
+        fn scout(
+            board: &Board,
+            beta: Score,
+            tt: &TranspositionTable,
+            eval: &Eval,
+            thread: &Arc<Thread>,
+        ) -> (Score, u64) {
+            let roots = RootMoves::new(board);
+            let mut ctx = SearchContext::new(board, Selectivity::None, &roots, tt, eval);
+            let score = crate::search::search::<NonPV, EndGameStrategy>(
+                &mut ctx,
+                board,
+                board.empty_count(),
+                beta - 1,
+                beta,
+                thread,
+                true,
+            );
+            (score, ctx.n_nodes)
+        }
+
+        // FFO #9: White's optimum and the value of G7 are both -8 discs.
+        let board = Board::from_string(
+            "--XOXX--O-OOXXXX-OOOXXXX-XOXXXOXXXOXOOOXOXXOXOXX--OXOO----OOOO--",
+            PlayerColor::White,
+        )
+        .unwrap();
+        let child = board.make_move(Square::G7);
+        let truth = Score::from_disc_diff(DiscScore::new(-8));
+        let tt = Arc::new(TranspositionTable::new(4));
+        let eval = Eval::shared_for_tests();
+        let pool = ThreadPool::new(2);
+        pool.thinking.store(true, Ordering::Release);
+        pool.notify_all();
+
+        let on_helper = |position: Board, beta: Score| {
+            let (send, recv) = std::sync::mpsc::channel();
+            let tt = tt.clone();
+            let eval = eval.clone();
+            let job: HelperJob = Arc::new(move |thread| {
+                send.send(scout(&position, beta, &tt, &eval, thread))
+                    .unwrap();
+            });
+            pool.start_helpers(&job);
+            drop(job);
+            let result = recv.recv_timeout(Duration::from_secs(60)).unwrap();
+            pool.stop_helpers();
+            result
+        };
+
+        // First publication: search the child from the empty shared table.
+        let (child_score, visited) = on_helper(child, -truth + 1);
+        assert!(visited > 0);
+        assert_eq!(child_score, -truth);
+        let entry = tt.lookup(&child, child.hash()).unwrap();
+        assert_eq!(entry.bound(), Bound::Upper);
+        assert_eq!(entry.score(), child_score);
+        assert_eq!(entry.depth(), child.empty_count());
+        assert_eq!(entry.selectivity(), Selectivity::None);
+        assert!(entry.is_endgame());
+        assert!(tt.lookup(&board, board.hash()).is_none());
+
+        // The main worker's endgame ETC uses that upper bound as a lower
+        // bound on the parent. No other root child has been searched.
+        let (parent_score, visited) = scout(&board, truth, &tt, &eval, pool.main());
+        assert!(visited > 0 && visited <= u64::from(board.legal_moves().count()));
+        assert_eq!(parent_score, -child_score);
+        let entry = tt.lookup(&board, board.hash()).unwrap();
+        assert_eq!(entry.bound(), Bound::Lower);
+        assert_eq!(entry.best_move(), Some(Square::G7));
+        assert_eq!(entry.score(), truth);
+        assert_eq!(entry.depth(), board.empty_count());
+        assert_eq!(entry.selectivity(), Selectivity::None);
+        assert!(entry.is_endgame());
+
+        // The helper's fresh context now consumes the main worker's
+        // publication at the parent without expanding another child.
+        assert_eq!(on_helper(board, truth), (truth, 0));
+    }
+
     #[test]
     fn children_claimed_elsewhere_are_still_searched() {
         use crate::move_list::MoveList;
-        use crate::search::strategy::{EndGameStrategy, SearchStrategy};
+        use crate::search::endgame;
         use crate::square::Square;
 
         fn descendants(board: Board, plies: u32, out: &mut Vec<Board>) {
@@ -391,16 +463,15 @@ mod tests {
         }
 
         let pool = ThreadPool::new(2);
-        let ffo_41 = Board::from_string(
-            "-OOOOO----OOOOX--OOOOOO-XXXXXOO--XXOOX--OOXOXX----OXXO---OOO--O-",
-            PlayerColor::Black,
-        )
-        .unwrap();
+        let ffo_41 = ffo_41();
         let mut positions = Vec::new();
-        let plies = ffo_41.empty_count() - EndGameStrategy::MIN_CLAIM_DEPTH + 1;
+        let plies = (ffo_41.empty_count() - endgame::MIN_DEFER_DEPTH + 1).min(3);
         descendants(ffo_41, plies, &mut positions);
         let table = pool.in_flight.as_deref().unwrap();
-        let claims: Vec<_> = positions.iter().map(|p| table.claim(p.hash())).collect();
+        let claims: Vec<_> = positions
+            .iter()
+            .map(|p| table.claim_fresh(p.hash()))
+            .collect();
         let eval = Eval::shared_for_tests();
         let task = task(&pool, &eval, ffo_41, EXACT_SOLVE, Selectivity::None);
         let solved = pool
@@ -412,8 +483,62 @@ mod tests {
         assert_eq!(solved.best_move(), Some(Square::H4));
     }
 
+    fn leaf_parent() -> (Board, Vec<Board>) {
+        use crate::move_list::MoveList;
+        use crate::search::endgame;
+
+        let mut board = Board::from_string(
+            "-OOO------OOOO--XXXOOXXX-XOOOXX-XXXXOOOOOXXOOOO---OXOO---OOOO---",
+            PlayerColor::Black,
+        )
+        .unwrap();
+        while board.empty_count() > endgame::MIN_DEFER_DEPTH {
+            board = match board.legal_moves().iter().next() {
+                Some(sq) => board.make_move(sq),
+                None => board.switch_players(),
+            };
+        }
+        let children: Vec<_> = MoveList::new(&board)
+            .iter()
+            .map(|mv| board.make_move_with_flipped(mv.flipped, mv.sq))
+            .collect();
+        assert!(children.len() >= 2);
+        (board, children)
+    }
+
     #[test]
-    fn threads_alternate_between_helper_searches_and_split_points() {
+    fn leaves_claimed_elsewhere_are_searched_after_a_bounded_wait() {
+        let (board, children) = leaf_parent();
+        let eval = Eval::shared_for_tests();
+        let single = ThreadPool::new(1);
+        let expected = single
+            .start_thinking(
+                task(&single, &eval, board, EXACT_SOLVE, Selectivity::None),
+                None,
+            )
+            .recv()
+            .unwrap();
+
+        let pool = ThreadPool::new(2);
+        let table = pool.in_flight.as_deref().unwrap();
+        let claims: Vec<_> = children
+            .iter()
+            .map(|child| table.claim_fresh(child.hash()))
+            .collect();
+        let solved = pool
+            .start_thinking(
+                task(&pool, &eval, board, EXACT_SOLVE, Selectivity::None),
+                None,
+            )
+            .recv_timeout(Duration::from_secs(600))
+            .expect("search waited on a claimed leaf");
+        drop(claims);
+        assert_eq!(solved.score(), expected.score());
+        assert_eq!(solved.best_move(), expected.best_move());
+    }
+
+    #[test]
+    fn threads_alternate_between_midgame_and_endgame_helpers() {
         let pool = ThreadPool::new(8);
         let eval = Eval::shared_for_tests();
         let task = |board, phase| task(&pool, &eval, board, phase, Selectivity::Level1);
@@ -428,15 +553,16 @@ mod tests {
         )
         .unwrap();
 
-        // The workers join split points in each endgame solve and run helper
-        // searches in each midgame search; neither may leave state behind
-        // that disturbs the other.
+        // The workers run endgame helper searches in each solve and Lazy SMP
+        // helper searches in each midgame search; neither may leave state
+        // behind that disturbs the other.
         for _ in 0..3 {
             let solved = pool
                 .start_thinking(task(endgame, EXACT_SOLVE), None)
                 .recv()
                 .unwrap();
             assert!(solved.is_endgame());
+            assert!(pool.in_flight.as_deref().unwrap().is_idle());
 
             let result = pool
                 .start_thinking(task(midgame, RootPhase::Midgame { max_depth: 10 }), None)
@@ -447,6 +573,28 @@ mod tests {
                 assert!(!thread.searching.load(Ordering::Acquire));
                 assert!(!thread.is_search_aborted());
             }
+        }
+    }
+
+    #[test]
+    fn aborted_parallel_solve_leaves_no_claim_behind() {
+        let pool = ThreadPool::new(4);
+        let eval = Eval::shared_for_tests();
+        let result = pool.start_thinking(
+            task(&pool, &eval, ffo_41(), EXACT_SOLVE, Selectivity::None),
+            None,
+        );
+        thread::sleep(Duration::from_millis(20));
+        pool.abort_search();
+        result
+            .recv_timeout(Duration::from_secs(600))
+            .expect("aborted solve did not return");
+
+        // A leaked claim would make its position look busy to every later
+        // search of this pool.
+        assert!(pool.in_flight.as_deref().unwrap().is_idle());
+        for thread in &pool.threads {
+            assert!(!thread.searching.load(Ordering::Acquire));
         }
     }
 

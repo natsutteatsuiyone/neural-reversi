@@ -1,4 +1,4 @@
-"""Model-check CutBoundary.qnt with TLC and replay witnesses through Lean CutClosure / JournalResident."""
+"""Model-check CutBoundary.qnt with TLC and replay witnesses through Lean read-cut and writer-publication checks."""
 from pathlib import Path
 import sys
 
@@ -15,8 +15,8 @@ def main():
         "CutBoundary",
         "inv",
         (
-            "NeuralReversi.PvsParallel.Interleaving.CutClosure",
-            "NeuralReversi.PvsParallel.Interleaving.MultiSessionCarry",
+            "NeuralReversi.TranspositionTable.ReadCut",
+            "NeuralReversi.TranspositionTable.WriterMir",
         ),
         "ReplayCutBoundary.lean",
         [

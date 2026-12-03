@@ -1,13 +1,11 @@
 //! Utility types and functions for low-level operations.
 //!
-//! Provides memory alignment wrappers, atomic bitsets, spinlocks,
-//! and helper functions used throughout the engine's hot paths.
+//! Provides memory alignment wrappers and helper functions used throughout
+//! the engine's hot paths.
 
 pub mod align;
 pub mod aligned_buffer;
-pub mod bitset;
 pub mod large_pages;
-pub(crate) mod spinlock;
 
 /// Returns the high 64 bits of `a * b`.
 ///
