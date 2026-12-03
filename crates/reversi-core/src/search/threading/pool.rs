@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -98,6 +99,10 @@ pub(crate) struct ThreadPool {
     /// Number of threads in the pool (at least 1).
     size: usize,
 
+    /// Global flag indicating whether a root search is in progress so workers
+    /// stay awake across pre-helper setup and phase handoffs.
+    pub(super) thinking: Arc<AtomicBool>,
+
     /// Channel sender for sending messages to the main thread.
     sender: Sender<Message>,
 
@@ -125,6 +130,7 @@ impl ThreadPool {
             threads: Vec::with_capacity(size),
             thread_handles: Vec::with_capacity(size),
             size,
+            thinking: Arc::new(AtomicBool::new(false)),
             sender,
             abort_state: Arc::new(AbortState::new()),
             root_epoch: Arc::new(RootEpochState::new()),
@@ -152,6 +158,7 @@ impl ThreadPool {
     fn add_thread(&mut self, idx: usize) -> Arc<Thread> {
         let thread = Arc::new(Thread::new(
             idx,
+            self.thinking.clone(),
             self.abort_state.clone(),
             self.root_epoch.clone(),
             self.size,
@@ -261,6 +268,14 @@ impl ThreadPool {
         }
         for thread in helpers {
             thread.wait_for_helper_job();
+        }
+    }
+
+    /// Wakes all sleeping worker threads so they are ready before helper jobs
+    /// are booked.
+    pub(super) fn wake_workers(&self) {
+        for thread in &self.threads[1..] {
+            thread.wake();
         }
     }
 
@@ -558,6 +573,7 @@ mod tests {
                 .recv()
                 .unwrap();
             assert_eq!(result.depth(), 10);
+            assert!(!pool.thinking.load(std::sync::atomic::Ordering::Acquire));
             for thread in &pool.threads {
                 assert!(!thread.is_busy());
                 assert!(!thread.is_search_aborted());
@@ -611,6 +627,7 @@ mod tests {
 
         // A leaked claim would make its position look busy to every later
         // search of this pool.
+        assert!(!pool.thinking.load(std::sync::atomic::Ordering::Acquire));
         assert!(pool.in_flight.as_deref().unwrap().is_idle());
         for thread in &pool.threads {
             assert!(!thread.is_busy());

@@ -21,6 +21,7 @@ WorkModes == {"idle", "Midgame", "Endgame"}
 (* --algorithm ThreadPool
 
 variables
+    thinking = FALSE,
     msgQueue = <<>>,
     resultReady = FALSE,
     searchesSent = 0,
@@ -43,6 +44,7 @@ define
     OtherRefs(a) == {x \in AllActors : x # a /\ holdsRef[x]}
 
     TypeOK ==
+        /\ thinking \in BOOLEAN
         /\ msgQueue \in Seq(Messages)
         /\ Len(msgQueue) <= 2
         /\ resultReady \in BOOLEAN
@@ -61,6 +63,11 @@ define
         /\ joining \in [AllActors -> Threads \cup {NONE}]
         /\ holdsRef \in [AllActors -> BOOLEAN]
 
+    \* Once wake_workers() finishes and a search phase begins, thinking stays TRUE
+    \* and no worker sleeps until the search finishes.
+    WorkersAwakeDuringSearch ==
+        phase # "idle" => thinking /\ (\A w \in Workers : ~sleeping[w])
+
     JobsMatchPhase ==
         \A w \in Workers :
             /\ helperJob[w] \in {"idle", phase}
@@ -77,6 +84,7 @@ define
     \* No search or helper job is active or starts once exit begins.
     NoUseAfterExit ==
         exiting =>
+            /\ ~thinking
             /\ ~searching[MainId]
             /\ \A w \in Workers : ~searching[w] /\ workMode[w] = "idle" /\ helperJob[w] = "idle"
 
@@ -169,7 +177,16 @@ M_Recv:
         goto M_Exit;
     else
         searching[MainId] := TRUE;
+        thinking := TRUE;
+        worker := 1;
     end if;
+M_Wake:
+    while worker < N do
+        if Mutant # "start_skips_wake" then
+            sleeping[worker] := FALSE;
+        end if;
+        worker := worker + 1;
+    end while;
 M_Dispatch:
     phase := IF curMsg = "Endgame" THEN "Endgame" ELSE "Midgame";
 M_Book:
@@ -180,9 +197,7 @@ M_BookNext:
         if (~failed[worker] /\ ~exitFlag[worker]) \/ Mutant = "rebook_failed_worker" then
             helperJob[worker] := phase;
             searching[worker] := TRUE;
-            if Mutant # "book_skips_notify" then
-                sleeping[worker] := FALSE;
-            end if;
+            sleeping[worker] := FALSE;
         end if;
         worker := worker + 1;
     end while;
@@ -218,6 +233,9 @@ M_FinishSearch:
     if Mutant # "drop_pool_before_finish_search" then
         searching[MainId] := FALSE;
     end if;
+    if Mutant # "drop_pool_before_clear_thinking" then
+        thinking := FALSE;
+    end if;
     holdsRef[MainId] := FALSE;
     if OtherRefs(MainId) = {} then
         call RunExit();
@@ -225,6 +243,9 @@ M_FinishSearch:
 M_SendResult:
     if Mutant = "drop_pool_before_finish_search" then
         searching[MainId] := FALSE;
+    end if;
+    if Mutant = "drop_pool_before_clear_thinking" then
+        thinking := FALSE;
     end if;
     resultReady := TRUE;
     goto M_Loop;
@@ -235,14 +256,29 @@ end process;
 fair process Worker \in Workers
 begin
 W_Loop:
-    \* Under Thread::worker mutex: check exit or booked job, else wait on worker_wake.
+    \* Lock-free fast path: check exit, has_job, and thinking.
     if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
         goto W_Exit;
     elsif helperJob[self] # "idle" then
         workMode[self] := helperJob[self];
         helperJob[self] := "idle";
         goto W_RunHelper;
-    elsif ~exitFlag[self] then
+    elsif ~thinking then
+        goto W_SleepCheck;
+    else
+        await helperJob[self] # "idle" \/ ~thinking \/ exitFlag[self];
+        goto W_Loop;
+    end if;
+W_SleepCheck:
+    \* Under Thread::worker mutex: re-check exit, slot.job, and thinking;
+    \* otherwise wait on worker_wake.
+    if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
+        goto W_Exit;
+    elsif helperJob[self] # "idle" then
+        workMode[self] := helperJob[self];
+        helperJob[self] := "idle";
+        goto W_RunHelper;
+    elsif (~thinking \/ Mutant = "sleep_ignores_thinking") /\ ~exitFlag[self] then
         sleeping[self] := TRUE;
         goto W_Wait;
     else
@@ -250,7 +286,7 @@ W_Loop:
     end if;
 W_Wait:
     await ~sleeping[self];
-    goto W_Loop;
+    goto W_SleepCheck;
 W_RunHelper:
     either
         holdsRef[self] := TRUE;

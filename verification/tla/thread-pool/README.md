@@ -1,6 +1,6 @@
 # ThreadPool lifecycle and shutdown model (TLA+)
 
-Bounded PlusCal/TLA+ model of pool dispatch, Lazy SMP and ABDADA helper jobs, `WorkerSlot` condvar sleep/wakeup, and shutdown when the last pool reference is dropped.
+Bounded PlusCal/TLA+ model of pool dispatch, `thinking` pre-wake, Lazy SMP and ABDADA helper jobs, `WorkerSlot` condvar sleep/wakeup, and shutdown when the last pool reference is dropped.
 
 See [`../README.md`](../README.md) for prerequisites, shared runner behavior, CI coverage, and `trace.py`.
 
@@ -18,9 +18,10 @@ python3 verification/tla/thread-pool/check.py --all      # clean + deep + all mu
 | Model element (`ThreadPool.tla`) | Rust implementation |
 | --- | --- |
 | `C_Loop` / `C_AfterSend`, `msgQueue`, `resultReady` | `ThreadPool::start_thinking`, `Message::{StartThinking, Exit}` ([`pool.rs`](../../../crates/reversi-core/src/search/threading/pool.rs)), `Search::execute_search` ([`search.rs`](../../../crates/reversi-core/src/search.rs)) |
+| `M_Recv` / `M_Wake`, `thinking` | `Thread::main_thread_loop` sets `pool.thinking` and calls `ThreadPool::wake_workers` before `search_root`, clearing it before dropping `pool` ([`pool.rs`](../../../crates/reversi-core/src/search/threading/pool.rs), [`thread.rs`](../../../crates/reversi-core/src/search/threading/thread.rs)). |
 | `M_Dispatch` through `M_WaitNext`, `helperJob`, `searching` | `ThreadPool::start_helpers` and `stop_helpers` book each worker under `Thread::worker`, notify `worker_wake`, request cancellation, and wait on `worker_done` ([`pool.rs`](../../../crates/reversi-core/src/search/threading/pool.rs), [`thread.rs`](../../../crates/reversi-core/src/search/threading/thread.rs)). |
 | `M_Handoff`, `phase` | Midgame helpers drain before `solve_root` starts the endgame workers ([`midgame.rs`](../../../crates/reversi-core/src/search/midgame.rs), [`abdada.rs`](../../../crates/reversi-core/src/search/endgame/abdada.rs)). |
-| `W_Loop` / `W_Wait`, `sleeping` | `Thread::idle_loop` condvar wait on `worker_wake` under `Thread::worker` ([`thread.rs`](../../../crates/reversi-core/src/search/threading/thread.rs)) |
+| `W_Loop` / `W_SleepCheck` / `W_Wait`, `sleeping` | `Thread::idle_loop` lock-free fast path (`exit`, `has_job`, `thinking` yield) and condvar wait on `worker_wake` under `Thread::worker` ([`thread.rs`](../../../crates/reversi-core/src/search/threading/thread.rs)) |
 | `W_RunHelper` through `W_DropJob` | `idle_loop` takes the booked job, `FinishJob::drop` clears `slot.running` and notifies `worker_done`, and the worker releases the closure ([`thread.rs`](../../../crates/reversi-core/src/search/threading/thread.rs)). |
 | `RunExit` (`EX_Enter`..`EX_Done`), `joining` | `Drop for ThreadPool` -> `ThreadPool::exit` with `signal_exit` and the `handle.thread().id() != current` self-join guard ([`pool.rs`](../../../crates/reversi-core/src/search/threading/pool.rs)) |
 
@@ -31,10 +32,11 @@ The caller can dispatch up to `MaxSearches` searches. Workers may enter `idle_lo
 ### Safety invariants
 
 - `TypeOK`: all state variables stay within their declared domains (including `Len(msgQueue) <= 2`).
+- `WorkersAwakeDuringSearch`: once `wake_workers` finishes and a search phase begins, `thinking` stays `TRUE` and no worker sleeps until the search finishes.
 - `JobsMatchPhase` checks that every booked or running job belongs to the current search phase and that a running worker has no second booking.
 - `FailedWorkersIdle` checks that a panic clears the worker assignment and that subsequent searches skip that worker.
 - `NoExitWhileRefHeld`: `ThreadPool::exit` never starts while any `Arc<ThreadPool>` reference is held (`exiting => RefCount = 0`).
-- `NoUseAfterExit` checks that neither the main thread nor any worker is searching or booked when shutdown starts.
+- `NoUseAfterExit` checks that `thinking` is cleared and neither the main thread nor any worker is searching or booked when shutdown starts.
 - `NoSelfJoin`: no pool thread attempts to `join()` itself (`\A t \in Threads : joining[t] # t`).
 
 ### Liveness and deadlock
@@ -48,10 +50,12 @@ The caller can dispatch up to `MaxSearches` searches. Workers may enter `idle_lo
 | --- | --- | --- |
 | `panic_keeps_searching` | A panicking job returns without clearing `slot.running` | `FailedWorkersIdle` |
 | `rebook_failed_worker` | A later search books a worker whose thread unwound | `FailedWorkersIdle` |
-| `book_skips_notify` | `book_helper_job` stores a job without notifying `worker_wake` | `Deadlock` |
+| `start_skips_wake` | `main_thread_loop` skips `wake_workers()` on `StartThinking` | `WorkersAwakeDuringSearch` |
+| `sleep_ignores_thinking` | `idle_loop` omits the `!thinking` check under `Thread::worker` before waiting | `WorkersAwakeDuringSearch` |
 | `skip_drain_before_endgame` | Starts endgame booking while a midgame helper is still booked or running | `JobsMatchPhase` |
 | `exit_before_zero_refs` | Caller calls `exit()` with `RefCount > 0` | `NoExitWhileRefHeld` |
 | `drop_pool_before_finish_search` | Main drops `pool` before finishing the root search | `NoUseAfterExit` |
+| `drop_pool_before_clear_thinking` | Main drops `pool` before clearing `thinking` | `NoUseAfterExit` |
 | `drop_last_ref_self_join` | Omits the `j # self` self-join guard in `RunExit` | `NoSelfJoin` |
 | `exit_skips_notify` | Skips `worker_wake.notify_one()` in `signal_exit` (sleeping worker lost wakeup) | `Deadlock` |
 | `exit_skips_main_msg` | Skips `Message::Exit` send in `RunExit` (main stuck in `recv`) | `Deadlock` |

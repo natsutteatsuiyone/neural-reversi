@@ -12,10 +12,12 @@ from tlc_runner import SuiteSpec, run_suite_cli  # noqa: E402
 MUTANTS = {
     "panic_keeps_searching": "FailedWorkersIdle",
     "rebook_failed_worker": "FailedWorkersIdle",
-    "book_skips_notify": "Deadlock",
+    "start_skips_wake": "WorkersAwakeDuringSearch",
+    "sleep_ignores_thinking": "WorkersAwakeDuringSearch",
     "skip_drain_before_endgame": "JobsMatchPhase",
     "exit_before_zero_refs": "NoExitWhileRefHeld",
     "drop_pool_before_finish_search": "NoUseAfterExit",
+    "drop_pool_before_clear_thinking": "NoUseAfterExit",
     "drop_last_ref_self_join": "NoSelfJoin",
     "exit_skips_notify": "Deadlock",
     "exit_skips_main_msg": "Deadlock",

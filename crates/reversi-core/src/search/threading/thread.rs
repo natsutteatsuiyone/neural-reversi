@@ -70,7 +70,19 @@ pub(crate) struct Thread {
     /// Cold worker lifecycle state (job booking, completion, failure, shutdown).
     worker: Mutex<WorkerSlot>,
 
-    /// Notifies a sleeping worker that a job was booked or exit was requested.
+    /// Shared flag indicating whether the pool is actively running a search.
+    thinking: Arc<AtomicBool>,
+
+    /// Fast-path flag mirrored with [`WorkerSlot::job`] so awake workers avoid
+    /// locking [`Self::worker`] while waiting for a helper job.
+    has_job: AtomicBool,
+
+    /// Fast-path flag mirrored with [`WorkerSlot::exit`] so awake workers
+    /// observe shutdown without locking [`Self::worker`].
+    exit: AtomicBool,
+
+    /// Notifies a sleeping worker that a job was booked, thinking started, or
+    /// exit was requested.
     worker_wake: Condvar,
 
     /// Notifies the main thread waiting in [`wait_for_helper_job`](Self::wait_for_helper_job).
@@ -81,6 +93,7 @@ impl Thread {
     /// Creates a new thread with the given index.
     pub(super) fn new(
         idx: usize,
+        thinking: Arc<AtomicBool>,
         abort_state: Arc<AbortState>,
         root_epoch: Arc<RootEpochState>,
         pool_size: usize,
@@ -96,6 +109,9 @@ impl Thread {
             in_flight,
             endgame_caches: SyncUnsafeCell::new(EndGameCaches::for_thread_count(pool_size)),
             worker: Mutex::new(WorkerSlot::default()),
+            thinking,
+            has_job: AtomicBool::new(false),
+            exit: AtomicBool::new(false),
             worker_wake: Condvar::new(),
             worker_done: Condvar::new(),
         }
@@ -166,22 +182,45 @@ impl Thread {
         RootEpochGuard(self)
     }
 
+    /// Wakes this worker if it is sleeping on [`Self::worker_wake`].
+    pub(super) fn wake(&self) {
+        let _slot = self.worker.lock().unwrap();
+        self.worker_wake.notify_one();
+    }
+
     /// Runs the worker idle loop until shutdown is signaled.
     pub(super) fn idle_loop(&self) {
-        loop {
-            let job = {
+        while !self.exit.load(Ordering::Acquire) {
+            if self.has_job.load(Ordering::Acquire) {
                 let mut slot = self.worker.lock().unwrap();
-                while !slot.exit && slot.job.is_none() {
-                    slot = self.worker_wake.wait(slot).unwrap();
-                }
                 if slot.exit {
                     return;
                 }
-                slot.job
-                    .take()
-                    .expect("wake loop exited with a pending job")
-            };
-            self.run_helper_job(&job);
+                self.has_job.store(false, Ordering::Relaxed);
+                if let Some(job) = slot.job.take() {
+                    drop(slot);
+                    self.run_helper_job(&job);
+                    continue;
+                }
+            }
+
+            if self.thinking.load(Ordering::Acquire) {
+                thread::yield_now();
+                continue;
+            }
+
+            let mut slot = self.worker.lock().unwrap();
+            while !slot.exit && !self.thinking.load(Ordering::Acquire) && slot.job.is_none() {
+                slot = self.worker_wake.wait(slot).unwrap();
+            }
+            if slot.exit {
+                return;
+            }
+            if let Some(job) = slot.job.take() {
+                self.has_job.store(false, Ordering::Relaxed);
+                drop(slot);
+                self.run_helper_job(&job);
+            }
         }
     }
 
@@ -206,12 +245,26 @@ impl Thread {
 
     /// Runs the main thread message processing loop.
     pub(super) fn main_thread_loop(&self, receiver: Receiver<Message>) {
+        struct ClearThinking<'a>(&'a AtomicBool);
+
+        impl Drop for ClearThinking<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+
         while let Ok(message) = receiver.recv() {
             match message {
                 Message::StartThinking(task, stop, result_sender) => {
                     let pool = task.pool.clone();
+                    // Keep workers awake across pre-helper setup and midgame-to-endgame
+                    // handoffs; single writer (main thread) avoids races across queued tasks.
+                    pool.thinking.store(true, Ordering::Release);
+                    let clear_thinking = ClearThinking(&pool.thinking);
+                    pool.wake_workers();
                     let result = search::search_root(task, self);
                     drop(stop);
+                    drop(clear_thinking);
                     // Leave ThreadPool::drop to the caller, which owns the pool.
                     drop(pool);
                     let _ = result_sender.send(result);
@@ -230,6 +283,7 @@ impl Thread {
         debug_assert!(!slot.running && slot.job.is_none());
         slot.job = Some(job);
         slot.running = true;
+        self.has_job.store(true, Ordering::Release);
         self.worker_wake.notify_one();
     }
 
@@ -252,6 +306,7 @@ impl Thread {
     pub(super) fn signal_exit(&self) {
         let mut slot = self.worker.lock().unwrap();
         slot.exit = true;
+        self.exit.store(true, Ordering::Release);
         self.worker_wake.notify_one();
     }
 
@@ -303,7 +358,14 @@ mod tests {
     fn root_epoch_binding_detects_completion_and_clears_on_drop() {
         let epoch_state = Arc::new(RootEpochState::new());
         let epoch = epoch_state.publish_next(|_| {});
-        let worker = Thread::new(0, Arc::new(AbortState::new()), epoch_state.clone(), 2, None);
+        let worker = Thread::new(
+            0,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AbortState::new()),
+            epoch_state.clone(),
+            2,
+            None,
+        );
 
         assert!(!worker.should_stop());
         {
@@ -322,6 +384,7 @@ mod tests {
     fn panicking_helper_job_clears_assignment_and_stops_accepting_work() {
         let worker = Arc::new(Thread::new(
             1,
+            Arc::new(AtomicBool::new(false)),
             Arc::new(AbortState::new()),
             Arc::new(RootEpochState::new()),
             2,
@@ -337,5 +400,37 @@ mod tests {
         assert!(!worker.is_busy(), "exited helper job remained assigned");
         worker.book_helper_job(Arc::new(|_| unreachable!()));
         assert!(!worker.is_busy());
+    }
+
+    #[test]
+    fn awake_worker_runs_booked_job_and_exits_while_thinking() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let thinking = Arc::new(AtomicBool::new(true));
+        let worker = Arc::new(Thread::new(
+            1,
+            thinking,
+            Arc::new(AbortState::new()),
+            Arc::new(RootEpochState::new()),
+            2,
+            None,
+        ));
+        let handle = {
+            let worker = worker.clone();
+            thread::spawn(move || worker.idle_loop())
+        };
+
+        let (done_tx, done_rx) = mpsc::channel();
+        worker.book_helper_job(Arc::new(move |t| {
+            done_tx.send(t.idx()).unwrap();
+        }));
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+        worker.wait_for_helper_job();
+        assert!(!worker.is_busy());
+
+        // Shutdown must still stop a worker spinning in the awake path.
+        worker.signal_exit();
+        handle.join().expect("worker thread panicked on exit");
     }
 }
