@@ -194,6 +194,8 @@ struct ActiveMatch {
     /// [`Session::on_search_finished`] when the corresponding result arrives,
     /// or earlier when a state shows another board or the opponent to move.
     searching_games: HashMap<String, Worker>,
+    /// Last Synchro child we played in. Its opponent waits for the sibling's move.
+    last_played_child: Option<String>,
     /// Games whose search failed. They remain suppressed until the server
     /// confirms resignation, but no worker is still using their slot.
     failed_games: HashSet<String>,
@@ -248,7 +250,8 @@ pub struct Session {
     level: usize,
     max_matches: usize,
     active_matches: Vec<ActiveMatch>,
-    spectator_matches: HashSet<String>,
+    /// Parent IDs of spectated or rejected matches whose later boards are ignored.
+    ignored_matches: HashSet<String>,
     pending_accepts: Vec<PendingAccept>,
     /// Ids of searches whose game ended or whose board changed before their
     /// worker returned. Their results are dropped by search id, so a recycled
@@ -270,9 +273,6 @@ pub struct Session {
     played_boards: HashMap<String, Board>,
     /// Game ids with a ponder search possibly running, mapped to that ponder.
     pondering_games: HashMap<String, Worker>,
-    /// Game id we most recently sent a move for. In synchro its opponent is
-    /// not on the clock yet, so the sibling is the one worth pondering.
-    last_played_game: Option<String>,
     /// The games of every active match, and finished games until another
     /// match starts.
     games: BTreeMap<String, ListedGame>,
@@ -286,7 +286,7 @@ impl Session {
             level,
             max_matches,
             active_matches: Vec::new(),
-            spectator_matches: HashSet::new(),
+            ignored_matches: HashSet::new(),
             pending_accepts: Vec::new(),
             retired_searches: HashSet::new(),
             next_search_id: 0,
@@ -295,7 +295,6 @@ impl Session {
             waiting_boards: HashMap::new(),
             played_boards: HashMap::new(),
             pondering_games: HashMap::new(),
-            last_played_game: None,
             games: BTreeMap::new(),
         }
     }
@@ -436,12 +435,9 @@ impl Session {
             .any(|active| !active.searching_games.is_empty())
     }
 
-    fn is_ponderable_game(&self, id: &str) -> bool {
-        self.active_matches.iter().any(|active| {
-            active.contains_game(id)
-                && !active.failed_games.contains(id)
-                && !active.ended_games.contains(id)
-        })
+    fn ponderable_match(&self, id: &str) -> Option<&ActiveMatch> {
+        self.active_match(id)
+            .filter(|active| !active.failed_games.contains(id) && !active.ended_games.contains(id))
     }
 
     /// Emits a [`SessionAction::StopPonder`] for every possibly running ponder.
@@ -498,15 +494,17 @@ impl Session {
         let waiting_live = self
             .waiting_boards
             .keys()
-            .filter(|id| self.is_ponderable_game(id))
+            .filter(|id| self.ponderable_match(id).is_some())
             .count();
         if live_games == 0 || waiting_live < live_games {
             return;
         }
         for (id, board) in &self.waiting_boards {
+            let Some(active) = self.ponderable_match(id) else {
+                continue;
+            };
             if self.pondering_games.contains_key(id)
-                || !self.is_ponderable_game(id)
-                || (self.last_played_game.as_ref() == Some(id)
+                || (active.last_played_child.as_ref() == Some(id)
                     && synchro_sibling(id)
                         .is_some_and(|sib| self.waiting_boards.contains_key(&sib)))
             {
@@ -525,7 +523,7 @@ impl Session {
 
     /// Consume one [`OsEvent`] and return the actions that should be performed.
     pub fn on_event(&mut self, event: OsEvent) -> Vec<SessionAction> {
-        match event {
+        let mut actions = match event {
             OsEvent::MatchCreated {
                 id,
                 opponent,
@@ -542,14 +540,16 @@ impl Session {
             }
             OsEvent::MatchEnd { id, result, score } => self.on_match_end(id, result, score),
             OsEvent::Kibitz { id, from, message } => {
-                vec![SessionAction::Log(format!("[{id}] {from}: {message}"))]
+                return vec![SessionAction::Log(format!("[{id}] {from}: {message}"))];
             }
-            OsEvent::AskOffer(offer) => self.on_ask_offer(offer),
-            OsEvent::AskWithdrawn { id } => self.on_ask_withdrawn(id),
-            OsEvent::ServerError { id, message } => self.on_server_error(id, message),
-            OsEvent::RequestError { id, message } => self.on_request_error(id, message),
-            OsEvent::Unknown => Vec::new(),
-        }
+            OsEvent::AskOffer(offer) => return self.on_ask_offer(offer),
+            OsEvent::AskWithdrawn { id } => return self.on_ask_withdrawn(id),
+            OsEvent::ServerError { id, message } => return self.on_server_error(id, message),
+            OsEvent::RequestError { id, message } => return self.on_request_error(id, message),
+            OsEvent::Unknown => return Vec::new(),
+        };
+        self.start_ready_ponders(&mut actions);
+        actions
     }
 
     /// Handle an incoming match-request ("ask") offer.
@@ -669,7 +669,7 @@ impl Session {
         result: Result<Option<FoundMove>, String>,
         elapsed: Duration,
     ) -> Vec<SessionAction> {
-        match result {
+        let mut actions = match result {
             Ok(mv) => self.play_move(game_id, search_id, mv, elapsed),
             Err(error) => {
                 let mut actions = vec![SessionAction::Log(format!(
@@ -678,7 +678,9 @@ impl Session {
                 actions.extend(self.resign_failed_search(game_id, search_id));
                 actions
             }
-        }
+        };
+        self.start_ready_ponders(&mut actions);
+        actions
     }
 
     fn play_move(
@@ -697,16 +699,18 @@ impl Session {
             actions.push(SessionAction::Log(format!(
                 "dropping stale move for ended or changed game {game_id}"
             )));
-            self.start_ready_ponders(&mut actions);
             return actions;
         }
-        let Some(search) = self.take_current_search(game_id, search_id) else {
+        let Some((active, search)) = self.take_current_search(game_id, search_id) else {
             let mut actions = Vec::from_iter(report_line);
             actions.push(SessionAction::Log(format!(
                 "dropping stale move for game {game_id}"
             )));
             return actions;
         };
+        if active.game_slots == 2 {
+            active.last_played_child = Some(game_id.to_string());
+        }
         let line = match &mv {
             Some(FoundMove { report, .. }) => format!(
                 "tell /os play {game_id} {}/{}/{:.3}",
@@ -732,8 +736,6 @@ impl Session {
         // state from the server; any stored board for it is stale.
         self.waiting_boards.remove(game_id);
         self.played_boards.insert(game_id.to_string(), search.board);
-        self.last_played_game = Some(game_id.to_string());
-        self.start_ready_ponders(&mut actions);
         actions
     }
 
@@ -742,17 +744,12 @@ impl Session {
     /// before the server confirms the resignation.
     fn resign_failed_search(&mut self, game_id: &str, search_id: u64) -> Vec<SessionAction> {
         if self.retired_searches.remove(&search_id) {
-            let mut actions = vec![SessionAction::Log(format!(
+            return vec![SessionAction::Log(format!(
                 "dropping stale search failure for ended or changed game {game_id}"
             ))];
-            self.start_ready_ponders(&mut actions);
-            return actions;
         }
-        self.waiting_boards.remove(game_id);
-        if self.take_current_search(game_id, search_id).is_some()
-            && let Some(cur) = self.active_match_mut(game_id)
-        {
-            cur.failed_games.insert(game_id.to_string());
+        if let Some((active, _)) = self.take_current_search(game_id, search_id) {
+            active.failed_games.insert(game_id.to_string());
             return vec![SessionAction::Send(format!("tell /os resign {game_id}"))];
         }
         vec![SessionAction::Log(format!(
@@ -771,10 +768,10 @@ impl Session {
         // Spectator vs player is resolved by whether our username appears in
         // the `+ match` name list (populated by `parse_match_created`).
         let Some(opponent_name) = opponent else {
-            self.spectator_matches.insert(id.clone());
+            self.ignored_matches.insert(id.clone());
             return vec![SessionAction::Log(format!("ignoring spectator match {id}"))];
         };
-        self.spectator_matches.remove(&id);
+        self.ignored_matches.remove(&id);
 
         if self.active_matches.iter().any(|active| active.id == id) {
             return vec![SessionAction::Log(format!(
@@ -783,6 +780,7 @@ impl Session {
         }
 
         let Some(variant) = variant.filter(|variant| is_supported_ask_game(variant)) else {
+            self.ignored_matches.insert(id.clone());
             return vec![
                 SessionAction::Send(format!("tell /os resign {id}")),
                 SessionAction::Log(format!(
@@ -796,6 +794,7 @@ impl Session {
         // The server already started this match; unrelated pending asks must
         // not displace it.
         if self.active_match_slots() >= self.max_matches {
+            self.ignored_matches.insert(id.clone());
             return vec![
                 SessionAction::Send(format!("tell /os resign {id}")),
                 SessionAction::Log(format!(
@@ -820,6 +819,7 @@ impl Session {
             my_colors: HashMap::new(),
             opponent: opponent_name,
             searching_games: HashMap::new(),
+            last_played_child: None,
             failed_games: HashSet::new(),
             ended_games: HashSet::new(),
         });
@@ -841,9 +841,9 @@ impl Session {
             state.my_clock,
         );
         let resync_id = resync_match_id(&id, variant.as_deref());
-        if self.spectator_matches.contains(&resync_id) {
+        if self.ignored_matches.contains(&resync_id) {
             return vec![SessionAction::Log(format!(
-                "ignoring state for spectator match {id}"
+                "ignoring state for non-current match {id}"
             ))];
         }
         let is_active = self.active_match(&id).is_some();
@@ -877,6 +877,7 @@ impl Session {
                 ))];
             }
             let Some(variant) = variant.filter(|variant| is_supported_ask_game(variant)) else {
+                self.ignored_matches.insert(resync_id);
                 return vec![
                     SessionAction::Send(format!("tell /os resign {id}")),
                     SessionAction::Log(format!(
@@ -890,6 +891,7 @@ impl Session {
             }
             let opponent_name = opponent.unwrap_or_else(|| "unknown".to_string());
             if self.active_match_slots() >= self.max_matches {
+                self.ignored_matches.insert(resync_id);
                 return vec![
                     SessionAction::Send(format!("tell /os resign {id}")),
                     SessionAction::Log(format!(
@@ -905,6 +907,7 @@ impl Session {
                 my_colors: HashMap::new(),
                 opponent: opponent_name.clone(),
                 searching_games: HashMap::new(),
+                last_played_child: None,
                 failed_games: HashSet::new(),
                 ended_games,
             });
@@ -973,6 +976,10 @@ impl Session {
             my_color: Some(my_color),
             ..state
         });
+        if board.is_game_over() {
+            self.clear_ponder_for_game(&id, &mut actions);
+            return actions;
+        }
         let cur = self
             .active_match_mut(&id)
             .expect("active match was found or recovered above");
@@ -981,7 +988,6 @@ impl Session {
             if !cur.failed_games.contains(&id) && self.ponder {
                 self.clear_ponder_for_game(&id, &mut actions);
                 self.waiting_boards.insert(id.clone(), board);
-                self.start_ready_ponders(&mut actions);
             }
             return actions;
         }
@@ -1023,12 +1029,10 @@ impl Session {
     ) -> Vec<SessionAction> {
         let resync_id = resync_match_id(&id, variant.as_deref());
         self.clear_resync_for_match(&resync_id);
-        self.spectator_matches.insert(resync_id);
-        let mut actions = vec![SessionAction::Log(format!(
+        self.ignored_matches.insert(resync_id);
+        vec![SessionAction::Log(format!(
             "ignoring state for spectator match {id}"
-        ))];
-        self.start_ready_ponders(&mut actions);
-        actions
+        ))]
     }
 
     fn on_match_state_unavailable(
@@ -1038,9 +1042,9 @@ impl Session {
         is_player: bool,
     ) -> Vec<SessionAction> {
         let resync_id = resync_match_id(&id, variant.as_deref());
-        if self.spectator_matches.contains(&resync_id) {
+        if self.ignored_matches.contains(&resync_id) {
             return vec![SessionAction::Log(format!(
-                "ignoring state for spectator match {id}"
+                "ignoring state for non-current match {id}"
             ))];
         }
         // Only our live games lose their board; a match whose role is still
@@ -1063,9 +1067,13 @@ impl Session {
                 .is_some_and(|variant| !is_supported_ask_game(variant))
         {
             self.clear_resync_for_match(&resync_id);
-            self.clear_waiting_boards_for_match(&resync_id);
             let mut actions = Vec::new();
-            self.stop_all_ponders(&mut actions);
+            if self.active_match(&id).is_some() {
+                self.clear_waiting_boards_for_match(&resync_id);
+                self.stop_all_ponders(&mut actions);
+            } else {
+                self.ignored_matches.insert(resync_id);
+            }
             actions.push(SessionAction::Send(format!("tell /os resign {id}")));
             actions.push(SessionAction::Log(format!(
                 "resigning unparseable unsupported match {id}"
@@ -1107,7 +1115,7 @@ impl Session {
         score: Option<f64>,
     ) -> Vec<SessionAction> {
         let mut actions = vec![SessionAction::EndMatch { id: id.clone() }];
-        if self.spectator_matches.remove(&id) {
+        if self.ignored_matches.remove(&id) {
             self.clear_resync_for_match(&id);
             actions.push(non_current_match_end(&id));
             return actions;
@@ -1163,7 +1171,6 @@ impl Session {
         actions.push(SessionAction::Log(format!(
             "match {id} ended vs {opponent}, result {result}"
         )));
-        self.start_ready_ponders(&mut actions);
         actions
     }
 
@@ -1196,13 +1203,17 @@ impl Session {
     }
 
     /// Takes `game_id`'s in-flight search if it is `search_id`.
-    fn take_current_search(&mut self, game_id: &str, search_id: u64) -> Option<Worker> {
+    fn take_current_search(
+        &mut self,
+        game_id: &str,
+        search_id: u64,
+    ) -> Option<(&mut ActiveMatch, Worker)> {
         let cur = self.active_match_mut(game_id)?;
-        cur.searching_games
-            .get(game_id)
-            .is_some_and(|search| search.search_id == search_id)
-            .then(|| cur.searching_games.remove(game_id))
-            .flatten()
+        if cur.searching_games.get(game_id)?.search_id != search_id {
+            return None;
+        }
+        let search = cur.searching_games.remove(game_id)?;
+        Some((cur, search))
     }
 
     fn active_match_slots(&self) -> usize {
@@ -1651,23 +1662,25 @@ mod tests {
     }
 
     #[test]
-    fn ponder_stops_before_own_search_starts() {
+    fn all_ponders_stop_before_an_own_search_starts() {
         let mut s = new_session();
         s.enable_ponder();
         enter_match(&mut s, ".5", PlayerColor::Black, "bob");
-        let _ = s.on_event(match_state(".5", PlayerColor::White, 56_000));
+        enter_match(&mut s, ".7", PlayerColor::Black, "carol");
+        s.on_event(match_state(".5", PlayerColor::White, 56_000));
+        let started = s.on_event(match_state(".7", PlayerColor::White, 56_000));
+        assert_eq!(ponder_ids(&started), [".5", ".7"]);
 
         let actions = s.on_event(match_state(".5", PlayerColor::Black, 56_000));
-        let stop = actions
+        let start = actions
             .iter()
-            .position(|a| matches!(a, SessionAction::StopPonder { game_id } if game_id == ".5"));
-        let start = actions.iter().position(
-            |a| matches!(a, SessionAction::StartSearch { game_id, .. } if game_id == ".5"),
-        );
-        assert!(
-            stop.is_some() && start.is_some() && stop < start,
-            "expected StopPonder before StartSearch, got {actions:?}"
-        );
+            .position(
+                |a| matches!(a, SessionAction::StartSearch { game_id, .. } if game_id == ".5"),
+            )
+            .unwrap();
+        for id in [".5", ".7"] {
+            assert!(actions[..start].contains(&SessionAction::StopPonder { game_id: id.into() }));
+        }
     }
 
     #[test]
@@ -1759,6 +1772,12 @@ mod tests {
             None,
         ));
         assert_eq!(ponder_ids(&actions), [".5.1"], "got {actions:?}");
+
+        enter_match(&mut s, ".7", PlayerColor::White, "carol");
+        s.on_event(match_state(".7", PlayerColor::White, 56_000));
+        s.move_ready(".7", search_id(&s, ".7"), Some(Square::F5), Duration::ZERO);
+        let actions = s.on_event(match_state(".7", PlayerColor::Black, 55_000));
+        assert_eq!(ponder_ids(&actions), [".5.1", ".7"]);
     }
 
     #[test]
@@ -1814,6 +1833,44 @@ mod tests {
             clocks: Vec::new(),
             last_move: None,
         })
+    }
+
+    #[test]
+    fn ponder_resumes_when_an_unrelated_resync_is_resolved() {
+        for resolution in [
+            match_end(".9", "aborted"),
+            match_created(".9", None),
+            match_created(".9", Some("carol")),
+            match_state_with_color(".9", PlayerColor::White, Some(PlayerColor::Black), None),
+        ] {
+            let mut s = session_with_max(1);
+            s.enable_ponder();
+            enter_match(&mut s, ".5", PlayerColor::Black, "bob");
+            let start = s.on_event(match_state(".5", PlayerColor::White, 56_000));
+            assert_eq!(ponder_ids(&start), [".5"]);
+            let stop = s.on_event(unavailable(".9", None, false));
+            assert!(stop.contains(&SessionAction::StopPonder {
+                game_id: ".5".into()
+            }));
+
+            let resumed = s.on_event(resolution);
+            assert_eq!(ponder_ids(&resumed), [".5"], "{resumed:?}");
+        }
+    }
+
+    #[test]
+    fn ponder_resumes_on_another_board_when_a_move_search_fails() {
+        let mut s = new_session();
+        s.enable_ponder();
+        enter_match(&mut s, ".5", PlayerColor::Black, "bob");
+        enter_match(&mut s, ".7", PlayerColor::White, "carol");
+        s.on_event(match_state(".7", PlayerColor::White, 56_000));
+        let waiting = s.on_event(match_state(".5", PlayerColor::White, 56_000));
+        assert!(ponder_ids(&waiting).is_empty());
+
+        let actions = s.search_failed(".7", search_id(&s, ".7"));
+        assert!(actions.contains(&send("tell /os resign .7")));
+        assert_eq!(ponder_ids(&actions), [".5"]);
     }
 
     #[test]
@@ -2231,10 +2288,49 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_unparseable_player_match_is_resigned() {
-        let mut s = session_with_max(1);
-        let actions = s.on_event(unavailable(".5", Some("10b"), true));
-        assert_eq!(actions[0], send("tell /os resign .5"));
+    fn unsupported_match_is_resigned_once_without_interrupting_other_ponders() {
+        let variant = Some("s8a");
+        let verbose = OsEvent::MatchState(MatchState {
+            id: ".7.0".into(),
+            variant: variant.map(str::to_owned),
+            opponent: Some("carol".into()),
+            board: Board::new(),
+            side_to_move: PlayerColor::Black,
+            my_color: Some(PlayerColor::Black),
+            my_clock: None,
+            clocks: Vec::new(),
+            last_move: None,
+        });
+        for (first, resigned_id) in [
+            (unavailable(".7.0", variant, true), ".7.0"),
+            (
+                match_created_with_variant(".7", Some("carol"), variant),
+                ".7",
+            ),
+            (verbose.clone(), ".7.0"),
+        ] {
+            let mut s = new_session();
+            s.enable_ponder();
+            enter_match(&mut s, ".5", PlayerColor::Black, "bob");
+            let start = s.on_event(match_state(".5", PlayerColor::White, 56_000));
+            assert_eq!(ponder_ids(&start), [".5"]);
+
+            let mut actions = s.on_event(first);
+            actions.retain(|a| !matches!(a, SessionAction::Log(_)));
+            assert_eq!(actions, [send(&format!("tell /os resign {resigned_id}"))]);
+
+            s.on_event(match_end(".7.1", "aborted"));
+            for delayed in [unavailable(".7.1", variant, true), verbose.clone()] {
+                let actions = s.on_event(delayed);
+                assert!(
+                    actions.iter().all(|a| matches!(a, SessionAction::Log(_))),
+                    "{actions:?}"
+                );
+            }
+            s.on_event(match_end(".7", "aborted"));
+            let reused = s.on_event(verbose.clone());
+            assert!(reused.contains(&send("tell /os resign .7.0")));
+        }
     }
 
     #[test]
@@ -2432,7 +2528,11 @@ mod tests {
     fn move_ready_pass_emits_tell_os_play_pass() {
         let mut s = new_session();
         enter_match(&mut s, ".5", PlayerColor::Black, "bob");
-        let _ = s.on_event(match_state(".5", PlayerColor::Black, 56_000));
+        let forced_pass = Board::from_bitboards(0xff00, 0xff);
+        let _ = s.on_event(on_board(
+            match_state(".5", PlayerColor::Black, 56_000),
+            forced_pass,
+        ));
         let actions = s.move_ready(".5", search_id(&s, ".5"), None, Duration::from_millis(1234));
         assert_eq!(actions, vec![send("tell /os play .5 PASS/0/1.234")]);
     }
@@ -2734,6 +2834,50 @@ mod tests {
     }
 
     #[test]
+    fn terminal_board_retires_search_before_match_end() {
+        let mut s = new_session();
+        enter_match(&mut s, ".5", PlayerColor::Black, "bob");
+        let _ = s.on_event(match_state(".5", PlayerColor::Black, 56_000));
+        let old = search_id(&s, ".5");
+
+        let terminal = Board::from_bitboards(u64::MAX - 1, 0);
+        let actions = s.on_event(on_board(
+            match_state(".5", PlayerColor::Black, 56_000),
+            terminal,
+        ));
+        assert!(actions.contains(&SessionAction::StopSearch {
+            game_id: ".5".to_string(),
+        }));
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, SessionAction::StartSearch { .. }))
+        );
+        assert_eq!(s.games()[".5"].state.as_ref().unwrap().board, terminal);
+        assert!(!sends_play(&s.move_ready(".5", old, None, Duration::ZERO)));
+    }
+
+    #[test]
+    fn terminal_board_stops_opponent_turn_ponder() {
+        let mut s = new_session();
+        s.enable_ponder();
+        enter_match(&mut s, ".5", PlayerColor::Black, "bob");
+        let _ = s.on_event(match_state(".5", PlayerColor::White, 56_000));
+
+        let actions = s.on_event(on_board(
+            match_state(".5", PlayerColor::White, 56_000),
+            Board::from_bitboards(u64::MAX, 0),
+        ));
+        assert_eq!(
+            actions,
+            [SessionAction::StopPonder {
+                game_id: ".5".to_string()
+            }]
+        );
+        assert!(!s.waiting_boards.contains_key(".5"));
+    }
+
+    #[test]
     fn changed_board_stops_the_search_of_the_old_board() {
         let mut s = new_session();
         enter_match(&mut s, ".5", PlayerColor::Black, "bob");
@@ -3027,6 +3171,43 @@ mod tests {
             send("tell /os resign .7")
         );
         assert_eq!(s.active_matches.len(), 1);
+        s.on_event(match_end(".5", "0.00"));
+        let delayed = s.on_event(match_state_with_color(
+            ".7",
+            PlayerColor::Black,
+            Some(PlayerColor::Black),
+            None,
+        ));
+        assert!(delayed.iter().all(|a| matches!(a, SessionAction::Log(_))));
+    }
+
+    #[test]
+    fn rejected_synchro_recovery_ignores_children_until_parent_end() {
+        let mut s = session_with_max(1);
+        enter_match(&mut s, ".6", PlayerColor::Black, "carol");
+        s.on_event(unavailable(".5.0", None, false));
+        s.on_event(match_end(".5.0", "+4.00"));
+        let rejected = s.on_event(synchro_state(
+            ".5.1",
+            PlayerColor::Black,
+            PlayerColor::White,
+        ));
+        assert!(rejected.contains(&send("tell /os resign .5.1")));
+
+        s.on_event(match_end(".6", "0.00"));
+        s.on_event(match_end(".5.1", "0.00"));
+        let compact = s.on_event(unavailable(".5.1", None, false));
+        assert!(compact.iter().all(|a| matches!(a, SessionAction::Log(_))));
+        let our_turn = || synchro_state(".5.0", PlayerColor::Black, PlayerColor::Black);
+        let delayed = s.on_event(our_turn());
+        assert!(delayed.iter().all(|a| matches!(a, SessionAction::Log(_))));
+        assert_eq!(s.reserved_match_slots(), 0);
+
+        s.on_event(match_end(".5", "0.00"));
+        let reused = s.on_event(our_turn());
+        assert!(reused.iter().any(
+            |action| matches!(action, SessionAction::StartSearch { game_id, .. } if game_id == ".5.0")
+        ));
     }
 
     #[test]

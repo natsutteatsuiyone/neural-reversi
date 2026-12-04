@@ -6,6 +6,10 @@ on:
     branches: [ main ]
     paths:
       - verification/tla/**
+      - crates/cli/src/ggs.rs
+      - crates/cli/src/ggs/connection.rs
+      - crates/cli/src/ggs/protocol.rs
+      - crates/cli/src/ggs/session.rs
       - .github/workflows/verify-tla.yml
       - crates/reversi-core/src/search.rs
       - crates/reversi-core/src/search/endgame.rs
@@ -27,6 +31,10 @@ on:
     branches: [ main ]
     paths:
       - verification/tla/**
+      - crates/cli/src/ggs.rs
+      - crates/cli/src/ggs/connection.rs
+      - crates/cli/src/ggs/protocol.rs
+      - crates/cli/src/ggs/session.rs
       - .github/workflows/verify-tla.yml
       - crates/reversi-core/src/search.rs
       - crates/reversi-core/src/search/endgame.rs

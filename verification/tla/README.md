@@ -1,12 +1,12 @@
 # TLA+ and Quint concurrency verification
 
-Bounded TLC model checks for the concurrency protocols in `crates/reversi-core`, plus a separate Quint -> TLC -> Lean witness replay suite.
+Bounded TLC model checks for the concurrency protocols in `crates/reversi-core` and GGS match play in `crates/cli`, plus a separate Quint -> TLC -> Lean witness replay suite.
 
 These models check hand-written protocol specifications under small bounds rather than the compiled Rust binary. For machine-checked Lean 4 proofs and Rust differential checks, see [`verification/lean/README.md`](../lean/README.md).
 
 ## TLA+ suites
 
-| Suite | Model | Covered `reversi-core` code | Focus |
+| Suite | Model | Covered code (engine paths relative to `crates/reversi-core/src`) | Focus |
 | --- | --- | --- | --- |
 | [`abdada-root`](abdada-root/AbdadaRoot.tla) | `AbdadaRoot.tla` | `search/endgame/abdada.rs`, `search/threading/{root_epoch.rs,thread.rs}` | Root job publication, winner readback, cancellation and counter snapshots |
 | [`abdada-root-moves`](abdada-root-moves/AbdadaRootMoves.tla) | `AbdadaRootMoves.tla` | `search/endgame/abdada.rs`, `search/root_move.rs` | Multi-PV helper mask partition, winner selection and transfer by square |
@@ -14,6 +14,11 @@ These models check hand-written protocol specifications under small bounds rathe
 | [`abdada-moves`](abdada-moves/AbdadaMoves.tla) | `AbdadaMoves.tla` | `search/pvs/abdada.rs` | Deferred eldest and siblings, PV re-search, move coverage and fail-soft bounds |
 | [`abdada-pre-leaf`](abdada-pre-leaf/AbdadaPreLeaf.tla) | `AbdadaPreLeaf.tla` | `search/pvs/pre_leaf.rs` | Pre-leaf TT move, two-move shortcut, in-place selection and indexed deferred replay |
 | [`abdada-prefill`](abdada-prefill/AbdadaPrefill.tla) | `AbdadaPrefill.tla` | `search/pvs/{abdada.rs,ancestors.rs}` | Speculative sibling unwind, publication of TT bounds and replay at the current alpha |
+| [`ggs-admission`](ggs-admission/README.md) | `GgsAdmission.tla` | `crates/cli/src/ggs/session.rs` | Offer reservations, capacity at admission, reconnect recovery, and child end notifications during resync |
+| [`ggs-play`](ggs-play/README.md) | `GgsPlay.tla` | `crates/cli/src/ggs/session.rs` | Turn ownership, search retirement, duplicate snapshots, and delayed completions after game ID reuse |
+| [`ggs-ponder`](ggs-ponder/README.md) | `GgsPonder.tla` | `crates/cli/src/ggs/session.rs` | Move-search priority, resuming eligible ponders after search or resync, and Synchro child selection |
+| [`ggs-receive`](ggs-receive/README.md) | `GgsReceive.tla` | `crates/cli/src/ggs.rs`, `crates/cli/src/ggs/{connection,protocol}.rs` | Ordering between boundary-delimited server messages and queued search completions |
+| [`ggs-synchro`](ggs-synchro/README.md) | `GgsSynchro.tla` | `crates/cli/src/ggs/session.rs` | Per-child color and command routing, sibling searches across a child end, and retirement of both searches at parent end |
 | [`thread-pool`](thread-pool/README.md) | `ThreadPool.tla` | `search/threading/{pool.rs,thread.rs}` | `ThreadPool` lifecycle, Lazy SMP to ABDADA helper handoff, and `Arc<ThreadPool>` shutdown |
 | [`stop-abort`](stop-abort/README.md) | `StopAbort.tla` | `search/stop.rs`, `search/threading/{abort.rs,pool.rs}`, `search/time_control.rs` | Scoped `StopToken` attachment, timer aborts, and wrapping `AbortState` generations |
 | [`transposition-table`](transposition-table/README.md) | `TranspositionTable.tla` | `transposition_table.rs` | Lock-free SeqLock concurrent probe, save, clear, and replacement protocol |
@@ -47,7 +52,7 @@ cargo make verify-tla                                      # runs verification/t
 Each suite can also be run directly via `python3 verification/tla/<suite>/check.py [--deep|--mutants|--mutant <name>|--all] [--workers <n>]`.
 
 [`tlc_runner.py`](tlc_runner.py) caches `tla2tools.jar` `v1.7.4` (SHA-256 pinned) under `~/.cache/tlaplus/v1.7.4/`, runs PlusCal translation (`pcal.trans`) and TLC under `target/tla/<suite>/<run>/`, and writes the full TLC log to `tlc.out`.
-[`.github/workflows/verify-tla.yml`](../../.github/workflows/verify-tla.yml) runs `verification/tla/check.py` and `verification/tla/check.py --mutants` when `verification/tla/**` or a covered `reversi-core` file changes.
+[`.github/workflows/verify-tla.yml`](../../.github/workflows/verify-tla.yml) runs `verification/tla/check.py` and `verification/tla/check.py --mutants` when `verification/tla/**` or a covered Rust file changes.
 
 ## Quint -> TLC -> Lean witness replay
 
@@ -66,5 +71,5 @@ npm exec --yes --package=@informalsystems/quint@0.34.0 -- python3 verification/t
 
 ## Maintenance
 
-Update the corresponding `.tla` model and mutant table whenever locks, atomics, generation markers, or guards change in a covered `reversi-core` file (listed in [`.github/workflows/verify-tla.yml`](../../.github/workflows/verify-tla.yml)), then rerun `cargo make verify-tla`.
+Update the corresponding `.tla` model and mutant table whenever locks, atomics, generation markers, or guards change in a covered Rust file (listed in [`.github/workflows/verify-tla.yml`](../../.github/workflows/verify-tla.yml)), then rerun `cargo make verify-tla`.
 If TLC reports a violation, inspect the trace with [`trace.py`](trace.py) and compare it against the Rust implementation before editing the model or code.
