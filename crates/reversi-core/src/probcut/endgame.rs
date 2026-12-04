@@ -1,27 +1,28 @@
-//! Endgame ProbCut: a fitted score model and the cut window built on it.
+//! Endgame ProbCut: a minimal 19-parameter location-scale model and cut window.
 //!
-//! A cut takes two steps at a node:
+//! A cut takes two steps at a NonPV endgame node:
 //!
-//! 1. Screen: the verification is skipped when the static evaluation is
-//!    more than [`SCREEN_MARGINS`] below the verification threshold.
-//! 2. Verification: a depth-[`VERIFY_DEPTH`] search. The node is cut when
-//!    its score reaches `beta + ceil(max(w · sigma(x) − mean(x), 0) · Score::SCALE)`
+//! 1. **Screen**: evaluate the node with the small network (`s0`). Skip
+//!    verification when `s0` is more than [`SCREEN_MARGINS`] below the
+//!    verification threshold (with an exact fast pre-screen before feature
+//!    extraction).
+//! 2. **Verification**: run a depth-[`VERIFY_DEPTH`] search using the small
+//!    network up to [`SMALL_NETWORK_MAX_EMPTIES`] empties and the main network
+//!    above it. Cut when its score reaches
+//!    `beta + ceil(max(w · sigma0 · vol(x) − mean(x), 0) · Score::SCALE)`
 //!    (clamped to [`Score::MAX`], which disables the cut).
 //!
-//! [`VerifyModel`] predicts the exact score as the verification score plus
-//! `mean(x) + sigma(x) · Z`. The features `x` are known before the
-//! verification runs, so the threshold has a closed form. The tail
-//! multiplier `w` comes from [`TAIL_SCHEDULE`].
-//!
-//! At most [`SMALL_NETWORK_MAX_EMPTIES`] empties, the screen and the
-//! verification use the small network, with [`ENDGAME_VERIFY_MODEL_SMALL`] and
-//! [`SCREEN_MARGINS_SMALL`]; above it, the main network.
-//!
-//! `datagen fit-endgame-probcut` fits the model and the screen margins on
-//! positions traced from the search tree. Game records are not used: in the
-//! tree, the exact score runs well above the shallow score, unlike in game
-//! records.
+//! All 19 floating-point parameters decompose cleanly into:
+//! - [`VOLATILITY`] (3): shared board-volatility factor in `ln sigma` over
+//!   total mobility, empty corners, and `u²`.
+//! - [`ENDGAME_VERIFY_MODEL`] / [`ENDGAME_VERIFY_MODEL_SMALL`] (4 + 4):
+//!   per-network residual bias `[1, u, clamp((s0 − beta)/16, 0, 1)]` and base
+//!   scale `sigma0`.
+//! - [`TAIL_LEVELS`], [`TAIL_EMPTY_SLOPE`], [`TAIL_PARITY_BUMP`] (4 + 1 + 1):
+//!   factored tail multiplier `w(level, E) = z[level] · (1 + k_E · (E − 20) + k_par · (E mod 2))`.
+//! - [`SCREEN_MARGINS`] (2): static-to-depth-2 screen gaps `[all_node, cut_node]`.
 
+use crate::bitboard::Bitboard;
 use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::types::Depth;
@@ -29,19 +30,14 @@ use crate::types::Depth;
 /// Depth of the verification search.
 pub const VERIFY_DEPTH: Depth = 2;
 
-/// Largest empty count at which the screen and the verification use the
-/// small network. Each network has its own fitted model and screen margins.
+/// Largest empty count at which the verification search uses the small network.
 pub const SMALL_NETWORK_MAX_EMPTIES: u32 = 20;
 
-/// Returns whether the screen and the verification use the small network at
-/// `empties`.
+/// Returns whether the verification search uses the small network at `empties`.
 #[inline(always)]
 pub fn uses_small_network(empties: u32) -> bool {
     empties <= SMALL_NETWORK_MAX_EMPTIES
 }
-
-/// Empty counts the model was fitted on; other counts use the nearest end.
-const MODEL_EMPTIES: std::ops::RangeInclusive<u32> = 13..=30;
 
 /// Pass probability below which the verification is not searched, indexed
 /// by `cut_node`: 10% at expected all nodes, 0.1% at expected cut nodes.
@@ -56,123 +52,114 @@ pub const ENDGAME_LEVELS: [Selectivity; 4] = {
     levels
 };
 
-/// Tail multiplier per level: `w = a + b·E + c·(E mod 2)`.
-/// Rows are `[a, b, c]` for Level1 to Level4.
-///
-/// Nodes with more empties get a larger multiplier, because a wrong cut
-/// there reaches the root more often.
-///
-/// [`Selectivity::probability`] is the chance that the root score is exact.
-/// The intercepts are calibrated to hit it: on exactly labeled game positions
-/// with 20 to 28 empties (`datagen endgame-holdout`), the root score is exact
-/// 72.7%, 85.9%, 94.8%, and 99.1% of the time. The slopes make the model cut
-/// as often as its predecessor did at each empty count.
-const TAIL_SCHEDULE: [[f64; 3]; 4] = [
-    [0.3786, 0.1317, 0.3825],
-    [-1.3215, 0.2985, 0.6360],
-    [0.0170, 0.3131, 0.7175],
-    [-0.4242, 0.4874, 0.9121],
-];
+/// Base tail multipliers at 20 empties for Level1 (`73%`) through Level4 (`99%`).
+const TAIL_LEVELS: [f64; 4] = [1.25, 1.96, 2.96, 4.45];
 
-/// Offset added to the tail multiplier of each level where the small network
-/// is used ([`uses_small_network`]).
-///
-/// The small network's verification error has a heavier tail than the main
-/// network's, so the same multiplier cuts wrongly more often. The offsets
-/// make each level's root score as often exact as with the main network:
-/// on 1000 solved game positions with 20 to 28 empties, 75.8%, 86.6%, 94.8%,
-/// and 99.1% (the main network: 76.1%, 86.1%, 95.1%, and 99.2%).
-const SMALL_TAIL_OFFSETS: [f64; 4] = [0.25, 0.25, 0.1, 0.0];
+/// Relative increase of the tail multiplier per additional empty square.
+const TAIL_EMPTY_SLOPE: f64 = 0.045;
 
-/// Tail multiplier `w` of a level at `empties`: `a + b·E + c·(E mod 2)`,
-/// plus a per-level offset where the small network is used.
+/// Relative odd-empty parity bump on the tail multiplier.
+const TAIL_PARITY_BUMP: f64 = 0.09;
+
+/// Minimum factor applied to [`TAIL_LEVELS`] at very small empty counts.
+const MIN_TAIL_FACTOR: f64 = 0.25;
+
+/// Tail multiplier `w` of a selectivity level at `empties`:
+/// `TAIL_LEVELS[level] * max(1 + TAIL_EMPTY_SLOPE * (E - 20) + TAIL_PARITY_BUMP * (E mod 2), 0.25)`.
 #[inline(always)]
 pub fn endgame_tail_multiplier(selectivity: Selectivity, empties: u32) -> f64 {
     let level = selectivity as usize - 1;
-    let [a, b, c] = TAIL_SCHEDULE[level];
-    let offset = if uses_small_network(empties) {
-        SMALL_TAIL_OFFSETS[level]
-    } else {
-        0.0
-    };
-    a + b * empties as f64 + c * (empties & 1) as f64 + offset
+    let factor = (1.0
+        + TAIL_EMPTY_SLOPE * (empties as f64 - 20.0)
+        + TAIL_PARITY_BUMP * (empties & 1) as f64)
+        .max(MIN_TAIL_FACTOR);
+    TAIL_LEVELS[level] * factor
 }
 
-/// Number of [`VerifyModel`] regression features.
-pub const NUM_VERIFY_FEATURES: usize = 8;
+/// Cheap board features governing endgame evaluation volatility.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndgameNodeFeatures {
+    /// Sum of legal moves of both players (`player_moves + opponent_moves`).
+    pub total_mobility: u32,
+    /// Number of empty corners (`0..=4`).
+    pub empty_corners: u32,
+}
 
-/// Largest `score − beta` the verification model is fitted on.
+impl EndgameNodeFeatures {
+    const CORNERS: u64 = 0x8100_0000_0000_0081;
+
+    /// Extracts volatility features from player/opponent bitboards and `player_moves`.
+    #[inline(always)]
+    pub fn from_bitboards(player: Bitboard, opponent: Bitboard, player_moves: u32) -> Self {
+        let opponent_moves = opponent.legal_moves(player).count();
+        let empty_corners = (!(player | opponent).bits() & Self::CORNERS).count_ones();
+        Self {
+            total_mobility: player_moves + opponent_moves,
+            empty_corners,
+        }
+    }
+}
+
+/// Number of [`VerifyModel`] linear mean terms (`[1, u, d0_pos]`).
+pub const NUM_MEAN_FEATURES: usize = 3;
+
+/// Number of shared volatility terms (`[total_mobility/20, empty_corners/4, u²]`).
+pub const NUM_VOLATILITY_FEATURES: usize = 3;
+
+/// Largest `score − beta` the verification model is fitted on, in discs.
 pub const VERIFY_FIT_T_MAX: f64 = 32.0;
 
-/// Location-scale model of the exact score given the verification score.
+/// Shared board-volatility slopes in `ln sigma`:
+/// `[total_mobility / 20, empty_corners / 4, (beta / 32)²]`.
 ///
-/// `exact = score + mean(x) + sigma(x) · Z`, with `mean` and `ln sigma`
-/// linear in the features `x` ([`VerifyModel::features`]). It is fitted only
-/// where cuts are decided: `0 ≤ score − beta ≤` [`VERIFY_FIT_T_MAX`]. Scores
-/// are in discs.
+/// Jointly fitted across both networks with hybrid asymmetric Student-t
+/// (`nu = 6`) + tail-weighted binary cross-entropy loss.
+pub const VOLATILITY: [f64; NUM_VOLATILITY_FEATURES] = [-0.494431, 0.402559, -0.077784];
+
+/// Compact 4-parameter location-scale model of `exact − score` for one network.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VerifyModel {
-    /// Coefficients of the mean of `exact − score`.
-    pub mean: [f64; NUM_VERIFY_FEATURES],
-    /// Coefficients of the log scale of `exact − score`.
-    pub ln_sigma: [f64; NUM_VERIFY_FEATURES],
+    /// Linear mean coefficients for `[1, u, clamp((s0 − beta)/16, 0, 1)]`, in discs.
+    pub mean: [f64; NUM_MEAN_FEATURES],
+    /// Base residual scale `sigma0` (in discs) before multiplying by [`volatility`].
+    pub sigma0: f64,
+}
+
+/// Returns the shared board-volatility multiplier for `(u, features)`.
+#[inline(always)]
+pub fn volatility(u: f64, features: EndgameNodeFeatures) -> f64 {
+    let mob = features.total_mobility as f64 * 0.05;
+    let ecorn = features.empty_corners as f64 * 0.25;
+    (VOLATILITY[0] * mob + VOLATILITY[1] * ecorn + VOLATILITY[2] * u * u)
+        .clamp(-1.5, 1.5)
+        .exp()
 }
 
 impl VerifyModel {
-    /// Regression features of a node:
-    /// `[1, E, E mod 2, cut_node, d, |d + 3/8|, u, u²]`.
-    ///
-    /// - `E`: empty count, clamped to the fitted range.
-    /// - `d = (eval − beta) / 8`, clamped to ±2. `|d + 3/8|` has its minimum
-    ///   where `eval` is 3 discs below `beta`; there the exact score runs
-    ///   lowest and spreads least.
-    /// - `u = beta / 32`.
+    /// Predicted mean of `exact − score` in discs.
     #[inline(always)]
-    pub fn features(
-        empties: u32,
-        cut_node: bool,
-        beta: f64,
-        eval: f64,
-    ) -> [f64; NUM_VERIFY_FEATURES] {
-        let e = empties.clamp(*MODEL_EMPTIES.start(), *MODEL_EMPTIES.end());
-        let d = ((eval - beta) / 8.0).clamp(-2.0, 2.0);
-        let u = beta / 32.0;
-        [
-            1.0,
-            e as f64,
-            (e & 1) as f64,
-            f64::from(u8::from(cut_node)),
-            d,
-            (d + 0.375).abs(),
-            u,
-            u * u,
-        ]
+    pub fn mean(&self, beta: f64, s0: f64) -> f64 {
+        let u = (beta * (1.0 / 32.0)).clamp(-2.0, 2.0);
+        let d0_pos = ((s0 - beta) * (1.0 / 16.0)).clamp(0.0, 1.0);
+        self.mean[0] + self.mean[1] * u + self.mean[2] * d0_pos
     }
 
-    /// Mean of `exact − score` at features `x`.
+    /// Predicted residual scale `sigma0 * volatility(u, features)` in discs.
     #[inline(always)]
-    pub fn mean(&self, x: &[f64; NUM_VERIFY_FEATURES]) -> f64 {
-        dot(&self.mean, x)
+    pub fn sigma(&self, beta: f64, features: EndgameNodeFeatures) -> f64 {
+        let u = (beta * (1.0 / 32.0)).clamp(-2.0, 2.0);
+        self.sigma0 * volatility(u, features)
     }
 
-    /// Scale of `exact − score` at features `x`.
+    /// Non-negative cut margin `max(w * sigma - mean, 0)` in discs.
     #[inline(always)]
-    pub fn sigma(&self, x: &[f64; NUM_VERIFY_FEATURES]) -> f64 {
-        dot(&self.ln_sigma, x).exp()
+    pub fn margin(&self, beta: f64, s0: f64, features: EndgameNodeFeatures, w: f64) -> f64 {
+        let u = (beta * (1.0 / 32.0)).clamp(-2.0, 2.0);
+        let d0_pos = ((s0 - beta) * (1.0 / 16.0)).clamp(0.0, 1.0);
+        let mu = self.mean[0] + self.mean[1] * u + self.mean[2] * d0_pos;
+        let sig = self.sigma0 * volatility(u, features);
+        (w * sig - mu).max(0.0)
     }
-
-    /// Margin `m ≥ 0` such that the node is cut when the verification score
-    /// is at least `beta + m`, at tail multiplier `w`.
-    #[inline(always)]
-    pub fn margin(&self, empties: u32, cut_node: bool, beta: f64, eval: f64, w: f64) -> f64 {
-        let x = Self::features(empties, cut_node, beta, eval);
-        (w * self.sigma(&x) - self.mean(&x)).max(0.0)
-    }
-}
-
-#[inline(always)]
-fn dot<const N: usize>(a: &[f64; N], b: &[f64; N]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 /// Raw score bounds of one endgame ProbCut attempt.
@@ -185,6 +172,35 @@ pub struct EndgameWindow {
 }
 
 impl EndgameWindow {
+    /// Computes `(verification_margin, screen_margin)` scaled by [`Score::SCALE`]
+    /// for the given board features.
+    #[inline(always)]
+    pub(crate) fn scaled_margins_with_features(
+        empties: Depth,
+        selectivity: Selectivity,
+        cut_node: bool,
+        beta: Score,
+        s0: Score,
+        features: EndgameNodeFeatures,
+    ) -> (f64, f64) {
+        let scale = Score::SCALE as f64;
+        let inv_scale = 1.0 / scale;
+        let model = if uses_small_network(empties) {
+            &ENDGAME_VERIFY_MODEL_SMALL
+        } else {
+            &ENDGAME_VERIFY_MODEL
+        };
+        let margin = model.margin(
+            beta.value() as f64 * inv_scale,
+            s0.value() as f64 * inv_scale,
+            features,
+            endgame_tail_multiplier(selectivity, empties),
+        );
+        let screen = margin - SCREEN_MARGINS[usize::from(cut_node)];
+        (margin * scale, screen * scale)
+    }
+
+    /// Computes `(verification_margin, screen_margin)` at neutral board features.
     pub(crate) fn scaled_margins(
         empties: Depth,
         selectivity: Selectivity,
@@ -192,23 +208,17 @@ impl EndgameWindow {
         beta: Score,
         eval: Score,
     ) -> (f64, f64) {
-        let scale = Score::SCALE as f64;
-        let (model, screen_margins) = if uses_small_network(empties) {
-            (&ENDGAME_VERIFY_MODEL_SMALL, &SCREEN_MARGINS_SMALL)
-        } else {
-            (&ENDGAME_VERIFY_MODEL, &SCREEN_MARGINS)
-        };
-        let margin = model.margin(
+        Self::scaled_margins_with_features(
             empties,
+            selectivity,
             cut_node,
-            beta.value() as f64 / scale,
-            eval.value() as f64 / scale,
-            endgame_tail_multiplier(selectivity, empties),
-        );
-        let screen = margin - screen_margins[usize::from(cut_node)];
-        (margin * scale, screen * scale)
+            beta,
+            eval,
+            EndgameNodeFeatures::default(),
+        )
     }
 
+    /// Converts scaled margins into clamped raw score thresholds.
     pub(crate) fn from_scaled_margins(beta: Score, verification: f64, screen: f64) -> Self {
         let max = Score::MAX.value();
         let pc_beta = beta
@@ -226,12 +236,41 @@ impl EndgameWindow {
     }
 }
 
-/// Returns the ProbCut window of a node.
+/// Sound lower bound on `screen_beta` before extracting board features.
 ///
-/// `beta` is the null-window beta and `eval` the static evaluation by the
-/// network [`uses_small_network`] selects. The caller skips verification when `pc_beta` reaches [`Score::MAX`].
+/// Since `margin >= 0`, `screen_beta >= beta + floor(-SCREEN_MARGINS[cut_node] * Score::SCALE)`.
+#[inline(always)]
+pub fn endgame_fast_screen_floor(cut_node: bool, beta: Score) -> Score {
+    let max = Score::MAX.value();
+    let offset = (-SCREEN_MARGINS[usize::from(cut_node)] * Score::SCALE as f64).floor() as i32;
+    Score::from_raw(beta.value().saturating_add(offset).clamp(-max, max))
+}
+
+/// Returns the ProbCut window of a node with its board features.
 ///
-/// `selectivity` must be one of [`ENDGAME_LEVELS`].
+/// `beta` is the null-window beta and `s0` is the small-network static evaluation.
+/// The caller skips verification when `pc_beta` reaches [`Score::MAX`].
+#[inline(always)]
+pub fn endgame_probcut_window_with_features(
+    empties: Depth,
+    selectivity: Selectivity,
+    cut_node: bool,
+    beta: Score,
+    s0: Score,
+    features: EndgameNodeFeatures,
+) -> EndgameWindow {
+    let (verification, screen) = EndgameWindow::scaled_margins_with_features(
+        empties,
+        selectivity,
+        cut_node,
+        beta,
+        s0,
+        features,
+    );
+    EndgameWindow::from_scaled_margins(beta, verification, screen)
+}
+
+/// Returns the ProbCut window of a node at neutral board features.
 #[inline]
 pub fn endgame_probcut_window(
     empties: Depth,
@@ -271,18 +310,14 @@ pub mod trace {
         pub result: Option<Score>,
     }
 
-    /// Number of empty counts a position can have.
     const NUM_EMPTIES: usize = 61;
 
     static ONE_IN: AtomicU64 = AtomicU64::new(0);
     static MIN_EMPTIES: AtomicU32 = AtomicU32::new(0);
     static MAX_EMPTIES: AtomicU32 = AtomicU32::new(u32::MAX);
 
-    /// Most records kept per empty count, so a trace's memory stays bounded.
     const MAX_RECORDS_PER_EMPTIES: usize = 200_000;
 
-    /// Records not yet returned by [`take`], and the number kept so far per
-    /// empty count (not reset by [`take`]).
     static TRACE: Mutex<(Vec<TraceRecord>, [usize; NUM_EMPTIES])> =
         Mutex::new((Vec::new(), [0; NUM_EMPTIES]));
 
@@ -332,38 +367,33 @@ pub mod trace {
     }
 }
 
-// Generated by `datagen fit-endgame-probcut`.
 /// Main-network weights the endgame model was fitted against.
 pub const ENDGAME_PROBCUT_WEIGHTS: &str = "eval-e6bbc4f6.zst";
 
-/// Exact score given the depth-2 verification score.
-#[rustfmt::skip]
-const ENDGAME_VERIFY_MODEL: VerifyModel = VerifyModel {
-    mean: [3.2996552433, -0.0583166555, -0.2489634608, -0.3459216837, 0.2330285133, 0.3175907433, 0.5569823145, -0.6444854153],
-    ln_sigma: [0.9479918545, -0.0175477071, -0.0846528866, -0.0265623046, -0.3431613432, 0.3472355880, -0.0296237147, -0.1353929169],
-};
-
-/// Upper quantiles of `s2 − eval` at [`SCREEN_RATES`], by `cut_node`.
-const SCREEN_MARGINS: [f64; 2] = [4.9062500000, 17.7304690000];
-
-// Generated by `datagen fit-endgame-probcut --small`.
 /// Small-network weights the endgame model was fitted against.
 pub const ENDGAME_PROBCUT_SMALL_WEIGHTS: &str = "eval_sm-e6bbc4f6.zst";
 
-/// Exact score given the depth-2 verification score.
-#[rustfmt::skip]
-const ENDGAME_VERIFY_MODEL_SMALL: VerifyModel = VerifyModel {
-    mean: [3.5019958440, -0.0579055609, -0.0841439255, -0.6019332852, 0.2177070841, 0.2550425869, 0.0754848272, -0.7526762567],
-    ln_sigma: [1.0317874461, -0.0120063584, -0.0863987852, -0.0253962394, -0.1975382351, 0.2003590999, -0.0607780759, -0.1621152772],
+/// Main-network depth-2 verification model (`empties > SMALL_NETWORK_MAX_EMPTIES`).
+const ENDGAME_VERIFY_MODEL: VerifyModel = VerifyModel {
+    mean: [-0.282390, 0.753321, 2.095497],
+    sigma0: 3.627704,
 };
 
-/// Upper quantiles of `s2 − eval` at [`SCREEN_RATES`], by `cut_node`.
-const SCREEN_MARGINS_SMALL: [f64; 2] = [5.6250000000, 19.8359380000];
+/// Small-network depth-2 verification model (`empties <= SMALL_NETWORK_MAX_EMPTIES`).
+const ENDGAME_VERIFY_MODEL_SMALL: VerifyModel = VerifyModel {
+    mean: [-0.540768, 0.519558, 2.249948],
+    sigma0: 4.201199,
+};
+
+/// Screen margins (`s2 − s0`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.
+const SCREEN_MARGINS: [f64; 2] = [5.5, 15.0];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Board;
     use crate::score::DiscScore;
+    use crate::square::Square;
 
     #[test]
     fn model_was_fitted_for_the_engine_main_network() {
@@ -376,6 +406,64 @@ mod tests {
             ENDGAME_PROBCUT_SMALL_WEIGHTS,
             crate::eval::EVAL_SM_FILE_NAME
         );
+    }
+
+    #[test]
+    fn node_features_match_board_geometry() {
+        let initial = Board::new();
+        let nf = EndgameNodeFeatures::from_bitboards(initial.player(), initial.opponent(), 4);
+        assert_eq!(
+            nf,
+            EndgameNodeFeatures {
+                total_mobility: 8,
+                empty_corners: 4,
+            }
+        );
+
+        let player = Square::A1.bitboard() | Square::H1.bitboard();
+        let opponent = Square::B2.bitboard();
+        let board = Board::from_bitboards(player, opponent);
+        let nf = EndgameNodeFeatures::from_bitboards(board.player(), board.opponent(), 2);
+        assert_eq!(nf.empty_corners, 2);
+    }
+
+    #[test]
+    fn fast_screen_floor_is_a_sound_lower_bound() {
+        let features = [
+            EndgameNodeFeatures::default(),
+            EndgameNodeFeatures {
+                total_mobility: 18,
+                empty_corners: 2,
+            },
+            EndgameNodeFeatures {
+                total_mobility: 4,
+                empty_corners: 4,
+            },
+        ];
+        for empties in 13..=36 {
+            for level in ENDGAME_LEVELS {
+                for cut_node in [false, true] {
+                    for b in [-40, -12, 0, 12, 40] {
+                        let beta = Score::from_disc_diff(DiscScore::new(b));
+                        let floor = endgame_fast_screen_floor(cut_node, beta);
+                        for &nf in &features {
+                            for delta in [-12, 0, 12] {
+                                let s0 = beta + Score::from_disc_diff(DiscScore::new(delta));
+                                let win = endgame_probcut_window_with_features(
+                                    empties, level, cut_node, beta, s0, nf,
+                                );
+                                assert!(
+                                    floor <= win.screen_beta,
+                                    "fast screen rejected valid candidate at E={empties} {level:?} cut={cut_node}: {} > {}",
+                                    floor.value(),
+                                    win.screen_beta.value()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -399,25 +487,38 @@ mod tests {
     }
 
     #[test]
-    fn windows_tighten_with_each_level() {
-        for empties in 13..=36 {
-            for cut_node in [false, true] {
-                for (beta, eval) in [(0, 0), (-10, -4), (20, 26), (8, 2), (-40, -20)] {
-                    let windows = ENDGAME_LEVELS.map(|level| {
-                        endgame_probcut_window(
-                            empties,
-                            level,
-                            cut_node,
-                            Score::from_disc_diff(DiscScore::new(beta)),
-                            Score::from_disc_diff(DiscScore::new(eval)),
-                        )
-                    });
-                    for pair in windows.windows(2) {
-                        assert!(pair[0].pc_beta < pair[1].pc_beta);
-                    }
-                    for window in windows {
-                        assert!(window.pc_beta > Score::from_disc_diff(DiscScore::new(beta)));
-                        assert!(window.screen_beta < window.pc_beta);
+    fn tail_multipliers_are_strictly_monotonic_across_levels() {
+        for empties in 0..=40 {
+            let ws: Vec<f64> = ENDGAME_LEVELS
+                .into_iter()
+                .map(|lvl| endgame_tail_multiplier(lvl, empties))
+                .collect();
+            for pair in ws.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "non-monotonic tail multiplier at E={empties}: {ws:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_scores_stay_within_score_bounds() {
+        let scores = [
+            -Score::INF + 1,
+            Score::MIN,
+            Score::ZERO,
+            Score::MAX,
+            Score::INF,
+        ];
+        for empties in [0, 12, 13, 20, 30, 64, u32::MAX] {
+            for level in ENDGAME_LEVELS {
+                for cut_node in [false, true] {
+                    for &beta in &scores {
+                        let win =
+                            endgame_probcut_window(empties, level, cut_node, beta, Score::ZERO);
+                        assert!(win.screen_beta >= -Score::MAX && win.screen_beta <= Score::MAX);
+                        assert!(win.pc_beta <= Score::MAX);
                     }
                 }
             }

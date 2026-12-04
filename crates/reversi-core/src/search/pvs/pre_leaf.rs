@@ -17,7 +17,7 @@ use crate::search::node_type::NonPV;
 use crate::search::strategy::{EndGameStrategy, SearchStrategy};
 use crate::search::threading::{Claim, FreshClaim, Thread};
 use crate::square::Square;
-use crate::transposition_table::{Bound, TTSlot, TranspositionTable};
+use crate::transposition_table::{Bound, TTEntryData, TTSlot, TranspositionTable};
 
 use super::abdada::{
     DeferredMoves, EldestClaim, SELECTIVE_CUT_DEFER_MAX_DEPTH, claim_or_wait_single_leaf,
@@ -164,6 +164,7 @@ pub(super) fn search_pre_leaf(
     frame: NodeFrame<'_>,
     alpha: Score,
     move_list: &MoveList,
+    tt_data: Option<TTEntryData>,
     tt_move: Option<Square>,
     tt_slot: TTSlot<'_>,
     tt_pv: bool,
@@ -200,9 +201,15 @@ pub(super) fn search_pre_leaf(
 
     if ctx.selectivity.is_enabled() && frame.depth >= EndGameStrategy::MIN_PROBCUT_DEPTH {
         ctx.stats.increment_probcut_attempt();
-        if let Some(score) =
-            endgame::try_probcut(ctx, frame.board, frame.depth, frame.beta, frame.cut_node)
-        {
+        if let Some(score) = endgame::try_probcut(
+            ctx,
+            frame.board,
+            frame.depth,
+            frame.beta,
+            frame.cut_node,
+            move_list,
+            tt_data,
+        ) {
             ctx.stats.increment_probcut_cut();
             if thread.is_parallel_pool() {
                 ctx.tt.store(

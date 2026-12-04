@@ -14,7 +14,7 @@ fn empty_fit_exits_with_an_input_error_without_panicking() {
         &path,
         format!(
             "# weights={EVAL_FILE_NAME},{EVAL_SM_FILE_NAME}\n\
-             game,empties,s0,s{VERIFY_DEPTH},exact,beta,selectivity,cut_node,engine_cut,replayed_cut\n"
+             game,empties,s0,s{VERIFY_DEPTH},exact,beta,selectivity,cut_node,total_mobility,empty_corners,engine_cut,replayed_cut\n"
         ),
     )
     .unwrap();

@@ -34,7 +34,7 @@ use lazy_smp::{Helpers, vote_best};
 /// Depth threshold for switching iteration step from +2 to +1.
 const DEPTH_STEP_THRESHOLD: Depth = 10;
 /// Square-value tiers (18, 16, ..., 0) used to search depth-1 moves from strongest to weakest.
-const DEPTH1_MOVE_ORDER_MASKS: [Bitboard; 10] = [
+pub(in crate::search) const DEPTH1_MOVE_ORDER_MASKS: [Bitboard; 10] = [
     Bitboard::new(0x8100_0000_0000_0081),
     Bitboard::new(0x2400_8100_0081_0024),
     Bitboard::new(0x0000_2400_0024_0000),

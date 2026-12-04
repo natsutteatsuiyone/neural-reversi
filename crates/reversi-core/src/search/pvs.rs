@@ -213,6 +213,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
                 frame,
                 alpha,
                 &move_list,
+                tt_probe_result.data(),
                 tt_move,
                 tt_probe_result.slot(),
                 tt_pv,
@@ -248,9 +249,17 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     // ProbCut
     if !NT::PV_NODE && frame.depth >= SS::MIN_PROBCUT_DEPTH {
         ctx.stats.increment_probcut_attempt();
-        if let Some(score) =
-            SS::try_probcut(ctx, board, frame.depth, beta, cut_node, static_eval, thread)
-        {
+        if let Some(score) = SS::try_probcut(
+            ctx,
+            board,
+            frame.depth,
+            beta,
+            cut_node,
+            static_eval,
+            &move_list,
+            tt_probe_result.data(),
+            thread,
+        ) {
             ctx.stats.increment_probcut_cut();
             // Without the entry every thread that reaches this node repeats
             // the ProbCut search.

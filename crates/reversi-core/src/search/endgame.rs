@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::eval::EvalMode;
+use crate::constants::INITIAL_EMPTY_COUNT;
+use crate::eval::{Eval, EvalMode};
 use crate::flip;
 use crate::legal_moves::LegalMoves;
+use crate::move_list::MoveList;
 use crate::probcut;
 use crate::probcut::Selectivity;
 use crate::score::{DISC_SCORE_INF, DISC_SCORE_MAX};
@@ -30,7 +32,7 @@ use crate::search::time_control::{TimeManager, record_abort};
 use crate::search::{SearchProgress, SearchTask, midgame};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
-use crate::transposition_table::{Bound, TTSlot};
+use crate::transposition_table::{Bound, TTEntryData, TTSlot};
 use crate::types::Depth;
 
 #[cfg(test)]
@@ -365,17 +367,21 @@ pub fn try_probcut(
     depth: Depth,
     beta: Score,
     cut_node: bool,
+    move_list: &MoveList,
+    tt_data: Option<TTEntryData>,
 ) -> Option<Score> {
     if !ctx.selectivity.is_enabled() {
         return None;
     }
-    // The rest of the endgame search stays on the small network.
-    ctx.eval_mode = if probcut::uses_small_network(depth) {
-        EvalMode::Small
+    let skip_fail_high = tt_data.is_some_and(|tt| {
+        tt.is_endgame() && tt.depth() >= depth && tt.bound() == Bound::Upper && tt.score() < beta
+    });
+    let result = if skip_fail_high {
+        None
     } else {
-        EvalMode::Main
+        let tt_move = tt_data.and_then(|tt| tt.best_move());
+        probcut_decision(ctx, board, depth, beta, cut_node, move_list, tt_move)
     };
-    let result = probcut_decision(ctx, board, depth, beta, cut_node);
     ctx.eval_mode = EvalMode::Small;
     #[cfg(feature = "probcut-trace")]
     probcut::trace::record(board, beta, ctx.selectivity, cut_node, result);
@@ -388,18 +394,146 @@ fn probcut_decision(
     depth: Depth,
     beta: Score,
     cut_node: bool,
+    move_list: &MoveList,
+    tt_move: Option<Square>,
 ) -> Option<Score> {
-    let eval = midgame::evaluate(ctx, board);
-    let window = probcut::endgame_probcut_window(depth, ctx.selectivity, cut_node, beta, eval);
-    let pc_beta = window.pc_beta;
-    if pc_beta >= Score::MAX || eval < window.screen_beta {
+    ctx.eval_mode = EvalMode::Small;
+    let s0 = midgame::evaluate(ctx, board);
+    if s0 < probcut::endgame_fast_screen_floor(cut_node, beta) {
         return None;
     }
 
-    const _: () = assert!(probcut::VERIFY_DEPTH == 2);
-    let score = midgame::evaluate_depth2(ctx, board, pc_beta - 1, pc_beta);
+    let nf = probcut::EndgameNodeFeatures::from_bitboards(
+        board.player(),
+        board.opponent(),
+        move_list.count() as u32,
+    );
+    let window = probcut::endgame_probcut_window_with_features(
+        depth,
+        ctx.selectivity,
+        cut_node,
+        beta,
+        s0,
+        nf,
+    );
+    let pc_beta = window.pc_beta;
+    if pc_beta >= Score::MAX || s0 < window.screen_beta {
+        return None;
+    }
 
+    ctx.eval_mode = if probcut::uses_small_network(depth) {
+        EvalMode::Small
+    } else {
+        EvalMode::Main
+    };
+
+    const _: () = assert!(probcut::VERIFY_DEPTH == 2);
+    let score = verify_depth2(ctx, board, pc_beta - 1, pc_beta, move_list, tt_move);
     (score >= pc_beta).then_some(beta)
+}
+
+#[inline]
+fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Score) -> Score {
+    let moves = board.legal_moves();
+    if moves.is_empty() {
+        let next = board.switch_players();
+        if next.has_legal_moves() {
+            ctx.update_pass();
+            let score = -verify_depth1(ctx, &next, -beta, -alpha);
+            ctx.undo_pass();
+            return score;
+        }
+        return board.solve(ctx.n_empties);
+    }
+
+    let child_ply = ctx.ply() + 1;
+    let use_small =
+        child_ply < INITIAL_EMPTY_COUNT && !Eval::should_use_main_network(ctx.eval_mode, child_ply);
+    let mut best_score = -Score::INF;
+
+    for &mask in &midgame::DEPTH1_MOVE_ORDER_MASKS {
+        for sq in (moves & mask).iter() {
+            let flipped = flip::flip(sq, board.player(), board.opponent());
+            if flipped == board.opponent() {
+                return Score::MAX;
+            }
+            let score = if use_small {
+                -ctx.evaluate_child_small(sq, flipped)
+            } else {
+                let next = board.make_move_with_flipped(flipped, sq);
+                if child_ply == INITIAL_EMPTY_COUNT {
+                    -next.final_score()
+                } else {
+                    let cache_key = ctx.prefetch_eval_cache(&next);
+                    ctx.update(sq, flipped);
+                    let s = -ctx.evaluate_main_with_key(&next, cache_key);
+                    ctx.undo();
+                    s
+                }
+            };
+            if score >= beta {
+                return score;
+            }
+            best_score = best_score.max(score);
+        }
+    }
+    best_score
+}
+
+/// Depth-2 verification search reusing the caller's `root_moves` and trying `tt_move` first.
+fn verify_depth2(
+    ctx: &mut SearchContext,
+    board: &Board,
+    mut alpha: Score,
+    beta: Score,
+    root_moves: &MoveList,
+    tt_move: Option<Square>,
+) -> Score {
+    if root_moves.wipeout_move().is_some() {
+        return Score::MAX;
+    }
+
+    let mut best_score = -Score::INF;
+    let mut tried_tt = None;
+
+    if let Some(tt_sq) = tt_move
+        && let Some(mv) = root_moves.iter().find(|m| m.sq == tt_sq)
+    {
+        let next = board.make_move_with_flipped(mv.flipped, mv.sq);
+        ctx.update(mv.sq, mv.flipped);
+        let score = -verify_depth1(ctx, &next, -beta, -alpha);
+        ctx.undo();
+        if score >= beta {
+            return score;
+        }
+        best_score = score;
+        alpha = alpha.max(score);
+        tried_tt = Some(tt_sq);
+        if root_moves.count() == 1 {
+            return best_score;
+        }
+    }
+
+    let mut move_list = root_moves.clone();
+    if move_list.count() >= 2 {
+        move_list.evaluate_moves_fast(ctx, board, tt_move);
+    }
+
+    for mv in move_list.best_first_iter() {
+        if Some(mv.sq) == tried_tt {
+            continue;
+        }
+        let next = board.make_move_with_flipped(mv.flipped, mv.sq);
+        ctx.update(mv.sq, mv.flipped);
+        let score = -verify_depth1(ctx, &next, -beta, -alpha);
+        ctx.undo();
+        if score >= beta {
+            return score;
+        }
+        best_score = best_score.max(score);
+        alpha = alpha.max(score);
+    }
+    best_score
 }
 
 /// Tells a null-window search to abandon its result.
@@ -1563,5 +1697,53 @@ mod tests {
         root_epoch.finish(epoch);
         assert!(stop.should_stop());
         assert!(!NeverStop.should_stop());
+    }
+
+    #[test]
+    fn verify_depth1_and_depth2_match_midgame_reference() {
+        use crate::player_color::PlayerColor;
+        use crate::transposition_table::TranspositionTable;
+
+        let board = Board::from_string(
+            "---OOX---OOOOXX--OOXOOX--OXXXOXX-OOXOOXX-OXXXXOX--OOOOXX--------",
+            PlayerColor::Black,
+        )
+        .unwrap();
+        let moves = board.legal_moves().non_empty().unwrap();
+        let move_list = MoveList::with_at_least_one_move(&board, moves);
+        assert!(move_list.count() >= 2);
+        let tt = TranspositionTable::new(0);
+        let eval = Eval::shared_for_tests();
+
+        for mode in [EvalMode::Small, EvalMode::Main] {
+            let mut ctx = SearchContext::new(
+                &board,
+                Selectivity::Level4,
+                RootMoves::new(&board),
+                &tt,
+                &eval,
+            );
+            ctx.eval_mode = mode;
+
+            let ref1 = midgame::evaluate_depth1(&mut ctx, &board, -Score::INF, Score::INF);
+            let got1 = verify_depth1(&mut ctx, &board, -Score::INF, Score::INF);
+            assert_eq!(got1, ref1, "verify_depth1 mismatch for {mode:?}");
+
+            let ref2 = midgame::evaluate_depth2(&mut ctx, &board, -Score::INF, Score::INF);
+            let got2 = verify_depth2(&mut ctx, &board, -Score::INF, Score::INF, &move_list, None);
+            assert_eq!(got2, ref2, "verify_depth2 mismatch for {mode:?}");
+
+            for mv in move_list.iter() {
+                let with_tt = verify_depth2(
+                    &mut ctx,
+                    &board,
+                    -Score::INF,
+                    Score::INF,
+                    &move_list,
+                    Some(mv.sq),
+                );
+                assert_eq!(with_tt, ref2, "verify_depth2 tt_move={:?} mismatch", mv.sq);
+            }
+        }
     }
 }

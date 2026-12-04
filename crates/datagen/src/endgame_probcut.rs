@@ -20,7 +20,7 @@ use reversi_core::{
     board::Board,
     eval::{EVAL_FILE_NAME, EVAL_SM_FILE_NAME},
     player_color::PlayerColor,
-    probcut::VERIFY_DEPTH,
+    probcut::{EndgameNodeFeatures, VERIFY_DEPTH},
     square::Square,
 };
 #[cfg(feature = "trace")]
@@ -56,13 +56,14 @@ const SEARCH_TT_MB: usize = 1024;
 pub(crate) struct TraceRow {
     pub game: u64,
     pub empties: u32,
-    /// Static evaluation.
+    /// Small-network static evaluation (`s0`).
     pub eval: f64,
-    /// Verification score.
+    /// Verification score (`s2`).
     pub score: f64,
     pub exact: f64,
     pub beta: f64,
     pub cut_node: bool,
+    pub features: EndgameNodeFeatures,
 }
 
 #[cfg(any(feature = "trace", test))]
@@ -75,6 +76,7 @@ struct TraceWriteRow {
     beta: Score,
     selectivity: Selectivity,
     cut_node: bool,
+    features: EndgameNodeFeatures,
     engine_cut: bool,
     replayed_cut: bool,
 }
@@ -104,7 +106,7 @@ impl<W: Write> EndgameTraceCsvWriter<W> {
     fn write_row(&mut self, row: &TraceWriteRow) -> std::io::Result<()> {
         writeln!(
             self.writer,
-            "{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{}",
             row.game,
             row.empties,
             row.eval.to_disc_diff_f32(),
@@ -113,6 +115,8 @@ impl<W: Write> EndgameTraceCsvWriter<W> {
             row.beta.to_disc_diff_f32(),
             row.selectivity.as_u8(),
             u8::from(row.cut_node),
+            row.features.total_mobility,
+            row.features.empty_corners,
             u8::from(row.engine_cut),
             u8::from(row.replayed_cut),
         )
@@ -154,7 +158,7 @@ fn engine_weights() -> String {
 
 fn trace_header() -> String {
     format!(
-        "game,empties,s0,s{VERIFY_DEPTH},exact,beta,selectivity,cut_node,engine_cut,replayed_cut"
+        "game,empties,s0,s{VERIFY_DEPTH},exact,beta,selectivity,cut_node,total_mobility,empty_corners,engine_cut,replayed_cut"
     )
 }
 
@@ -295,8 +299,8 @@ fn parse_flag(value: &str, name: &str, line_number: usize) -> anyhow::Result<boo
 fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<TraceRow> {
     let fields: Vec<&str> = line.split(',').collect();
     anyhow::ensure!(
-        fields.len() == 10,
-        "line {line_number}: expected 10 columns, got {}",
+        fields.len() == 12,
+        "line {line_number}: expected 12 columns, got {}",
         fields.len()
     );
     let parse_f64 = |index: usize, name: &str| -> anyhow::Result<f64> {
@@ -309,13 +313,16 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<TraceRow> {
         );
         Ok(value)
     };
+    let parse_u32 = |index: usize, name: &str| -> anyhow::Result<u32> {
+        fields[index]
+            .parse()
+            .with_context(|| format!("line {line_number}: bad field {index} ({name})"))
+    };
 
     let game: u64 = fields[0]
         .parse()
         .with_context(|| format!("line {line_number}: bad field 0 (game)"))?;
-    let empties: u32 = fields[1]
-        .parse()
-        .with_context(|| format!("line {line_number}: bad field 1 (empties)"))?;
+    let empties = parse_u32(1, "empties")?;
     let eval = parse_f64(2, "s0")?;
     let score = parse_f64(3, "verify_score")?;
     let exact = parse_f64(4, "exact")?;
@@ -324,8 +331,12 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<TraceRow> {
         .parse()
         .with_context(|| format!("line {line_number}: bad field 6 (selectivity)"))?;
     let cut_node = parse_flag(fields[7], "cut_node", line_number)?;
-    let _engine_cut = parse_flag(fields[8], "engine_cut", line_number)?;
-    let _replayed_cut = parse_flag(fields[9], "replayed_cut", line_number)?;
+    let features = EndgameNodeFeatures {
+        total_mobility: parse_u32(8, "total_mobility")?,
+        empty_corners: parse_u32(9, "empty_corners")?,
+    };
+    let _engine_cut = parse_flag(fields[10], "engine_cut", line_number)?;
+    let _replayed_cut = parse_flag(fields[11], "replayed_cut", line_number)?;
 
     Ok(TraceRow {
         game,
@@ -335,22 +346,20 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<TraceRow> {
         exact,
         beta,
         cut_node,
+        features,
     })
 }
 
-/// Returns `([static evaluation, verification score], exact score)` of `board`.
-///
-/// The first two are computed as endgame ProbCut sees them: the network
-/// [`uses_small_network`] selects, no selective pruning.
+/// Returns `([small-net static evaluation, verification score], exact score)` of `board`.
 #[cfg(feature = "trace")]
 fn label(engine: &Engine, search: GameId, board: &Board) -> ([Score; 2], i32) {
     engine.reset(search);
+    let eval = engine.eval().evaluate_simple(board, EvalMode::Small);
     let eval_mode = if uses_small_network(board.empty_count()) {
         EvalMode::Small
     } else {
         EvalMode::Main
     };
-    let eval = engine.eval().evaluate_simple(board, eval_mode);
     let options = SearchRunOptions::with_level(Level::uniform(VERIFY_DEPTH, VERIFY_DEPTH))
         .disable_probcut()
         .with_eval_mode(eval_mode);
@@ -502,14 +511,21 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
     for (game, record) in &traced {
         let (scores, exact) = labels[&record.board];
         let n_empties = record.board.empty_count();
+        let player_moves = record.board.legal_moves().count();
+        let features = EndgameNodeFeatures::from_bitboards(
+            record.board.player(),
+            record.board.opponent(),
+            player_moves,
+        );
         let replayed_cut = {
             let eval = scores[0];
-            let window = probcut::endgame_probcut_window(
+            let window = probcut::endgame_probcut_window_with_features(
                 n_empties,
                 record.selectivity,
                 record.cut_node,
                 record.beta,
                 eval,
+                features,
             );
             window.pc_beta < Score::MAX && eval >= window.screen_beta && scores[1] >= window.pc_beta
         };
@@ -524,6 +540,7 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
             beta: record.beta,
             selectivity: record.selectivity,
             cut_node: record.cut_node,
+            features,
             engine_cut,
             replayed_cut,
         })?;
@@ -573,6 +590,10 @@ mod tests {
     #[test]
     fn endgame_trace_csv_writer_round_trips_through_reader() -> anyhow::Result<()> {
         let file = TempFile::new("round-trip");
+        let features = EndgameNodeFeatures {
+            total_mobility: 12,
+            empty_corners: 2,
+        };
         {
             let mut writer = EndgameTraceCsvWriter::create(file.path())?;
             writer.write_row(&TraceWriteRow {
@@ -584,6 +605,7 @@ mod tests {
                 beta: Score::from_raw(256),
                 selectivity: Selectivity::Level2,
                 cut_node: true,
+                features,
                 engine_cut: false,
                 replayed_cut: false,
             })?;
@@ -601,6 +623,7 @@ mod tests {
                 exact: -3.0,
                 beta: 1.0,
                 cut_node: true,
+                features,
             }]
         );
 
@@ -620,7 +643,7 @@ mod tests {
         fs::write(
             bad_flag.path(),
             format!(
-                "{WEIGHTS_HEADER_PREFIX}{}\n{}\n1,20,0,0,-1,0,1,2,0,0\n",
+                "{WEIGHTS_HEADER_PREFIX}{}\n{}\n1,20,0,0,-1,0,1,2,8,4,0,0\n",
                 engine_weights(),
                 trace_header()
             ),
@@ -645,7 +668,7 @@ mod tests {
             read_trace_rows(short_row.path())
                 .unwrap_err()
                 .to_string()
-                .contains("expected 10 columns")
+                .contains("expected 12 columns")
         );
         Ok(())
     }

@@ -154,18 +154,18 @@ models are refitted.
   - Labeling: positions with 24 or more empties are solved one at a time
     with every thread; the rest are solved in parallel, one thread each.
   - Output: a `# weights=<main>,<small>` line, then a CSV header row and one row per
-    attempt with 10 columns: `game,empties,s0,s2,exact,beta,selectivity,cut_node,engine_cut,replayed_cut`.
+    attempt with 12 columns: `game,empties,s0,s2,exact,beta,selectivity,cut_node,total_mobility,empty_corners,engine_cut,replayed_cut`.
   - Check: it replays each cut decision from the sampled scores and reports
     how many differ from the engine's. Any difference means the samples do
     not match what the search saw.
-- `fit-endgame-probcut`: fits the verification model and the screen margins
-  of the main network, or with `--small` of the small network, on the
-  attempts whose empty count uses that network.
-  - Verification model: `exact − s2`. Its mean and log scale are linear in
-    the empty count and parity, node type, `s0 − beta`, and beta: values
-    known before the verification, so the cut threshold has a closed form.
-  - Screen margins: the upper quantiles of `s2 − s0` at `SCREEN_RATES`, one
-    per node type.
+- `fit-endgame-probcut`: fits the compact 4-parameter verification model
+  (`mean: [1, u, clamp((s0 - beta)/16, 0, 1)]` and `sigma0`) of the main
+  network, or with `--small` of the small network, against the shared
+  board-volatility prior `VOLATILITY` (`total_mobility`, `empty_corners`, `u²`).
+  - Verification model: `exact − s2`, fitted with a hybrid asymmetric
+    Student-t (`nu = 6`) + tail-weighted binary cross-entropy loss.
+  - Screen margins: empirical upper quantiles of `s2 − s0` at `SCREEN_RATES`,
+    printed as a comment alongside the model.
 
   Diagnostics go to stderr: cut decisions of every level replayed on the
   held-out games and, with `--validate`, on another trace. The Rust block
@@ -183,10 +183,10 @@ models are refitted.
 
 #### Calibrating the tail schedule
 
-`TAIL_SCHEDULE` in `endgame.rs` is calibrated so that each level's root
-score is exact with its stated probability (73%, 86%, 95%, 99%). A refit
-changes the scale of `sigma`, so recheck the schedule after each refit. To
-check a schedule:
+`TAIL_LEVELS`, `TAIL_EMPTY_SLOPE`, and `TAIL_PARITY_BUMP` in `endgame.rs` are
+calibrated so that each level's root score is exact with its stated probability
+(73%, 86%, 95%, 99%). A refit changes the scale of `sigma0`, so recheck the
+schedule after each refit. To check a schedule:
 
 1. Export positions with `endgame-holdout`.
 2. Label them once with a full `search-test --solve-reference` run. Its `Score`
@@ -194,11 +194,6 @@ check a schedule:
 3. Check each candidate schedule with `search-test --selective-only`. It stops
    before the exact solve and judges the levels against the labels, so it is
    fast.
-
-`SMALL_TAIL_OFFSETS` is added to the multiplier where the small network is
-used. After refitting either model, recalibrate it the same way: compare each
-level's exact rate with the offsets against a build that uses the main
-network at every empty count, and pick the offsets at which they match.
 
 ### shuffle
 

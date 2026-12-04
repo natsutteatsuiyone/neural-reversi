@@ -1,6 +1,7 @@
 //! Search strategy trait and implementations for midgame and endgame specialization.
 
 use crate::board::Board;
+use crate::move_list::MoveList;
 use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::context::SearchContext;
@@ -8,6 +9,7 @@ use crate::search::endgame;
 use crate::search::midgame;
 use crate::search::node_type::NodeType;
 use crate::search::threading::Thread;
+use crate::transposition_table::TTEntryData;
 use crate::types::Depth;
 
 /// Marker trait for search strategy specialization.
@@ -47,6 +49,7 @@ pub(crate) trait SearchStrategy: 'static {
     ///
     /// `static_eval` is the corrected static evaluation, present only where
     /// midgame ProbCut can run.
+    #[expect(clippy::too_many_arguments)]
     fn try_probcut(
         ctx: &mut SearchContext,
         board: &Board,
@@ -54,6 +57,8 @@ pub(crate) trait SearchStrategy: 'static {
         beta: Score,
         cut_node: bool,
         static_eval: Option<Score>,
+        move_list: &MoveList,
+        tt_data: Option<TTEntryData>,
         thread: &Thread,
     ) -> Option<Score>;
 
@@ -104,6 +109,8 @@ impl SearchStrategy for MidGameStrategy {
         beta: Score,
         cut_node: bool,
         static_eval: Option<Score>,
+        _move_list: &MoveList,
+        _tt_data: Option<TTEntryData>,
         thread: &Thread,
     ) -> Option<Score> {
         midgame::try_probcut(ctx, board, depth, beta, cut_node, static_eval?, thread)
@@ -147,9 +154,11 @@ impl SearchStrategy for EndGameStrategy {
         beta: Score,
         cut_node: bool,
         _static_eval: Option<Score>,
+        move_list: &MoveList,
+        tt_data: Option<TTEntryData>,
         _thread: &Thread,
     ) -> Option<Score> {
-        endgame::try_probcut(ctx, board, depth, beta, cut_node)
+        endgame::try_probcut(ctx, board, depth, beta, cut_node, move_list, tt_data)
     }
 
     #[inline(always)]
