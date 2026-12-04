@@ -1,6 +1,7 @@
 //! Base input layer for neural network evaluation.
 
 use std::io::{self, Read};
+use std::mem::MaybeUninit;
 
 use byteorder::{LittleEndian, ReadBytesExt};
 
@@ -45,12 +46,14 @@ impl BaseInput {
         Ok(BaseInput { biases, weights })
     }
 
-    /// Performs a forward pass through the base input layer.
+    /// Performs a forward pass through the base input layer, initializing all
+    /// `OUTPUT_DIMS` bytes of `output`.
     #[inline(always)]
+    #[allow(dead_code)]
     pub fn forward(
         &self,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[u8; OUTPUT_DIMS]>,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
     ) {
         cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx512bw") => {
@@ -73,7 +76,7 @@ impl BaseInput {
     fn forward_scalar(
         &self,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[u8; OUTPUT_DIMS]>,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
     ) {
         let mut acc = self.biases;
 
@@ -83,7 +86,7 @@ impl BaseInput {
         for ((out, &v0), &v1) in output.0.iter_mut().zip(lo).zip(hi) {
             let sum0 = v0.clamp(0, ACTIVATION_MAX) as u32;
             let sum1 = v1.clamp(0, ACTIVATION_MAX) as u32;
-            *out = ((sum0 * sum1) >> ACTIVATION_SHIFT) as u8;
+            out.write(((sum0 * sum1) >> ACTIVATION_SHIFT) as u8);
         }
     }
 
@@ -93,7 +96,23 @@ impl BaseInput {
     fn forward_avx512(
         &self,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[u8; OUTPUT_DIMS]>,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
+    ) {
+        // SAFETY: `avx512bw` is enabled by this function's `target_feature` attribute.
+        unsafe { self.forward_avx512_inline(pattern_feature, output) }
+    }
+
+    /// AVX-512 forward body intended to be inlined into an `avx512bw`-enabled caller.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `avx512bw` enabled.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(always)]
+    pub(in crate::eval::network) unsafe fn forward_avx512_inline(
+        &self,
+        pattern_feature: &PatternFeature,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
     ) {
         use std::arch::x86_64::*;
 
@@ -141,18 +160,20 @@ impl BaseInput {
                 }};
             }
 
+            // Issue the coldest 9-square pattern groups (`20..28`, 3^9 rows each)
+            // first so their L3/DRAM misses overlap with the smaller 8- and 7-square groups.
+            accumulate_feature_group!(20);
+            accumulate_feature_group!(24);
             accumulate_feature_group!(0);
             accumulate_feature_group!(4);
             accumulate_feature_group!(8);
             accumulate_feature_group!(12);
             accumulate_feature_group!(16);
-            accumulate_feature_group!(20);
-            accumulate_feature_group!(24);
             accumulate_feature_group!(28);
 
             let one = _mm512_set1_epi16(ACTIVATION_MAX);
             let zero = _mm512_setzero_si512();
-            let output_ptr = output.as_mut_ptr() as *mut __m512i;
+            let output_ptr = output.0.as_mut_ptr().cast::<__m512i>();
 
             macro_rules! activate_pair {
                 ($lo0:ident, $lo1:ident, $hi0:ident, $hi1:ident, $dst:expr) => {{
@@ -180,7 +201,7 @@ impl BaseInput {
     fn forward_avx2(
         &self,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[u8; OUTPUT_DIMS]>,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
     ) {
         use std::arch::x86_64::*;
 
@@ -286,7 +307,7 @@ impl BaseInput {
 
             let one = _mm256_set1_epi16(ACTIVATION_MAX);
             let zero = _mm256_setzero_si256();
-            let output_ptr = output.as_mut_ptr() as *mut __m256i;
+            let output_ptr = output.0.as_mut_ptr().cast::<__m256i>();
 
             macro_rules! activate_pair {
                 ($lo_idx:expr, $hi0:ident, $hi1:ident, $dst:expr) => {{
@@ -319,7 +340,7 @@ impl BaseInput {
     fn forward_neon(
         &self,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[u8; OUTPUT_DIMS]>,
+        output: &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]>,
     ) {
         use super::chunk_rows;
         use std::arch::aarch64::*;
@@ -327,7 +348,7 @@ impl BaseInput {
         unsafe {
             let weights_ptr = self.weights.as_ptr();
             let bias_ptr = self.biases.as_ptr();
-            let output_ptr = output.0.as_mut_ptr();
+            let output_ptr = output.0.as_mut_ptr().cast::<u8>();
             let one = vdupq_n_s16(ACTIVATION_MAX);
 
             macro_rules! process_half {
@@ -495,6 +516,13 @@ mod tests {
         layer
     }
 
+    fn as_uninit_mut(
+        buf: &mut Align64<[u8; OUTPUT_DIMS]>,
+    ) -> &mut Align64<[MaybeUninit<u8>; OUTPUT_DIMS]> {
+        // SAFETY: identical layout; tests write only initialized bytes.
+        unsafe { &mut *std::ptr::from_mut(buf).cast() }
+    }
+
     #[test]
     fn forward_scalar_matches_independent_accumulate_and_activation_reference() {
         let pattern_feature = valid_pattern_feature(4099);
@@ -502,7 +530,7 @@ mod tests {
         let expected = reference_forward(&layer, &pattern_feature);
         let mut actual = Align64([0xCC; OUTPUT_DIMS]);
 
-        layer.forward_scalar(&pattern_feature, &mut actual);
+        layer.forward_scalar(&pattern_feature, as_uninit_mut(&mut actual));
 
         assert_eq!(actual.as_ref(), &expected);
     }
@@ -531,8 +559,9 @@ mod tests {
             permute_rows(layer.weights.as_mut_slice(), HIDDEN_DIMS);
         }
 
-        let mut output = Align64([0xCC; OUTPUT_DIMS * 2]);
+        let mut output = Align64([MaybeUninit::new(0xCC); OUTPUT_DIMS * 2]);
         layer.forward(&pattern, output.sub_array_mut::<0, OUTPUT_DIMS>());
+        let output = unsafe { output.assume_init_ref() };
         assert_eq!(&output[..OUTPUT_DIMS], &expected);
         assert_eq!(&output[OUTPUT_DIMS..], &[0xCC; OUTPUT_DIMS]);
     }
@@ -545,7 +574,7 @@ mod tests {
         let expected = reference_forward(&layer, &pattern_feature);
         let mut actual = Align64([0; OUTPUT_DIMS]);
 
-        unsafe { layer.forward_neon(&pattern_feature, &mut actual) };
+        unsafe { layer.forward_neon(&pattern_feature, as_uninit_mut(&mut actual)) };
 
         assert_eq!(actual.as_ref(), &expected);
     }
@@ -564,7 +593,7 @@ mod tests {
             let layer = build_layer(pattern, seed);
             let expected = reference_forward(&layer, pattern);
             let mut actual = Align64([0xAA; OUTPUT_DIMS]);
-            unsafe { layer.forward_neon(pattern, &mut actual) };
+            unsafe { layer.forward_neon(pattern, as_uninit_mut(&mut actual)) };
             assert_eq!(actual.as_ref(), &expected, "seed {seed}");
         }
     }
@@ -582,7 +611,7 @@ mod tests {
         let expected = reference_forward(&natural, &pattern_feature);
         let mut actual = Align64([0; OUTPUT_DIMS]);
 
-        unsafe { simd.forward_avx2(&pattern_feature, &mut actual) };
+        unsafe { simd.forward_avx2(&pattern_feature, as_uninit_mut(&mut actual)) };
 
         assert_eq!(actual.as_ref(), &expected);
     }
@@ -596,7 +625,7 @@ mod tests {
         let expected = reference_forward(&natural, &pattern_feature);
         let mut actual = Align64([0; OUTPUT_DIMS]);
 
-        unsafe { simd.forward_avx512(&pattern_feature, &mut actual) };
+        unsafe { simd.forward_avx512(&pattern_feature, as_uninit_mut(&mut actual)) };
 
         assert_eq!(actual.as_ref(), &expected);
     }

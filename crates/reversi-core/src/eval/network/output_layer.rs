@@ -15,6 +15,7 @@ const AVX2_CHUNK: usize = size_of::<std::arch::x86_64::__m128i>();
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
 const AVX512_CHUNK: usize = size_of::<std::arch::x86_64::__m256i>();
 
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 type ForwardFn<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: usize> =
     unsafe fn(
         &OutputLayer<SEG0_DIMS, SEG1_DIMS, PADDED_INPUT_DIMS>,
@@ -35,6 +36,7 @@ pub struct OutputLayer<
     /// Weights packed as per-chunk low/high bytes for the AArch64 I8MM path.
     #[cfg(target_arch = "aarch64")]
     i8mm_weights: AlignedBuffer<u8>,
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     forward_fn: ForwardFn<SEG0_DIMS, SEG1_DIMS, PADDED_INPUT_DIMS>,
 }
 
@@ -51,6 +53,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
         #[cfg(target_arch = "aarch64")]
         let i8mm_weights = Self::pack_i8mm_weights(&weights);
 
+        #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
         let forward_fn = Self::select_forward_fn();
 
         Ok(Self {
@@ -58,6 +61,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
             weights,
             #[cfg(target_arch = "aarch64")]
             i8mm_weights,
+            #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
             forward_fn,
         })
     }
@@ -87,7 +91,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     /// weight previously at `order[i]`.
     ///
     /// Absorbs a producer's output permutation into the weights, which keeps
-    /// [`forward`](Self::forward) a plain positional dot product.
+    /// the output dot product plain and positional.
     ///
     /// # Panics
     ///
@@ -103,6 +107,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
         }
     }
 
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     fn select_forward_fn() -> ForwardFn<SEG0_DIMS, SEG1_DIMS, PADDED_INPUT_DIMS> {
         const CHUNK: usize = cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx512bw") => AVX512_CHUNK,
@@ -163,6 +168,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the weighted sum of 8-bit inputs with 16-bit weights, plus the bias term.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     #[inline(always)]
     pub fn forward(&self, seg0: &Align64<[u8; SEG0_DIMS]>, seg1: &Align64<[u8; SEG1_DIMS]>) -> i32 {
         const { assert!(SEG0_DIMS + SEG1_DIMS <= PADDED_INPUT_DIMS) };
@@ -188,6 +194,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     ///
     /// This wrapper has no additional safety requirements; it exists only to
     /// match the `unsafe fn` signature of the SIMD forward implementations.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     unsafe fn forward_scalar_wrapper(
         &self,
         seg0: &Align64<[u8; SEG0_DIMS]>,
@@ -197,7 +204,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the forward pass on AVX-512 with VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw,avx512vnni")]
     fn forward_avx512_vnni(
         &self,
@@ -208,7 +215,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the forward pass on AVX-512 without VNNI (emulated via `VPMADDWD` + `VPADDD`).
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn forward_avx512_no_vnni(
         &self,
@@ -219,7 +226,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the forward pass on AVX2 with VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2,avxvnni")]
     #[allow(dead_code)]
     fn forward_avx2_vnni(
@@ -231,7 +238,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the forward pass on AVX2 without VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[allow(dead_code)]
     fn forward_avx2_no_vnni(
@@ -420,6 +427,7 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
     }
 
     /// Computes the forward pass using the scalar fallback for non-SIMD architectures or testing.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     fn forward_scalar(
         &self,
         seg0: &Align64<[u8; SEG0_DIMS]>,
@@ -438,8 +446,94 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
         acc
     }
 
-    /// Computes the forward pass using the AVX-512 implementation.
+    /// Computes the fused AVX-512 forward pass when `seg0` (64 `u16` activations in
+    /// `0..=254`) is already in two ZMM registers, skipping `VPACKUSWB`, memory
+    /// round-trip, and `VPMOVZXBW`.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(always)]
+    pub(super) fn forward_avx512_with_u16_regs<const USE_VNNI: bool>(
+        &self,
+        seg0: [std::arch::x86_64::__m512i; 2],
+        seg1: &Align64<[u8; SEG1_DIMS]>,
+    ) -> i32 {
+        use crate::eval::util::mm512_dpwssd_epi32;
+        use std::arch::x86_64::*;
+
+        const CHUNK: usize = AVX512_CHUNK;
+        const UNROLL: usize = 4;
+        debug_assert_eq!(SEG0_DIMS, CHUNK * 2);
+        debug_assert_eq!(SEG1_DIMS % CHUNK, 0);
+        debug_assert!(SEG1_DIMS / CHUNK >= UNROLL);
+
+        unsafe {
+            let seg0_weights = self.weights.as_ptr() as *const __m512i;
+            // `u16` inputs in `0..=255` keep each `madd_epi16` pair sum within
+            // `±2 * 255 * 32768 < 2^31`, so signed `i32` cannot overflow.
+            let mut acc0 = _mm512_madd_epi16(seg0[0], _mm512_load_si512(seg0_weights));
+            let mut acc1 = _mm512_madd_epi16(seg0[1], _mm512_load_si512(seg0_weights.add(1)));
+
+            let num_chunks = SEG1_DIMS / CHUNK;
+            let input_ptr = seg1.as_ptr() as *const __m256i;
+            let seg1_weights = self.weights.as_ptr().add(SEG0_DIMS) as *const __m512i;
+
+            let in0 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr));
+            acc0 = mm512_dpwssd_epi32::<USE_VNNI>(acc0, in0, _mm512_load_si512(seg1_weights));
+            let in1 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(1)));
+            acc1 =
+                mm512_dpwssd_epi32::<USE_VNNI>(acc1, in1, _mm512_load_si512(seg1_weights.add(1)));
+            let in2 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(2)));
+            let mut acc2 = _mm512_madd_epi16(in2, _mm512_load_si512(seg1_weights.add(2)));
+            let in3 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(3)));
+            let mut acc3 = _mm512_madd_epi16(in3, _mm512_load_si512(seg1_weights.add(3)));
+
+            let mut chunk_idx = UNROLL;
+            while chunk_idx + UNROLL <= num_chunks {
+                let in0 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(chunk_idx)));
+                acc0 = mm512_dpwssd_epi32::<USE_VNNI>(
+                    acc0,
+                    in0,
+                    _mm512_load_si512(seg1_weights.add(chunk_idx)),
+                );
+                let in1 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(chunk_idx + 1)));
+                acc1 = mm512_dpwssd_epi32::<USE_VNNI>(
+                    acc1,
+                    in1,
+                    _mm512_load_si512(seg1_weights.add(chunk_idx + 1)),
+                );
+                let in2 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(chunk_idx + 2)));
+                acc2 = mm512_dpwssd_epi32::<USE_VNNI>(
+                    acc2,
+                    in2,
+                    _mm512_load_si512(seg1_weights.add(chunk_idx + 2)),
+                );
+                let in3 = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(chunk_idx + 3)));
+                acc3 = mm512_dpwssd_epi32::<USE_VNNI>(
+                    acc3,
+                    in3,
+                    _mm512_load_si512(seg1_weights.add(chunk_idx + 3)),
+                );
+                chunk_idx += UNROLL;
+            }
+
+            while chunk_idx < num_chunks {
+                let inp = _mm512_cvtepu8_epi16(_mm256_load_si256(input_ptr.add(chunk_idx)));
+                acc0 = mm512_dpwssd_epi32::<USE_VNNI>(
+                    acc0,
+                    inp,
+                    _mm512_load_si512(seg1_weights.add(chunk_idx)),
+                );
+                chunk_idx += 1;
+            }
+
+            acc0 = _mm512_add_epi32(acc0, acc1);
+            acc2 = _mm512_add_epi32(acc2, acc3);
+            acc0 = _mm512_add_epi32(acc0, acc2);
+            _mm512_reduce_add_epi32(acc0).wrapping_add(self.bias)
+        }
+    }
+
+    /// Computes the forward pass using the AVX-512 implementation.
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     #[inline]
     fn forward_avx512<const USE_VNNI: bool>(
@@ -516,8 +610,84 @@ impl<const SEG0_DIMS: usize, const SEG1_DIMS: usize, const PADDED_INPUT_DIMS: us
         _mm512_reduce_add_epi32(acc0).wrapping_add(self.bias)
     }
 
-    /// Computes the forward pass using the AVX2 implementation.
+    /// Computes the fused AVX2 forward pass when `seg0` (64 `u16` activations in
+    /// `0..=254`) is already in four YMM registers, skipping `VPACKUSWB`, memory
+    /// round-trip, and `VPMOVZXBW`.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(super) fn forward_avx2_with_u16_regs<const USE_VNNI: bool>(
+        &self,
+        seg0: [std::arch::x86_64::__m256i; 4],
+        seg1: &Align64<[u8; SEG1_DIMS]>,
+    ) -> i32 {
+        use crate::eval::util::{m256_hadd, mm256_dpwssd_epi32};
+        use std::arch::x86_64::*;
+
+        const CHUNK: usize = AVX2_CHUNK;
+        const UNROLL: usize = 4;
+        debug_assert_eq!(SEG0_DIMS, CHUNK * 4);
+        debug_assert_eq!(SEG1_DIMS % CHUNK, 0);
+
+        unsafe {
+            let seg0_weights = self.weights.as_ptr() as *const __m256i;
+            let mut acc0 = _mm256_madd_epi16(seg0[0], _mm256_load_si256(seg0_weights));
+            let mut acc1 = _mm256_madd_epi16(seg0[1], _mm256_load_si256(seg0_weights.add(1)));
+            let mut acc2 = _mm256_madd_epi16(seg0[2], _mm256_load_si256(seg0_weights.add(2)));
+            let mut acc3 = _mm256_madd_epi16(seg0[3], _mm256_load_si256(seg0_weights.add(3)));
+
+            let num_chunks = SEG1_DIMS / CHUNK;
+            let input_ptr = seg1.as_ptr() as *const __m128i;
+            let seg1_weights = self.weights.as_ptr().add(SEG0_DIMS) as *const __m256i;
+            let mut chunk_idx = 0usize;
+
+            while chunk_idx + UNROLL <= num_chunks {
+                let in0 = _mm256_cvtepu8_epi16(_mm_load_si128(input_ptr.add(chunk_idx)));
+                acc0 = mm256_dpwssd_epi32::<USE_VNNI>(
+                    acc0,
+                    in0,
+                    _mm256_load_si256(seg1_weights.add(chunk_idx)),
+                );
+                let in1 = _mm256_cvtepu8_epi16(_mm_load_si128(input_ptr.add(chunk_idx + 1)));
+                acc1 = mm256_dpwssd_epi32::<USE_VNNI>(
+                    acc1,
+                    in1,
+                    _mm256_load_si256(seg1_weights.add(chunk_idx + 1)),
+                );
+                let in2 = _mm256_cvtepu8_epi16(_mm_load_si128(input_ptr.add(chunk_idx + 2)));
+                acc2 = mm256_dpwssd_epi32::<USE_VNNI>(
+                    acc2,
+                    in2,
+                    _mm256_load_si256(seg1_weights.add(chunk_idx + 2)),
+                );
+                let in3 = _mm256_cvtepu8_epi16(_mm_load_si128(input_ptr.add(chunk_idx + 3)));
+                acc3 = mm256_dpwssd_epi32::<USE_VNNI>(
+                    acc3,
+                    in3,
+                    _mm256_load_si256(seg1_weights.add(chunk_idx + 3)),
+                );
+                chunk_idx += UNROLL;
+            }
+
+            while chunk_idx < num_chunks {
+                let inp = _mm256_cvtepu8_epi16(_mm_load_si128(input_ptr.add(chunk_idx)));
+                acc0 = mm256_dpwssd_epi32::<USE_VNNI>(
+                    acc0,
+                    inp,
+                    _mm256_load_si256(seg1_weights.add(chunk_idx)),
+                );
+                chunk_idx += 1;
+            }
+
+            acc0 = _mm256_add_epi32(acc0, acc1);
+            acc2 = _mm256_add_epi32(acc2, acc3);
+            acc0 = _mm256_add_epi32(acc0, acc2);
+            m256_hadd(acc0).wrapping_add(self.bias)
+        }
+    }
+
+    /// Computes the forward pass using the AVX2 implementation.
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[inline]
     fn forward_avx2<const USE_VNNI: bool>(

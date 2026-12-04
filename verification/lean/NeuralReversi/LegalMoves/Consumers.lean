@@ -32,14 +32,22 @@ open Eval.MainScratch
 
 def MobilityByteContract : Prop :=
   ∀ proof, Check35 proof → ∀ config (p o : Bits), p &&& o = 0#64 →
-    ∀ old base phase,
-      let mobility := LegalMoves.count ⟨legalMovesTarget config p o⟩
-      ((prepare old base phase mobility) ⟨256, by decide⟩).toNat = 7 * mobility ∧
-        7 * mobility ≤ 245
+    let mobility := LegalMoves.count ⟨legalMovesTarget config p o⟩
+    (BitVec.ofNat 8 mobility).toNat = mobility ∧
+      7 * mobility ≤ 245 ∧
+      ∀ w : BitVec 8,
+        vpmaddwd32 (BitVec.ofNat 32 (BitVec.ofNat 8 mobility).toNat)
+          (BitVec.ofInt 32 (preScaledMobilityWeight w)) =
+          BitVec.ofInt 32 ((7 * (mobility : Int)) * w.toInt)
 
 theorem mobilityByteContract_proven : MobilityByteContract := by
-  intro proof checked config p o disjoint old base phase
+  intro proof checked config p o disjoint
   have bound := certifiedBoundContract_proven 35 proof (by decide) checked config p o disjoint
-  exact ⟨(prepareContract_proven old base phase _).2.2.1 bound, by omega⟩
+  let mobility := LegalMoves.count ⟨legalMovesTarget config p o⟩
+  have prep := (prepareContract_proven (fun _ => 0) (fun _ => 0) mobility).2.2 bound
+  refine ⟨prep.1, prep.2.1, fun w => ?_⟩
+  rw [prep.1]
+  have col := mobilityColumnContract_proven mobility w (by omega)
+  exact col.2.2.1.trans col.2.2.2
 
 end NeuralReversi.LegalMoves.MoveBound

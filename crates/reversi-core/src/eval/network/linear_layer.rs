@@ -7,7 +7,6 @@ use std::io::{self, Read};
 use byteorder::{LittleEndian, ReadBytesExt};
 
 use crate::util::align::Align64;
-use crate::util::aligned_buffer::AlignedBuffer;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 const I8MM_MAX_REGS: usize = 16;
@@ -20,11 +19,13 @@ pub struct LinearLayer<
     const PADDED_OUTPUT_DIMS: usize,
 > {
     biases: Align64<[i32; PADDED_OUTPUT_DIMS]>,
-    weights: AlignedBuffer<i8>,
+    weights: Align64<[[i8; OUTPUT_DIMS]; PADDED_INPUT_DIMS]>,
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     forward_fn: ForwardFn<INPUT_DIMS, OUTPUT_DIMS, PADDED_INPUT_DIMS, PADDED_OUTPUT_DIMS>,
 }
 
 /// Type alias for the forward function pointer.
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 type ForwardFn<
     const INPUT_DIMS: usize,
     const OUTPUT_DIMS: usize,
@@ -52,31 +53,85 @@ impl<
     /// `PADDED_INPUT_DIMS` must be a multiple of 4 for correct weight repacking.
     pub fn load<R: Read>(reader: &mut R) -> io::Result<Self> {
         let mut biases = Align64([0i32; PADDED_OUTPUT_DIMS]);
-        let mut weights = AlignedBuffer::<i8>::from_elem(0, PADDED_INPUT_DIMS * PADDED_OUTPUT_DIMS);
+        let mut weights = Align64([[0i8; OUTPUT_DIMS]; PADDED_INPUT_DIMS]);
 
         for i in 0..OUTPUT_DIMS {
             biases[i] = reader.read_i32::<LittleEndian>()?;
         }
 
-        let num_weights_to_read = PADDED_INPUT_DIMS * OUTPUT_DIMS;
-        for i in 0..num_weights_to_read {
-            let weight = reader.read_i8()?;
-            if i % PADDED_INPUT_DIMS < INPUT_DIMS {
-                let idx = Self::get_weight_index(i, PADDED_INPUT_DIMS, OUTPUT_DIMS);
-                weights[idx] = weight;
+        let weights_flat = weights.0.as_flattened_mut();
+        let mut row_buf = [0u8; PADDED_INPUT_DIMS];
+        for row in 0..OUTPUT_DIMS {
+            reader.read_exact(&mut row_buf)?;
+            for (col, &byte) in row_buf.iter().take(INPUT_DIMS).enumerate() {
+                let idx = Self::get_weight_index(
+                    row * PADDED_INPUT_DIMS + col,
+                    PADDED_INPUT_DIMS,
+                    OUTPUT_DIMS,
+                );
+                weights_flat[idx] = byte as i8;
             }
         }
 
         // Select the optimal forward implementation at load time
-        let forward_fn = Self::select_forward_fn(weights.as_slice());
+        #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+        let forward_fn = Self::select_forward_fn(weights.0.as_flattened());
 
         Ok(LinearLayer {
             biases,
             weights,
+            #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
             forward_fn,
         })
     }
 
+    /// Loads weights and biases from a stream whose rows are wider than
+    /// `PADDED_INPUT_DIMS`, splitting column `INPUT_DIMS` out as a separate
+    /// per-output weight vector and discarding any trailing padding bytes.
+    pub(super) fn load_with_trailing<const STREAM_PADDED_INPUT_DIMS: usize, R: Read>(
+        reader: &mut R,
+    ) -> io::Result<(Self, [i8; OUTPUT_DIMS])> {
+        const { assert!(INPUT_DIMS <= PADDED_INPUT_DIMS) };
+        const { assert!(INPUT_DIMS < STREAM_PADDED_INPUT_DIMS) };
+
+        let mut biases = Align64([0i32; PADDED_OUTPUT_DIMS]);
+        let mut weights = Align64([[0i8; OUTPUT_DIMS]; PADDED_INPUT_DIMS]);
+        let mut trailing = [0i8; OUTPUT_DIMS];
+
+        for i in 0..OUTPUT_DIMS {
+            biases[i] = reader.read_i32::<LittleEndian>()?;
+        }
+
+        let weights_flat = weights.0.as_flattened_mut();
+        let mut row_buf = [0u8; STREAM_PADDED_INPUT_DIMS];
+        for (row, trailing_slot) in trailing.iter_mut().enumerate() {
+            reader.read_exact(&mut row_buf)?;
+            for (col, &byte) in row_buf.iter().take(INPUT_DIMS).enumerate() {
+                let idx = Self::get_weight_index(
+                    row * PADDED_INPUT_DIMS + col,
+                    PADDED_INPUT_DIMS,
+                    OUTPUT_DIMS,
+                );
+                weights_flat[idx] = byte as i8;
+            }
+            *trailing_slot = row_buf[INPUT_DIMS] as i8;
+        }
+
+        #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+        let forward_fn = Self::select_forward_fn(weights.0.as_flattened());
+
+        Ok((
+            LinearLayer {
+                biases,
+                weights,
+                #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+                forward_fn,
+            },
+            trailing,
+        ))
+    }
+
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     #[cfg_attr(
         not(all(target_arch = "x86_64", target_feature = "avx2")),
         allow(unused_variables)
@@ -167,12 +222,34 @@ impl<
         }
     }
 
+    /// Returns whether every packed weight pair satisfies [`pair_sums_fit_i16`](Self::pair_sums_fit_i16).
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        any(
+            test,
+            all(target_feature = "avx512bw", not(target_feature = "avx512vnni")),
+            all(not(target_feature = "avx512bw"), not(target_feature = "avxvnni"))
+        )
+    ))]
+    pub(super) fn is_unsaturated(&self) -> bool {
+        Self::pair_sums_fit_i16(self.weights.0.as_flattened())
+    }
+
     /// Returns whether `VPMADDUBSW` sums every adjacent pair of packed `weights`
     /// exactly for any `u8` inputs.
     ///
     /// A pair is safe when its positive parts and its negative parts each sum to
     /// at most 128 in magnitude, since 255 * 128 < 2^15.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        any(
+            test,
+            all(target_feature = "avx512bw", not(target_feature = "avx512vnni")),
+            all(not(target_feature = "avx512bw"), not(target_feature = "avxvnni"))
+        )
+    ))]
     fn pair_sums_fit_i16(weights: &[i8]) -> bool {
         weights.as_chunks::<2>().0.iter().all(|&[w0, w1]| {
             let (w0, w1) = (i32::from(w0), i32::from(w1));
@@ -188,6 +265,7 @@ impl<
     }
 
     /// Returns the packed index for the weight at (input_idx, output_idx).
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     #[inline(always)]
     fn get_packed_weight_index(&self, input_idx: usize, output_idx: usize) -> usize {
         let conceptual_index = output_idx * PADDED_INPUT_DIMS + input_idx;
@@ -195,6 +273,7 @@ impl<
     }
 
     /// Performs the forward pass of the linear layer.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     #[inline(always)]
     pub fn forward(
         &self,
@@ -210,10 +289,10 @@ impl<
         self.biases.as_ptr()
     }
 
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[inline(always)]
+    #[allow(dead_code)]
     pub(super) fn weights_ptr(&self) -> *const i8 {
-        self.weights.as_ptr()
+        self.weights.0.as_ptr().cast::<i8>()
     }
 
     /// Wraps [`forward_scalar`](Self::forward_scalar) to match the unsafe fn signature.
@@ -223,6 +302,7 @@ impl<
     /// This wrapper imposes no additional requirements; it forwards directly to
     /// the safe [`forward_scalar`](Self::forward_scalar) and is `unsafe`
     /// only to match the [`ForwardFn`] pointer type.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     #[allow(dead_code)]
     unsafe fn forward_scalar_wrapper(
         &self,
@@ -233,7 +313,7 @@ impl<
     }
 
     /// Runs the AVX-512 accelerated forward pass with VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw,avx512vnni")]
     fn forward_avx512_vnni(
         &self,
@@ -244,7 +324,7 @@ impl<
     }
 
     /// Runs the AVX-512 accelerated forward pass without VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn forward_avx512_no_vnni(
         &self,
@@ -254,7 +334,7 @@ impl<
         self.forward_avx512::<false, false>(input, output)
     }
 
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn forward_avx512_no_vnni_unsaturated(
         &self,
@@ -265,7 +345,7 @@ impl<
     }
 
     /// Runs the AVX2 accelerated forward pass with VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2,avxvnni")]
     fn forward_avx2_vnni(
         &self,
@@ -276,7 +356,7 @@ impl<
     }
 
     /// Runs the AVX2 accelerated forward pass without VNNI.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     fn forward_avx2_no_vnni(
         &self,
@@ -286,7 +366,7 @@ impl<
         self.forward_avx2::<false, false>(input, output)
     }
 
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     fn forward_avx2_no_vnni_unsaturated(
         &self,
@@ -330,6 +410,7 @@ impl<
     }
 
     /// Runs the portable forward pass.
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     fn forward_scalar(
         &self,
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
@@ -337,6 +418,7 @@ impl<
     ) {
         output[..OUTPUT_DIMS].copy_from_slice(&self.biases[..OUTPUT_DIMS]);
 
+        let weights = self.weights.0.as_flattened();
         for (i, &input_byte) in input.iter().take(INPUT_DIMS).enumerate() {
             let input_val = input_byte as i32;
             if input_val == 0 {
@@ -345,14 +427,146 @@ impl<
 
             for (k, out) in output.iter_mut().take(OUTPUT_DIMS).enumerate() {
                 let weight_idx = self.get_packed_weight_index(i, k);
-                let weight_val = self.weights[weight_idx] as i32;
+                let weight_val = weights[weight_idx] as i32;
                 *out = out.wrapping_add(input_val * weight_val);
             }
         }
     }
 
-    /// Runs the AVX-512 accelerated forward pass, optionally using VNNI.
+    /// Computes a 16-output AVX-512 forward pass directly into one ZMM register,
+    /// folding in the scalar mobility feature without touching scratch memory.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(always)]
+    pub(super) fn forward_avx512_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+        &self,
+        input: &Align64<[u8; PADDED_INPUT_DIMS]>,
+        mobility: u8,
+        mobility_weights: &Align64<[i32; 16]>,
+    ) -> std::arch::x86_64::__m512i {
+        use crate::eval::util::{mm512_dpbusd_epi32, mm512_dpbusd_epi32_unsaturated};
+        use std::arch::x86_64::*;
+
+        const { assert!(OUTPUT_DIMS == 16) };
+        const { assert!(INPUT_DIMS == PADDED_INPUT_DIMS) };
+        const { assert!(INPUT_DIMS.is_multiple_of(16)) };
+
+        unsafe {
+            let dot = |src: __m512i, a: __m512i, b: __m512i| {
+                if UNSATURATED {
+                    mm512_dpbusd_epi32_unsaturated(src, a, b)
+                } else {
+                    mm512_dpbusd_epi32::<USE_VNNI>(src, a, b)
+                }
+            };
+
+            let input32 = input.as_ptr() as *const i32;
+            let weights = self.weights_ptr();
+            let bias = self.biases.as_ptr() as *const __m512i;
+            let mob = _mm512_set1_epi32(i32::from(mobility));
+            let mob_w = mobility_weights.as_ptr() as *const __m512i;
+
+            let num_chunks = INPUT_DIMS / 4;
+            let mut p0 = _mm512_load_si512(bias);
+            // Each `mobility_weights` lane holds `7 * w` in `[-896, 889]` (fits in
+            // low `i16`), and `mob`'s high `i16` is 0, so `VPMADDWD` computes the
+            // exact `i32` product `mobility * 7 * w`.
+            let mut p1 = _mm512_madd_epi16(mob, _mm512_load_si512(mob_w));
+            let mut p2 = _mm512_setzero_si512();
+            let mut p3 = _mm512_setzero_si512();
+
+            let mut i = 0;
+            while i < num_chunks {
+                let in0 = _mm512_set1_epi32(*input32.add(i));
+                let in1 = _mm512_set1_epi32(*input32.add(i + 1));
+                let in2 = _mm512_set1_epi32(*input32.add(i + 2));
+                let in3 = _mm512_set1_epi32(*input32.add(i + 3));
+                let col0 = weights.add(i * OUTPUT_DIMS * 4) as *const __m512i;
+                let col1 = weights.add((i + 1) * OUTPUT_DIMS * 4) as *const __m512i;
+                let col2 = weights.add((i + 2) * OUTPUT_DIMS * 4) as *const __m512i;
+                let col3 = weights.add((i + 3) * OUTPUT_DIMS * 4) as *const __m512i;
+
+                p0 = dot(p0, in0, *col0);
+                p1 = dot(p1, in1, *col1);
+                p2 = dot(p2, in2, *col2);
+                p3 = dot(p3, in3, *col3);
+                i += 4;
+            }
+
+            _mm512_add_epi32(_mm512_add_epi32(p0, p1), _mm512_add_epi32(p2, p3))
+        }
+    }
+
+    /// Computes a 32×64 AVX-512 forward pass from a packed YMM input in chunk
+    /// order `[0, 1, 4, 5, 2, 3, 6, 7]`, returning 64 `i32` outputs in four ZMM
+    /// registers without touching scratch memory.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(always)]
+    pub(super) fn forward_avx512_32x64_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+        &self,
+        packed_input: std::arch::x86_64::__m256i,
+    ) -> [std::arch::x86_64::__m512i; 4] {
+        use crate::eval::util::{mm512_dpbusd_epi32, mm512_dpbusd_epi32_unsaturated};
+        use std::arch::x86_64::*;
+
+        debug_assert_eq!(INPUT_DIMS, 32);
+        debug_assert_eq!(OUTPUT_DIMS, 64);
+
+        unsafe {
+            let dot = |src: __m512i, a: __m512i, b: __m512i| {
+                if UNSATURATED {
+                    mm512_dpbusd_epi32_unsaturated(src, a, b)
+                } else {
+                    mm512_dpbusd_epi32::<USE_VNNI>(src, a, b)
+                }
+            };
+
+            let weights = self.weights_ptr();
+            let bias = self.biases.as_ptr() as *const __m512i;
+
+            let mut p00 = _mm512_load_si512(bias);
+            let mut p01 = _mm512_load_si512(bias.add(1));
+            let mut p02 = _mm512_load_si512(bias.add(2));
+            let mut p03 = _mm512_load_si512(bias.add(3));
+            let mut p10 = _mm512_setzero_si512();
+            let mut p11 = _mm512_setzero_si512();
+            let mut p12 = _mm512_setzero_si512();
+            let mut p13 = _mm512_setzero_si512();
+
+            macro_rules! accumulate_chunk {
+                ($idx:expr, $input:expr, $p0:ident, $p1:ident, $p2:ident, $p3:ident) => {{
+                    let input = $input;
+                    let col = weights.add($idx * OUTPUT_DIMS * 4) as *const __m512i;
+                    $p0 = dot($p0, input, *col);
+                    $p1 = dot($p1, input, *col.add(1));
+                    $p2 = dot($p2, input, *col.add(2));
+                    $p3 = dot($p3, input, *col.add(3));
+                }};
+            }
+
+            let packed512 = _mm512_castsi256_si512(packed_input);
+            let lo512 = _mm512_shuffle_i32x4::<0x00>(packed512, packed512);
+            accumulate_chunk!(0, _mm512_shuffle_epi32::<0x00>(lo512), p00, p01, p02, p03);
+            accumulate_chunk!(1, _mm512_shuffle_epi32::<0x55>(lo512), p10, p11, p12, p13);
+            accumulate_chunk!(4, _mm512_shuffle_epi32::<0xAA>(lo512), p00, p01, p02, p03);
+            accumulate_chunk!(5, _mm512_shuffle_epi32::<0xFF>(lo512), p10, p11, p12, p13);
+
+            let hi512 = _mm512_shuffle_i32x4::<0x55>(packed512, packed512);
+            accumulate_chunk!(2, _mm512_shuffle_epi32::<0x00>(hi512), p00, p01, p02, p03);
+            accumulate_chunk!(3, _mm512_shuffle_epi32::<0x55>(hi512), p10, p11, p12, p13);
+            accumulate_chunk!(6, _mm512_shuffle_epi32::<0xAA>(hi512), p00, p01, p02, p03);
+            accumulate_chunk!(7, _mm512_shuffle_epi32::<0xFF>(hi512), p10, p11, p12, p13);
+
+            [
+                _mm512_add_epi32(p00, p10),
+                _mm512_add_epi32(p01, p11),
+                _mm512_add_epi32(p02, p12),
+                _mm512_add_epi32(p03, p13),
+            ]
+        }
+    }
+
+    /// Runs the AVX-512 accelerated forward pass, optionally using VNNI.
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     #[inline]
     fn forward_avx512<const USE_VNNI: bool, const UNSATURATED: bool>(
@@ -378,7 +592,7 @@ impl<
                 }
             };
             let input32 = input.as_ptr() as *const i32;
-            let weights = self.weights.as_ptr();
+            let weights = self.weights_ptr();
             let bias = self.biases.as_ptr() as *const __m512i;
             let out = output.as_mut_ptr() as *mut __m512i;
 
@@ -532,8 +746,214 @@ impl<
         }
     }
 
-    /// Runs the AVX2 accelerated forward pass, optionally using VNNI.
+    /// Computes a 16-output AVX2 forward pass directly into two YMM registers,
+    /// folding in the scalar mobility feature without touching scratch memory.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(super) fn forward_avx2_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+        &self,
+        input: &Align64<[u8; PADDED_INPUT_DIMS]>,
+        mobility: u8,
+        mobility_weights: &Align64<[i32; 16]>,
+    ) -> [std::arch::x86_64::__m256i; 2] {
+        use crate::eval::util::{mm256_dpbusd_epi32, mm256_dpbusd_epi32_unsaturated};
+        use std::arch::x86_64::*;
+
+        const { assert!(OUTPUT_DIMS == 16) };
+        const { assert!(INPUT_DIMS == PADDED_INPUT_DIMS) };
+        const { assert!(INPUT_DIMS.is_multiple_of(16)) };
+
+        unsafe {
+            let dot = |src: __m256i, a: __m256i, b: __m256i| {
+                if UNSATURATED {
+                    mm256_dpbusd_epi32_unsaturated(src, a, b)
+                } else {
+                    mm256_dpbusd_epi32::<USE_VNNI>(src, a, b)
+                }
+            };
+
+            let input32 = input.as_ptr() as *const i32;
+            let weights = self.weights_ptr();
+            let bias = self.biases.as_ptr() as *const __m256i;
+            let mob = _mm256_set1_epi32(i32::from(mobility));
+            let mob_w = mobility_weights.as_ptr() as *const __m256i;
+
+            let num_chunks = INPUT_DIMS / 4;
+            let mut p00 = _mm256_load_si256(bias);
+            let mut p01 = _mm256_load_si256(bias.add(1));
+            let mut p10 = _mm256_madd_epi16(mob, _mm256_load_si256(mob_w));
+            let mut p11 = _mm256_madd_epi16(mob, _mm256_load_si256(mob_w.add(1)));
+            let mut p20 = _mm256_setzero_si256();
+            let mut p21 = _mm256_setzero_si256();
+            let mut p30 = _mm256_setzero_si256();
+            let mut p31 = _mm256_setzero_si256();
+
+            let mut i = 0;
+            while i < num_chunks {
+                let in0 = _mm256_set1_epi32(*input32.add(i));
+                let col0 = weights.add(i * OUTPUT_DIMS * 4) as *const __m256i;
+                p00 = dot(p00, in0, *col0);
+                p01 = dot(p01, in0, *col0.add(1));
+
+                let in1 = _mm256_set1_epi32(*input32.add(i + 1));
+                let col1 = weights.add((i + 1) * OUTPUT_DIMS * 4) as *const __m256i;
+                p10 = dot(p10, in1, *col1);
+                p11 = dot(p11, in1, *col1.add(1));
+
+                let in2 = _mm256_set1_epi32(*input32.add(i + 2));
+                let col2 = weights.add((i + 2) * OUTPUT_DIMS * 4) as *const __m256i;
+                p20 = dot(p20, in2, *col2);
+                p21 = dot(p21, in2, *col2.add(1));
+
+                let in3 = _mm256_set1_epi32(*input32.add(i + 3));
+                let col3 = weights.add((i + 3) * OUTPUT_DIMS * 4) as *const __m256i;
+                p30 = dot(p30, in3, *col3);
+                p31 = dot(p31, in3, *col3.add(1));
+
+                i += 4;
+            }
+
+            [
+                _mm256_add_epi32(_mm256_add_epi32(p00, p10), _mm256_add_epi32(p20, p30)),
+                _mm256_add_epi32(_mm256_add_epi32(p01, p11), _mm256_add_epi32(p21, p31)),
+            ]
+        }
+    }
+
+    /// Computes a 32×64 AVX2 forward pass from a packed YMM input in chunk
+    /// order `[0, 2, 4, 6, 1, 3, 5, 7]`, returning 64 `i32` outputs in eight
+    /// YMM registers.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(super) fn forward_avx2_32x64_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+        &self,
+        packed_input: std::arch::x86_64::__m256i,
+    ) -> [std::arch::x86_64::__m256i; 8] {
+        use crate::eval::util::{mm256_dpbusd_epi32, mm256_dpbusd_epi32_unsaturated};
+        use std::arch::x86_64::*;
+
+        debug_assert_eq!(INPUT_DIMS, 32);
+        debug_assert_eq!(OUTPUT_DIMS, 64);
+
+        unsafe {
+            let weights = self.weights_ptr();
+            let bias = self.biases.as_ptr() as *const __m256i;
+
+            let mut acc0 = _mm256_load_si256(bias);
+            let mut acc1 = _mm256_load_si256(bias.add(1));
+            let mut acc2 = _mm256_load_si256(bias.add(2));
+            let mut acc3 = _mm256_load_si256(bias.add(3));
+            let mut acc4 = _mm256_load_si256(bias.add(4));
+            let mut acc5 = _mm256_load_si256(bias.add(5));
+            let mut acc6 = _mm256_load_si256(bias.add(6));
+            let mut acc7 = _mm256_load_si256(bias.add(7));
+
+            macro_rules! accumulate_pass {
+                ($packed:expr, $vnni:expr) => {{
+                    let packed = $packed;
+                    macro_rules! accumulate_chunk {
+                        ($idx:expr, $input:expr) => {{
+                            let input = $input;
+                            let col = weights.add($idx * OUTPUT_DIMS * 4) as *const __m256i;
+                            if $vnni {
+                                acc0 = mm256_dpbusd_epi32::<true>(acc0, input, *col);
+                                acc1 = mm256_dpbusd_epi32::<true>(acc1, input, *col.add(1));
+                                acc2 = mm256_dpbusd_epi32::<true>(acc2, input, *col.add(2));
+                                acc3 = mm256_dpbusd_epi32::<true>(acc3, input, *col.add(3));
+                                acc4 = mm256_dpbusd_epi32::<true>(acc4, input, *col.add(4));
+                                acc5 = mm256_dpbusd_epi32::<true>(acc5, input, *col.add(5));
+                                acc6 = mm256_dpbusd_epi32::<true>(acc6, input, *col.add(6));
+                                acc7 = mm256_dpbusd_epi32::<true>(acc7, input, *col.add(7));
+                            } else {
+                                acc0 = mm256_dpbusd_epi32_unsaturated(acc0, input, *col);
+                                acc1 = mm256_dpbusd_epi32_unsaturated(acc1, input, *col.add(1));
+                                acc2 = mm256_dpbusd_epi32_unsaturated(acc2, input, *col.add(2));
+                                acc3 = mm256_dpbusd_epi32_unsaturated(acc3, input, *col.add(3));
+                                acc4 = mm256_dpbusd_epi32_unsaturated(acc4, input, *col.add(4));
+                                acc5 = mm256_dpbusd_epi32_unsaturated(acc5, input, *col.add(5));
+                                acc6 = mm256_dpbusd_epi32_unsaturated(acc6, input, *col.add(6));
+                                acc7 = mm256_dpbusd_epi32_unsaturated(acc7, input, *col.add(7));
+                            }
+                        }};
+                    }
+
+                    let lo256 = _mm256_permute2x128_si256::<0x00>(packed, packed);
+                    accumulate_chunk!(0, _mm256_shuffle_epi32::<0x00>(lo256));
+                    accumulate_chunk!(2, _mm256_shuffle_epi32::<0x55>(lo256));
+                    accumulate_chunk!(4, _mm256_shuffle_epi32::<0xAA>(lo256));
+                    accumulate_chunk!(6, _mm256_shuffle_epi32::<0xFF>(lo256));
+
+                    let hi256 = _mm256_permute2x128_si256::<0x11>(packed, packed);
+                    accumulate_chunk!(1, _mm256_shuffle_epi32::<0x00>(hi256));
+                    accumulate_chunk!(3, _mm256_shuffle_epi32::<0x55>(hi256));
+                    accumulate_chunk!(5, _mm256_shuffle_epi32::<0xAA>(hi256));
+                    accumulate_chunk!(7, _mm256_shuffle_epi32::<0xFF>(hi256));
+                }};
+            }
+
+            if UNSATURATED {
+                accumulate_pass!(packed_input, false);
+            } else if USE_VNNI {
+                accumulate_pass!(packed_input, true);
+            } else {
+                // Pre-split `packed_input` once into `lo7` (`0..=127`) and `msb` (`{0, 128}`)
+                // and loop over the 8 chunks so LLVM does not transpose-unroll and spill all
+                // 16 broadcast vectors across the 8 output accumulators.
+                #[repr(C, align(32))]
+                struct SplitChunks {
+                    lo7: [i32; 8],
+                    msb: [i32; 8],
+                }
+                let highest_bit = _mm256_set1_epi8(0x80u8 as i8);
+                let ones16 = _mm256_set1_epi16(1);
+                let mut split = SplitChunks {
+                    lo7: [0; 8],
+                    msb: [0; 8],
+                };
+                _mm256_store_si256(
+                    split.lo7.as_mut_ptr() as *mut __m256i,
+                    _mm256_andnot_si256(highest_bit, packed_input),
+                );
+                _mm256_store_si256(
+                    split.msb.as_mut_ptr() as *mut __m256i,
+                    _mm256_and_si256(packed_input, highest_bit),
+                );
+
+                let mut slot = 0usize;
+                while slot < 8 {
+                    let idx = ((slot & 3) << 1) | (slot >> 2);
+                    let col = weights.add(idx * OUTPUT_DIMS * 4) as *const __m256i;
+                    let a_low7 = _mm256_set1_epi32(*split.lo7.as_ptr().add(slot));
+                    let a_msb = _mm256_set1_epi32(*split.msb.as_ptr().add(slot));
+                    macro_rules! dot_split {
+                        ($acc:ident, $off:expr) => {{
+                            let w = *col.add($off);
+                            let lo = _mm256_madd_epi16(_mm256_maddubs_epi16(a_low7, w), ones16);
+                            $acc = _mm256_add_epi32($acc, lo);
+                            let hi = _mm256_madd_epi16(_mm256_maddubs_epi16(a_msb, w), ones16);
+                            $acc = _mm256_add_epi32($acc, hi);
+                        }};
+                    }
+                    dot_split!(acc0, 0);
+                    dot_split!(acc1, 1);
+                    dot_split!(acc2, 2);
+                    dot_split!(acc3, 3);
+                    dot_split!(acc4, 4);
+                    dot_split!(acc5, 5);
+                    dot_split!(acc6, 6);
+                    dot_split!(acc7, 7);
+                    slot += 1;
+                }
+            }
+
+            [acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7]
+        }
+    }
+
+    /// Runs the AVX2 accelerated forward pass, optionally using VNNI.
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[inline]
     fn forward_avx2<const USE_VNNI: bool, const UNSATURATED: bool>(
@@ -578,7 +998,7 @@ impl<
             ];
 
             let input32 = input.as_ptr() as *const i32;
-            let weights = self.weights.as_ptr();
+            let weights = self.weights_ptr();
 
             let mut i = 0;
             while i + unroll <= num_chunks {
@@ -646,7 +1066,7 @@ impl<
             let input32 = input.as_ptr() as *const i32;
             for i in 0..num_chunks {
                 let in0 = vreinterpretq_u8_s32(vld1q_dup_s32(input32.add(i)));
-                let col0 = self.weights.as_ptr().add(i * OUTPUT_DIMS * 4);
+                let col0 = self.weights_ptr().add(i * OUTPUT_DIMS * 4);
 
                 for j in 0..num_regs {
                     let a_ptr = acc_ptr.add(j * OUTPUT_SIMD_WIDTH);
@@ -708,7 +1128,7 @@ impl<
             let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / 4;
             let high_bit = vdupq_n_u8(0x80);
-            let weights_base = self.weights.as_ptr();
+            let weights_base = self.weights_ptr();
             let input_ptr = input.as_ptr();
             let input32 = input.as_ptr() as *const i32;
             let bias_ptr = self.biases.as_ptr();
@@ -780,7 +1200,7 @@ impl<
             let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / 4;
             let high_bit = vdupq_n_u8(0x80);
-            let weights_base = self.weights.as_ptr();
+            let weights_base = self.weights_ptr();
             let input_ptr = input.as_ptr();
             let input32 = input.as_ptr() as *const i32;
             let bias_ptr = self.biases.as_ptr();
@@ -858,7 +1278,7 @@ impl<
             let num_chunks: usize = INPUT_DIMS.div_ceil(4);
             let num_regs = OUTPUT_DIMS / OUTPUT_SIMD_WIDTH;
             let high_bit = vdupq_n_u8(0x80);
-            let weights_base = self.weights.as_ptr();
+            let weights_base = self.weights_ptr();
             let input_ptr = input.as_ptr();
             let input32 = input.as_ptr() as *const i32;
             let out_ptr = output.as_mut_ptr() as *mut i32;
@@ -936,7 +1356,7 @@ impl<
             let num_regs = OUTPUT_DIMS / OUTPUT_SIMD_WIDTH;
             debug_assert!(num_regs <= I8MM_MAX_REGS);
 
-            let weights_base = self.weights.as_ptr();
+            let weights_base = self.weights_ptr();
             let input_ptr = input.as_ptr();
             let input32 = input.as_ptr() as *const i32;
             let bias_ptr = self.biases.as_ptr();
@@ -1060,10 +1480,10 @@ mod tests {
     fn build_layer<const I: usize, const O: usize, const PI: usize, const PO: usize>(
         seed: i32,
     ) -> LinearLayer<I, O, PI, PO> {
-        let weights = AlignedBuffer::from_elem(0, PI * PO);
+        let weights = Align64([[0i8; O]; PI]);
         let mut layer = LinearLayer {
             biases: Align64([0; PO]),
-            forward_fn: LinearLayer::<I, O, PI, PO>::select_forward_fn(weights.as_slice()),
+            forward_fn: LinearLayer::<I, O, PI, PO>::select_forward_fn(weights.0.as_flattened()),
             weights,
         };
 
@@ -1071,12 +1491,13 @@ mod tests {
             layer.biases[output_idx] = (output_idx as i32 * 101 + seed).rem_euclid(20_000) - 10_000;
             for input_idx in 0..I {
                 let weight_idx = layer.get_packed_weight_index(input_idx, output_idx);
-                layer.weights[weight_idx] =
+                layer.weights.0.as_flattened_mut()[weight_idx] =
                     ((output_idx as i32 * 37 + input_idx as i32 * 19 + seed).rem_euclid(255) - 127)
                         as i8;
             }
         }
-        layer.forward_fn = LinearLayer::<I, O, PI, PO>::select_forward_fn(layer.weights.as_slice());
+        layer.forward_fn =
+            LinearLayer::<I, O, PI, PO>::select_forward_fn(layer.weights.0.as_flattened());
 
         layer
     }
@@ -1089,13 +1510,15 @@ mod tests {
         for output_idx in 0..O {
             for input_idx in 0..I {
                 let weight_idx = layer.get_packed_weight_index(input_idx, output_idx);
-                layer.weights[weight_idx] = PAIRS[(input_idx / 2 + output_idx) % 4][input_idx % 2];
+                layer.weights.0.as_flattened_mut()[weight_idx] =
+                    PAIRS[(input_idx / 2 + output_idx) % 4][input_idx % 2];
             }
         }
         assert!(LinearLayer::<I, O, PI, PO>::pair_sums_fit_i16(
-            layer.weights.as_slice()
+            layer.weights.0.as_flattened()
         ));
-        layer.forward_fn = LinearLayer::<I, O, PI, PO>::select_forward_fn(layer.weights.as_slice());
+        layer.forward_fn =
+            LinearLayer::<I, O, PI, PO>::select_forward_fn(layer.weights.0.as_flattened());
         layer
     }
 
@@ -1105,6 +1528,7 @@ mod tests {
     ) -> [i32; O] {
         let mut output = [0; O];
         output.copy_from_slice(&layer.biases[..O]);
+        let weights = layer.weights.0.as_flattened();
 
         for input_idx in 0..I {
             let input_value = i32::from(input[input_idx]);
@@ -1113,7 +1537,7 @@ mod tests {
             }
             for (output_idx, out) in output.iter_mut().enumerate() {
                 let weight_idx = layer.get_packed_weight_index(input_idx, output_idx);
-                *out = out.wrapping_add(input_value * i32::from(layer.weights[weight_idx]));
+                *out = out.wrapping_add(input_value * i32::from(weights[weight_idx]));
             }
         }
 
@@ -1208,7 +1632,8 @@ mod tests {
                     0
                 };
                 assert_eq!(
-                    layer.weights[packed_idx], expected,
+                    layer.weights.0.as_flattened()[packed_idx],
+                    expected,
                     "input {input_idx}, output {output_idx}",
                 );
             }
@@ -1233,7 +1658,7 @@ mod tests {
     fn forward_scalar_wraps_on_i32_overflow() {
         let mut layer = build_layer::<1, 1, 4, 1>(0);
         layer.biases[0] = i32::MAX;
-        layer.weights[0] = 1;
+        layer.weights.0.as_flattened_mut()[0] = 1;
         let input = Align64([1, 0, 0, 0]);
         let mut output = Align64([0]);
 
@@ -1320,10 +1745,10 @@ mod tests {
         }
 
         use super::super::{
-            L1_INPUT_DIMS, L1_OUTPUT_DIMS, L1_PADDED_INPUT_DIMS, L1_PADDED_OUTPUT_DIMS,
-            L2_INPUT_DIMS, L2_OUTPUT_DIMS, L2_PADDED_INPUT_DIMS, L2_PADDED_OUTPUT_DIMS,
+            L1_FEATURE_DIMS, L1_OUTPUT_DIMS, L2_INPUT_DIMS, L2_OUTPUT_DIMS, L2_PADDED_INPUT_DIMS,
+            L2_PADDED_OUTPUT_DIMS,
         };
-        run::<L1_INPUT_DIMS, L1_OUTPUT_DIMS, L1_PADDED_INPUT_DIMS, L1_PADDED_OUTPUT_DIMS>();
+        run::<L1_FEATURE_DIMS, L1_OUTPUT_DIMS, L1_FEATURE_DIMS, L1_OUTPUT_DIMS>();
         run::<L2_INPUT_DIMS, L2_OUTPUT_DIMS, L2_PADDED_INPUT_DIMS, L2_PADDED_OUTPUT_DIMS>();
         run::<18, 48, 24, 56>();
         run::<23, 8, 24, 8>();

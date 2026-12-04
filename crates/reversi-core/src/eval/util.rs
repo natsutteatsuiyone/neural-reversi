@@ -3,11 +3,7 @@
 use std::io::{self, Read};
 
 use crate::eval::pattern_feature::{NUM_PATTERN_FEATURES, PatternFeature};
-#[cfg(any(
-    test,
-    all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon")))]
 use crate::util::align::Align64;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -20,11 +16,7 @@ pub const fn ceil_to_multiple(n: usize, base: usize) -> usize {
     n.div_ceil(base) * base
 }
 
-#[cfg(any(
-    test,
-    all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 pub fn clone_biases<T: Copy, const SRC: usize, const N: usize>(
     biases: &Align64<[T; SRC]>,

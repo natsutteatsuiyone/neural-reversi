@@ -6,23 +6,23 @@ public import NeuralReversi.MidgameScoreRange.Domain
 
 namespace NeuralReversi.Eval.OutputLayer
 
-def layerScore (raw : BitVec 32) : Int :=
-  min (max (raw.sshiftRight 6).toInt (-32767)) 32767
+def scaledRaw (raw : BitVec 32) : Int :=
+  (raw.sshiftRight 6).toInt
 
 def networkScore (raw : BitVec 32) : Int :=
-  MidgameScoreRange.evalClamp (layerScore raw)
+  MidgameScoreRange.evalClamp (scaledRaw raw)
 
 def ScaledScoreContract : Prop :=
   ∀ raw : BitVec 32,
-    layerScore raw = min (max (raw.toInt / 64) (-32767)) 32767 ∧
-    -32767 ≤ layerScore raw ∧ layerScore raw ≤ 32767
+    scaledRaw raw = raw.toInt / 64 ∧
+    -33554432 ≤ scaledRaw raw ∧ scaledRaw raw ≤ 33554431
 
 theorem scaledScoreContract_proven : ScaledScoreContract := by
   intro raw
-  unfold layerScore
+  unfold scaledRaw
   rw [BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow]
-  change _ = _ ∧ -32767 ≤ min (max (raw.toInt / 64) (-32767)) 32767 ∧
-    min (max (raw.toInt / 64) (-32767)) 32767 ≤ 32767
+  have low := BitVec.le_toInt raw
+  have high := BitVec.toInt_lt (x := raw)
   exact ⟨rfl, by omega, by omega⟩
 
 def NetworkScoreContract : Prop :=
@@ -35,7 +35,5 @@ theorem networkScoreContract_proven : NetworkScoreContract := by
   unfold networkScore
   refine ⟨?_, MidgameScoreRange.eval_clamp_finite _⟩
   rw [(scaledScoreContract_proven raw).1]
-  unfold MidgameScoreRange.evalClamp
-  omega
 
 end NeuralReversi.Eval.OutputLayer

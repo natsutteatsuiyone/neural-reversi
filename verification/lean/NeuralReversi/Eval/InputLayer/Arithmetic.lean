@@ -135,21 +135,39 @@ theorem wrappingRowsContract_proven : WrappingRowsContract := by
   | zero => rfl
   | succ n ih => rw [addRows, ih, sumRows, BitVec.ofInt_add]
 
+def groupSum (w : Nat → BitVec 16) (n : Nat) : BitVec 16 :=
+  (w (4 * n) + w (4 * n + 1)) + (w (4 * n + 2) + w (4 * n + 3))
+
 def addGroups (bias : BitVec 16) (w : Nat → BitVec 16) : Nat → BitVec 16
   | 0 => bias
-  | n + 1 =>
-    addGroups bias w n + ((w (4 * n) + w (4 * n + 1)) + (w (4 * n + 2) + w (4 * n + 3)))
+  | n + 1 => addGroups bias w n + groupSum w n
+
+/-- Cold-first AVX-512 feature group order: 9-square groups (20, 24) before 8- and 7-square groups. -/
+def avx512GroupOrder : List Nat := [5, 6, 0, 1, 2, 3, 4, 7]
+
+def addGroupsInOrder (bias : BitVec 16) (w : Nat → BitVec 16) (order : List Nat) : BitVec 16 :=
+  order.foldl (fun acc n => acc + groupSum w n) bias
 
 def GroupedAdditionContract : Prop :=
-  ∀ bias weights groups, addGroups bias weights groups = addRows bias weights (4 * groups)
+  (∀ bias weights groups, addGroups bias weights groups = addRows bias weights (4 * groups)) ∧
+  (∀ bias weights, addGroupsInOrder bias weights avx512GroupOrder = addRows bias weights 32)
 
-theorem groupedAdditionContract_proven : GroupedAdditionContract := by
-  intro bias weights groups
+private theorem addGroups_eq_addRows (bias : BitVec 16) (weights : Nat → BitVec 16) (groups : Nat) :
+    addGroups bias weights groups = addRows bias weights (4 * groups) := by
   induction groups with
   | zero => rfl
   | succ n ih =>
-    rw [addGroups, ih, show 4 * (n + 1) = 4 * n + 1 + 1 + 1 + 1 by omega]
+    rw [addGroups, groupSum, ih, show 4 * (n + 1) = 4 * n + 1 + 1 + 1 + 1 by omega]
     rw [addRows, addRows, addRows, addRows]
     simp only [BitVec.add_assoc]
+
+private theorem avx512GroupOrder_eq_addGroups (bias : BitVec 16) (w : Nat → BitVec 16) :
+    addGroupsInOrder bias w avx512GroupOrder = addGroups bias w 8 := by
+  simp only [addGroupsInOrder, avx512GroupOrder, List.foldl, addGroups]
+  ac_rfl
+
+theorem groupedAdditionContract_proven : GroupedAdditionContract :=
+  ⟨addGroups_eq_addRows, fun bias weights =>
+    (avx512GroupOrder_eq_addGroups bias weights).trans (addGroups_eq_addRows bias weights 8)⟩
 
 end NeuralReversi.Eval.InputLayer

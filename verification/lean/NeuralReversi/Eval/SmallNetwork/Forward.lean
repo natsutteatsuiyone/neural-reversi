@@ -30,7 +30,7 @@ def HiddenWordContract : Prop :=
 theorem hiddenWordContract_proven : HiddenWordContract := by
   intro kernel bias selected
   have add := InputLayer.wrappingRowsContract_proven bias selected 32
-  have group := InputLayer.groupedAdditionContract_proven
+  have group := InputLayer.groupedAdditionContract_proven.1
     (BitVec.ofInt 16 bias) (fun i => BitVec.ofInt 16 (selected i)) 8
   have exactGroup := group.trans add
   cases kernel

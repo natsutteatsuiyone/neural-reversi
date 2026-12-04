@@ -122,6 +122,82 @@ private theorem avx2Shuffle_selection : ∀ i : Fin 32,
       (avx2WordsIndex ⟨j.val / 16 * 8 + j.val % 8, by omega⟩).val = i.val % 16 := by
   decide
 
+/-- AVX-512 fused L1 activation packs 16 natural-order words via VPACKUSWB
+    without a cross-lane permute, yielding square then ReLU in each 128-bit lane. -/
+def avx512PackedOutput (input : Fin 16 → Int32) (i : Fin 32) : Int :=
+  let x := (input ⟨i.val / 16 * 8 + i.val % 8, by omega⟩).toInt
+  if i.val % 16 < 8 then x86Square x else satU8 (satI16 x / 64)
+
+/-- Four-byte L2 chunk index stored at slot `s` of `avx512PackedOutput`. -/
+def avx512FusedChunkOrder (s : Fin 8) : Fin 8 :=
+  match s.val with
+  | 0 => ⟨0, by decide⟩
+  | 1 => ⟨1, by decide⟩
+  | 2 => ⟨4, by decide⟩
+  | 3 => ⟨5, by decide⟩
+  | 4 => ⟨2, by decide⟩
+  | 5 => ⟨3, by decide⟩
+  | 6 => ⟨6, by decide⟩
+  | _ => ⟨7, by decide⟩
+
+/-- Four-byte L2 chunk index stored at slot `s` of `avx2PackedOutput`. -/
+def avx2FusedChunkOrder (s : Fin 8) : Fin 8 :=
+  match s.val with
+  | 0 => ⟨0, by decide⟩
+  | 1 => ⟨2, by decide⟩
+  | 2 => ⟨4, by decide⟩
+  | 3 => ⟨6, by decide⟩
+  | 4 => ⟨1, by decide⟩
+  | 5 => ⟨3, by decide⟩
+  | 6 => ⟨5, by decide⟩
+  | _ => ⟨7, by decide⟩
+
+theorem avx512FusedChunkOrder_perm :
+    List.Perm ((List.range 8).map (fun s => if h : s < 8 then (avx512FusedChunkOrder ⟨s, h⟩).val else s))
+      (List.range 8) := by
+  decide
+
+theorem avx2FusedChunkOrder_perm :
+    List.Perm ((List.range 8).map (fun s => if h : s < 8 then (avx2FusedChunkOrder ⟨s, h⟩).val else s))
+      (List.range 8) := by
+  decide
+
+private theorem avx512Packed_selection : ∀ (s : Fin 8) (lane : Fin 4),
+    let idx := 4 * s.val + lane.val
+    let c := (avx512FusedChunkOrder s).val
+    (idx % 16 < 8 ↔ 4 * c + lane.val < 16) ∧
+      idx / 16 * 8 + idx % 8 = (4 * c + lane.val) % 16 := by
+  decide
+
+private theorem avx2Packed_selection : ∀ (s : Fin 8) (lane : Fin 4),
+    let idx := 4 * s.val + lane.val
+    let c := (avx2FusedChunkOrder s).val
+    (idx % 16 < 8 ↔ 4 * c + lane.val < 16) ∧
+      (avx2WordsIndex ⟨idx / 16 * 8 + idx % 8, by omega⟩).val = (4 * c + lane.val) % 16 := by
+  decide
+
+theorem avx512PackedOutput_chunk (input : Fin 16 → Int32) (s : Fin 8) (lane : Fin 4) :
+    let idx : Fin 32 := ⟨4 * s.val + lane.val, by omega⟩
+    let c := (avx512FusedChunkOrder s).val
+    let x := (input ⟨(4 * c + lane.val) % 16, Nat.mod_lt _ (by decide)⟩).toInt
+    avx512PackedOutput input idx =
+      if 4 * c + lane.val < 16 then squareSpec x else reluSpec x := by
+  obtain ⟨hs, hi⟩ := avx512Packed_selection s lane
+  have indexEq : (⟨(4 * s.val + lane.val) / 16 * 8 + (4 * s.val + lane.val) % 8, by omega⟩ : Fin 16) =
+      ⟨(4 * (avx512FusedChunkOrder s).val + lane.val) % 16, Nat.mod_lt _ (by decide)⟩ := Fin.ext hi
+  simp only [avx512PackedOutput, hs, indexEq, x86Square_sound, saturatedRelu_sound]
+
+theorem avx2PackedOutput_chunk (input : Fin 16 → Int32) (s : Fin 8) (lane : Fin 4) :
+    let idx : Fin 32 := ⟨4 * s.val + lane.val, by omega⟩
+    let c := (avx2FusedChunkOrder s).val
+    let x := (input ⟨(4 * c + lane.val) % 16, Nat.mod_lt _ (by decide)⟩).toInt
+    avx2PackedOutput input idx =
+      if 4 * c + lane.val < 16 then squareSpec x else reluSpec x := by
+  obtain ⟨hs, hi⟩ := avx2Packed_selection s lane
+  have indexEq : avx2WordsIndex ⟨(4 * s.val + lane.val) / 16 * 8 + (4 * s.val + lane.val) % 8, by omega⟩ =
+      ⟨(4 * (avx2FusedChunkOrder s).val + lane.val) % 16, Nat.mod_lt _ (by decide)⟩ := Fin.ext hi
+  simp only [avx2PackedOutput, hs, indexEq, x86Square_sound, saturatedRelu_sound]
+
 inductive Backend where
   | scalar | avx2 | avx512 | neon
 
@@ -346,5 +422,95 @@ theorem leadingDotProductContract_proven : LeadingDotProductContract := by
     simp only [packed, canonical, Function.comp_apply, value]
   rw [eq]
   exact wordSum_perm ((mainStoreOrder_perm backend).map canonical)
+
+def scReluU16StoreLanes (backend : Backend) (size : Nat) : Nat :=
+  match backend with
+  | .avx512 => if size % 32 = 0 then 16 else 0
+  | .avx2 => if size % 16 = 0 then 8 else 0
+  | .scalar | .neon => 0
+
+def scReluU16StoreOrder (backend : Backend) (size i : Nat) : Nat :=
+  let lanes := scReluU16StoreLanes backend size
+  if lanes = 0 then i
+  else
+    let block := lanes * 2
+    let p := i % block
+    i - p + 4 * (p / 8) + p % 8 / 4 * lanes + p % 4
+
+/-- In each 128-bit lane, PACKUSDW stores four values from the first vector
+    followed by four values from the second vector. -/
+def packedU16LaneIndex (lanes pos : Nat) : Nat :=
+  pos % 8 / 4 * lanes + pos / 8 * 4 + pos % 4
+
+def packedU16Source (lanes i : Nat) : Nat :=
+  i / (2 * lanes) * (2 * lanes) + packedU16LaneIndex lanes (i % (2 * lanes))
+
+private theorem packedU16Source_eq_order (backend : Backend) (size i : Nat)
+    (hw : scReluU16StoreLanes backend size = 8 ∨ scReluU16StoreLanes backend size = 16) :
+    packedU16Source (scReluU16StoreLanes backend size) i = scReluU16StoreOrder backend size i := by
+  unfold scReluU16StoreOrder
+  rcases hw with h | h <;> simp [h, packedU16Source, packedU16LaneIndex] <;> omega
+
+private theorem scReluU16StoreOrder_lt (backend : Backend) (size i : Nat) (h : i < size) :
+    scReluU16StoreOrder backend size i < size := by
+  cases backend with
+  | scalar | neon => exact h
+  | avx2 =>
+    by_cases h16 : size % 16 = 0 <;> simp [scReluU16StoreOrder, scReluU16StoreLanes, h16] <;> omega
+  | avx512 =>
+    by_cases h32 : size % 32 = 0 <;> simp [scReluU16StoreOrder, scReluU16StoreLanes, h32] <;> omega
+
+private theorem nonzeroU16StoreLanes (backend : Backend) (size : Nat)
+    (h : scReluU16StoreLanes backend size ≠ 0) :
+    scReluU16StoreLanes backend size = 8 ∨ scReluU16StoreLanes backend size = 16 := by
+  cases backend <;> simp_all [scReluU16StoreLanes] <;> split <;> simp_all
+
+def scReluU16Output (backend : Backend) (size : Nat) (input : Nat → Int32) (i : Nat) : Int :=
+  let lanes := scReluU16StoreLanes backend size
+  if lanes ≠ 0 then scReluX86 true (input (packedU16Source lanes i)).toInt
+  else scReluSpec (input i).toInt
+
+def ScReluU16Contract : Prop :=
+  ∀ (backend : Backend) (size : Nat) (input : Nat → Int32) (i : Nat), i < size →
+    let source := scReluU16StoreOrder backend size i
+    source < size ∧ scReluU16Output backend size input i = scReluSpec (input source).toInt ∧
+      0 ≤ scReluU16Output backend size input i ∧ scReluU16Output backend size input i ≤ 254
+
+theorem scReluU16Contract_proven : ScReluU16Contract := by
+  intro backend size input i within
+  have equal : scReluU16Output backend size input i =
+      scReluSpec (input (scReluU16StoreOrder backend size i)).toInt := by
+    unfold scReluU16Output
+    by_cases h : scReluU16StoreLanes backend size = 0
+    · simp only [h, ne_eq, not_true_eq_false, ↓reduceIte, scReluU16StoreOrder]
+    · have wide := nonzeroU16StoreLanes backend size h
+      simp only [h, ne_eq, not_false_eq_true, ↓reduceIte, scReluX86_sound]
+      rw [packedU16Source_eq_order backend size i wide]
+  exact ⟨scReluU16StoreOrder_lt backend size i within, equal, equal ▸
+    scReluSpec_bounds (input (scReluU16StoreOrder backend size i)).toInt⟩
+
+private theorem mainU16StoreOrder_perm (backend : Backend) :
+    List.Perm ((List.range 64).map (scReluU16StoreOrder backend 64)) (List.range 64) := by
+  cases backend <;> decide
+
+def LeadingU16DotProductContract : Prop :=
+  ∀ (backend : Backend) (inputs : Nat → Int32) (weights : Nat → BitVec 32),
+    let indices := List.range 64
+    let canonical := fun i => BitVec.ofInt 32 (scReluSpec (inputs i).toInt) * weights i
+    let packed := fun i => BitVec.ofInt 32 (scReluU16Output backend 64 inputs i) *
+      weights (scReluU16StoreOrder backend 64 i)
+    (indices.map packed).sum = (indices.map canonical).sum
+
+theorem leadingU16DotProductContract_proven : LeadingU16DotProductContract := by
+  intro backend inputs weights indices canonical packed
+  have eq : indices.map packed = (indices.map (scReluU16StoreOrder backend 64)).map canonical := by
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro i mem
+    have within : i < 64 := List.mem_range.mp mem
+    have value := (scReluU16Contract_proven backend 64 inputs i within).2.1
+    simp only [packed, canonical, Function.comp_apply, value]
+  rw [eq]
+  exact wordSum_perm ((mainU16StoreOrder_perm backend).map canonical)
 
 end NeuralReversi.Eval.Activations

@@ -1,6 +1,7 @@
 //! 64-byte-aligned wrapper for SIMD and cache-line optimization.
 
 use std::fmt;
+use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
 
 /// Wrapper type ensuring 64-byte alignment for SIMD operations and cache line optimization.
@@ -21,29 +22,44 @@ impl<T> Align64<T> {
     }
 }
 
-impl<const N: usize> Align64<[u8; N]> {
-    #[inline(always)]
-    pub fn sub_array<const OFFSET: usize, const LEN: usize>(&self) -> &Align64<[u8; LEN]> {
-        const {
-            assert!(OFFSET.is_multiple_of(64));
-            assert!(matches!(OFFSET.checked_add(LEN), Some(end) if end <= N));
-            assert!(std::mem::size_of::<Align64<[u8; LEN]>>() == LEN);
-        }
-        // SAFETY: the assertions above keep the aligned, padding-free subarray inside `self`.
-        unsafe { &*self.0.as_ptr().add(OFFSET).cast::<Align64<[u8; LEN]>>() }
-    }
-
+impl<T, const N: usize> Align64<[T; N]> {
     #[inline(always)]
     pub fn sub_array_mut<const OFFSET: usize, const LEN: usize>(
         &mut self,
-    ) -> &mut Align64<[u8; LEN]> {
+    ) -> &mut Align64<[T; LEN]> {
         const {
-            assert!(OFFSET.is_multiple_of(64));
+            assert!(matches!(
+                OFFSET.checked_mul(std::mem::size_of::<T>()),
+                Some(bytes) if bytes.is_multiple_of(64)
+            ));
             assert!(matches!(OFFSET.checked_add(LEN), Some(end) if end <= N));
-            assert!(std::mem::size_of::<Align64<[u8; LEN]>>() == LEN);
+            assert!(matches!(
+                LEN.checked_mul(std::mem::size_of::<T>()),
+                Some(bytes) if std::mem::size_of::<Align64<[T; LEN]>>() == bytes
+            ));
         }
         // SAFETY: the assertions above keep the aligned, padding-free subarray inside `self`.
-        unsafe { &mut *self.0.as_mut_ptr().add(OFFSET).cast::<Align64<[u8; LEN]>>() }
+        unsafe { &mut *self.0.as_mut_ptr().add(OFFSET).cast::<Align64<[T; LEN]>>() }
+    }
+}
+
+impl<const N: usize> Align64<[MaybeUninit<u8>; N]> {
+    /// Creates an uninitialized 64-byte-aligned byte array.
+    #[inline(always)]
+    pub fn uninit() -> Self {
+        Self([const { MaybeUninit::uninit() }; N])
+    }
+
+    /// Reinterprets the array as initialized.
+    ///
+    /// # Safety
+    ///
+    /// Every element in `self` must have been initialized.
+    #[inline(always)]
+    pub unsafe fn assume_init_ref(&self) -> &Align64<[u8; N]> {
+        // SAFETY: `Align64<[MaybeUninit<u8>; N]>` and `Align64<[u8; N]>` have identical
+        // `#[repr(C, align(64))]` layout, and the caller guarantees initialization.
+        unsafe { &*std::ptr::from_ref(self).cast::<Align64<[u8; N]>>() }
     }
 }
 
@@ -83,33 +99,34 @@ mod tests {
     }
 
     #[test]
-    fn sub_array_preserves_alignment_and_isolates_adjacent_bytes() {
-        let mut buf = Align64([0xAAu8; 288]);
+    fn sub_array_mut_preserves_alignment_and_isolates_adjacent_bytes() {
+        let mut buf = Align64([MaybeUninit::new(0xAAu8); 256]);
         let base = buf.as_ptr().addr();
 
         {
             let first = buf.sub_array_mut::<0, 128>();
             assert_eq!(first.as_ptr().addr(), base);
             assert_eq!(first.as_ptr().addr() % 64, 0);
-            first[0] = 0x11;
-            first[127] = 0x22;
+            first[0].write(0x11);
+            first[127].write(0x22);
         }
         {
             let second = buf.sub_array_mut::<128, 128>();
             assert_eq!(second.as_ptr().addr(), base + 128);
             assert_eq!(second.as_ptr().addr() % 64, 0);
-            assert_eq!(second[0], 0xAA);
-            second[0] = 0x33;
-            second[127] = 0x44;
+            assert_eq!(unsafe { second[0].assume_init() }, 0xAA);
+            second[0].write(0x33);
+            second[127].write(0x44);
         }
 
-        let combined = buf.sub_array::<0, 256>();
-        assert_eq!(combined.as_ptr().addr(), base);
-        assert_eq!(combined.as_ptr().addr() % 64, 0);
+        let init = unsafe { buf.assume_init_ref() };
+        assert_eq!(init.as_ptr().addr(), base);
+        assert_eq!(init.as_ptr().addr() % 64, 0);
         assert_eq!(
-            (combined[0], combined[127], combined[128], combined[255]),
+            (init[0], init[127], init[128], init[255]),
             (0x11, 0x22, 0x33, 0x44)
         );
-        assert!(buf[256..].iter().all(|&b| b == 0xAA));
+        assert!(init[1..127].iter().all(|&b| b == 0xAA));
+        assert!(init[129..255].iter().all(|&b| b == 0xAA));
     }
 }

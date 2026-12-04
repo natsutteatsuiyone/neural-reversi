@@ -56,6 +56,7 @@ fn sqr_clipped_relu_scalar(input: &[i32], output: &mut [u8]) {
 /// The first 16 bytes receive the square-clipped output, and the next 16 bytes
 /// receive the clipped-ReLU output.
 #[inline(always)]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
 pub fn sqr_clipped_and_clipped_relu_16<const IN: usize, const OUT: usize>(
     input: &Align64<[i32; IN]>,
     output: &mut Align64<[u8; OUT]>,
@@ -145,6 +146,41 @@ fn sqr_clipped_and_clipped_relu_16_avx512<const IN: usize, const OUT: usize>(
     }
 }
 
+/// Computes the fused L1 activation for 16 `i32` lanes in registers on AVX-512.
+///
+/// Leaves the 32 packed `u8` outputs in the 8 four-byte chunk order produced by
+/// `VPACKUSWB` (`[0, 1, 4, 5, 2, 3, 6, 7]`) so the fused L2 kernel can consume
+/// them without a cross-lane permute or memory round-trip.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+#[inline(always)]
+pub(super) fn sqr_clipped_and_clipped_relu_16_avx512_regs(l1: __m512i) -> __m256i {
+    unsafe {
+        let words = _mm512_cvtsepi32_epi16(l1);
+        const SHIFT: i32 = HIDDEN_WEIGHT_SCALE_BITS * 2 + 8 - 16;
+        let sqr_words = _mm256_srli_epi16(_mm256_mulhi_epi16(words, words), SHIFT);
+        let relu_words = _mm256_srai_epi16(words, HIDDEN_WEIGHT_SCALE_BITS);
+        _mm256_packus_epi16(sqr_words, relu_words)
+    }
+}
+
+/// Computes the fused L1 activation for 16 `i32` lanes in registers on AVX2.
+///
+/// Leaves the 32 packed `u8` outputs in the 8 four-byte chunk order produced by
+/// `VPACKSSDW` followed by `VPACKUSWB` (`[0, 2, 4, 6, 1, 3, 5, 7]`) so the
+/// fused L2 kernel can consume them without `VPERMD` or a memory round-trip.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline(always)]
+#[allow(dead_code)]
+pub(super) fn sqr_clipped_and_clipped_relu_16_avx2_regs(l1: [__m256i; 2]) -> __m256i {
+    unsafe {
+        let words = _mm256_packs_epi32(l1[0], l1[1]);
+        const SHIFT: i32 = HIDDEN_WEIGHT_SCALE_BITS * 2 + 8 - 16;
+        let sqr_words = _mm256_srli_epi16(_mm256_mulhi_epi16(words, words), SHIFT);
+        let relu_words = _mm256_srai_epi16(words, HIDDEN_WEIGHT_SCALE_BITS);
+        _mm256_packus_epi16(sqr_words, relu_words)
+    }
+}
+
 /// Applies the fused L1 activation using ARM NEON.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
@@ -194,6 +230,7 @@ fn sqr_clipped_and_clipped_relu_16_neon<const IN: usize, const OUT: usize>(
 /// lane interleaving their `packus` chain produces. Consumers must reorder their
 /// own per-element data by [`screlu_store_order`].
 #[inline(always)]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
 pub fn screlu<const SIZE: usize>(input: &Align64<[i32; SIZE]>, output: &mut Align64<[u8; SIZE]>) {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx512bw") => {
@@ -215,6 +252,7 @@ pub fn screlu<const SIZE: usize>(input: &Align64<[i32; SIZE]>, output: &mut Alig
 ///
 /// The order is the identity for the kernels that emit input order (scalar,
 /// 128-bit x86-64, and NEON).
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
 pub fn screlu_store_order<const SIZE: usize>() -> [usize; SIZE] {
     let lanes = screlu_store_lanes::<SIZE>();
     std::array::from_fn(|pos| {
@@ -232,8 +270,104 @@ pub fn screlu_store_order<const SIZE: usize>() -> [usize; SIZE] {
     })
 }
 
+/// Returns the input element index at each `u16` lane of the fused x86-64
+/// SCReLU output (`VPACKUSDW` only, skipping `VPACKUSWB`).
+///
+/// Consumers that multiply those `u16` lanes directly (such as the fused
+/// output layer) reorder their weights by this permutation at load time.
+#[allow(dead_code)]
+pub fn screlu_u16_store_order<const SIZE: usize>() -> [usize; SIZE] {
+    let lanes = screlu_u16_store_lanes::<SIZE>();
+    std::array::from_fn(|pos| {
+        if lanes == 0 {
+            pos
+        } else {
+            // `packus_epi32(a, b)` packs 4 elements of `a` then 4 elements of
+            // `b` inside each 128-bit lane, interleaving 4-element groups in a
+            // `2 * lanes` block.
+            let block = lanes * 2;
+            let p = pos % block;
+            pos - p + 4 * (p / 8) + ((p % 8) / 4) * lanes + p % 4
+        }
+    })
+}
+
+/// Returns the number of `i32` lanes in the vectors the fused `u16` SCReLU
+/// packs from, or `0` when the active target does not use that path.
+#[allow(dead_code)]
+const fn screlu_u16_store_lanes<const SIZE: usize>() -> usize {
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx512bw") => {
+            if SIZE.is_multiple_of(AVX512_SIMD_WIDTH / 2) {
+                AVX512_SIMD_WIDTH / size_of::<i32>()
+            } else {
+                0
+            }
+        }
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            if SIZE.is_multiple_of(AVX2_SIMD_WIDTH / 2) {
+                AVX2_SIMD_WIDTH / size_of::<i32>()
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Computes Squared Clipped ReLU for 64 `i32` lanes into two `u16` AVX-512
+/// registers (`0..=254` per lane) in [`screlu_u16_store_order`] order.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+#[inline(always)]
+pub(super) fn screlu_u16_avx512_regs(l2: [__m512i; 4]) -> [__m512i; 2] {
+    unsafe {
+        let max_val = _mm512_set1_epi32(255 << HIDDEN_WEIGHT_SCALE_BITS);
+        let words0 = _mm512_packus_epi32(
+            _mm512_min_epi32(l2[0], max_val),
+            _mm512_min_epi32(l2[1], max_val),
+        );
+        let words1 = _mm512_packus_epi32(
+            _mm512_min_epi32(l2[2], max_val),
+            _mm512_min_epi32(l2[3], max_val),
+        );
+        const SHIFT: u32 = (HIDDEN_WEIGHT_SCALE_BITS * 2 + 8 - 16) as u32;
+        [
+            _mm512_srli_epi16::<SHIFT>(_mm512_mulhi_epu16(words0, words0)),
+            _mm512_srli_epi16::<SHIFT>(_mm512_mulhi_epu16(words1, words1)),
+        ]
+    }
+}
+
+/// Computes Squared Clipped ReLU for 64 `i32` lanes into four `u16` AVX2
+/// registers (`0..=254` per lane) in [`screlu_u16_store_order`] order.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline(always)]
+#[allow(dead_code)]
+pub(super) fn screlu_u16_avx2_regs(l2: [__m256i; 8]) -> [__m256i; 4] {
+    unsafe {
+        let max_val = _mm256_set1_epi32(255 << HIDDEN_WEIGHT_SCALE_BITS);
+        const SHIFT: i32 = HIDDEN_WEIGHT_SCALE_BITS * 2 + 8 - 16;
+        macro_rules! pair {
+            ($a:expr, $b:expr) => {{
+                let w = _mm256_packus_epi32(
+                    _mm256_min_epi32($a, max_val),
+                    _mm256_min_epi32($b, max_val),
+                );
+                _mm256_srli_epi16(_mm256_mulhi_epu16(w, w), SHIFT)
+            }};
+        }
+        [
+            pair!(l2[0], l2[1]),
+            pair!(l2[2], l2[3]),
+            pair!(l2[4], l2[5]),
+            pair!(l2[6], l2[7]),
+        ]
+    }
+}
+
 /// Returns the number of `i32` lanes in the vectors [`screlu`] packs from, or `0`
 /// when the selected kernel emits input order.
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
 const fn screlu_store_lanes<const SIZE: usize>() -> usize {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx512bw") => {
@@ -548,6 +682,136 @@ mod tests {
         unsafe { sqr_clipped_and_clipped_relu_16_avx2(&input, &mut output) };
 
         assert_eq!(output.as_ref(), &expected_fused_l1_output(&FUSED_L1_INPUT));
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    fn avx512_fused_l1_regs_matches_reference_in_chunk_order() {
+        let input = Align64(FUSED_L1_INPUT);
+        let expected = expected_fused_l1_output(&FUSED_L1_INPUT);
+        let mut actual = Align64([0u8; 32]);
+        unsafe {
+            let v = _mm512_load_si512(input.as_ptr() as *const __m512i);
+            let packed = sqr_clipped_and_clipped_relu_16_avx512_regs(v);
+            _mm256_store_si256(actual.as_mut_ptr() as *mut __m256i, packed);
+        }
+        const CHUNK_ORDER: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
+        for (slot, &chunk) in CHUNK_ORDER.iter().enumerate() {
+            assert_eq!(
+                &actual[slot * 4..slot * 4 + 4],
+                &expected[chunk * 4..chunk * 4 + 4],
+                "slot {slot} -> chunk {chunk}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    fn avx2_fused_l1_regs_matches_reference_in_chunk_order() {
+        let input = Align64(FUSED_L1_INPUT);
+        let expected = expected_fused_l1_output(&FUSED_L1_INPUT);
+        let mut actual = Align64([0u8; 32]);
+        unsafe {
+            let ptr = input.as_ptr() as *const __m256i;
+            let packed = sqr_clipped_and_clipped_relu_16_avx2_regs([
+                _mm256_load_si256(ptr),
+                _mm256_load_si256(ptr.add(1)),
+            ]);
+            _mm256_store_si256(actual.as_mut_ptr() as *mut __m256i, packed);
+        }
+        const CHUNK_ORDER: [usize; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
+        for (slot, &chunk) in CHUNK_ORDER.iter().enumerate() {
+            assert_eq!(
+                &actual[slot * 4..slot * 4 + 4],
+                &expected[chunk * 4..chunk * 4 + 4],
+                "slot {slot} -> chunk {chunk}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    fn screlu_u16_avx512_regs_matches_reference_and_store_order() {
+        let mut input = patterned_input::<64>(29, 5347, 20_000);
+        input[..8].copy_from_slice(&[
+            i32::MIN,
+            -1,
+            0,
+            ACTIVATION_CEILING - 1,
+            ACTIVATION_CEILING,
+            ACTIVATION_CEILING + 1,
+            i32::MAX,
+            63,
+        ]);
+        let input = Align64(input);
+        let mut actual = Align64([0u16; 64]);
+        unsafe {
+            let ptr = input.as_ptr() as *const __m512i;
+            let [w0, w1] = screlu_u16_avx512_regs([
+                _mm512_load_si512(ptr),
+                _mm512_load_si512(ptr.add(1)),
+                _mm512_load_si512(ptr.add(2)),
+                _mm512_load_si512(ptr.add(3)),
+            ]);
+            let out_ptr = actual.as_mut_ptr() as *mut __m512i;
+            _mm512_store_si512(out_ptr, w0);
+            _mm512_store_si512(out_ptr.add(1), w1);
+        }
+        let order = screlu_u16_store_order::<64>();
+        for (pos, &src) in order.iter().enumerate() {
+            assert_eq!(
+                actual[pos],
+                u16::from(reference_screlu(input[src])),
+                "pos {pos}, src {src}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    fn screlu_u16_avx2_regs_matches_reference_and_store_order() {
+        let mut input = patterned_input::<64>(29, 5347, 20_000);
+        input[..8].copy_from_slice(&[
+            i32::MIN,
+            -1,
+            0,
+            ACTIVATION_CEILING - 1,
+            ACTIVATION_CEILING,
+            ACTIVATION_CEILING + 1,
+            i32::MAX,
+            63,
+        ]);
+        let input = Align64(input);
+        let mut actual = Align64([0u16; 64]);
+        unsafe {
+            let ptr = input.as_ptr() as *const __m256i;
+            let ws = screlu_u16_avx2_regs(std::array::from_fn(|i| _mm256_load_si256(ptr.add(i))));
+            let out_ptr = actual.as_mut_ptr() as *mut __m256i;
+            for (i, w) in ws.into_iter().enumerate() {
+                _mm256_store_si256(out_ptr.add(i), w);
+            }
+        }
+        for pos in 0..64 {
+            let b = pos / 16;
+            let p = pos % 16;
+            let src = b * 16 + 4 * (p / 8) + ((p % 8) / 4) * 8 + p % 4;
+            assert_eq!(
+                actual[pos],
+                u16::from(reference_screlu(input[src])),
+                "pos {pos}, src {src}"
+            );
+        }
+        #[cfg(not(target_feature = "avx512bw"))]
+        {
+            let order = screlu_u16_store_order::<64>();
+            for (pos, &src) in order.iter().enumerate() {
+                assert_eq!(
+                    actual[pos],
+                    u16::from(reference_screlu(input[src])),
+                    "store_order pos {pos}, src {src}"
+                );
+            }
+        }
     }
 
     #[test]
