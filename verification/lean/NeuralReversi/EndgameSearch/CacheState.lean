@@ -58,7 +58,7 @@ theorem probe_bound (prior : represents address history cells) (valid : soundHis
   rw [prior t b.val] at returned
   exact EndgameTreeCache.probe_sound valid address t b.val alpha score returned
 
-/-- A deep call can stop at a split cutoff after completing some of its children. -/
+/-- A deep call can stop when its root epoch ends, after completing some of its children. -/
 inductive Call where
   | shallow (b : Position) (alpha : ScoreRefresh.Score)
   | deep (b : Position) (alpha : ScoreRefresh.Score) (empties : Cancellation.EmptyState)

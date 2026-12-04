@@ -16,6 +16,7 @@ RunnerId == 0
 TimerId == NumTokens + 1
 StaleCallerId == NumTokens + 2
 TimerModes == {"quiet", "fire"}
+TimerPhases == {"ready", "probe", "wait"}
 
 (* --algorithm StopAbort
 
@@ -31,8 +32,7 @@ variables
     tokenStopped = [t \in Tokens |-> FALSE],
     tokenRuns = [t \in Tokens |-> {}],
 
-    \* ThreadPool timer coordination: timer_stop flag and live timer threads.
-    \* Each live timer thread carries <<armedGen, originRunId, mode>>.
+    \* SearchTimer::stop predicate and live <<armedGen, originRunId, mode, phase>>.
     timerStop = FALSE,
     activeTimers = {},
 
@@ -57,7 +57,7 @@ define
         /\ tokenStopped \in [Tokens -> BOOLEAN]
         /\ tokenRuns \in [Tokens -> SUBSET (Gens \X (1..MaxRuns))]
         /\ timerStop \in BOOLEAN
-        /\ activeTimers \subseteq (Gens \X (1..MaxRuns) \X TimerModes)
+        /\ activeTimers \subseteq (Gens \X (1..MaxRuns) \X TimerModes \X TimerPhases)
         /\ runId \in 0..MaxRuns
         /\ runActive \in BOOLEAN
         /\ runAttached \in BOOLEAN
@@ -84,6 +84,8 @@ define
     \* run's generation is aborted in AbortState.
     StoppedTokenReachesAttached ==
         (runActive /\ runAttached /\ tokenStopped[runTok]) => IsAborted
+
+    Parked == {t \in activeTimers : t[4] = "wait"}
 
     \* Liveness: every search run completes, detaches, and joins its timer.
     AllRunsDone == allRunsDone /\ activeTimers = {}
@@ -132,7 +134,7 @@ macro RequestAbort(originRun) begin
 end macro;
 
 \* Consecutive search driver modeling Search::execute_search,
-\* ThreadPool::start_thinking / start_timer / stop_timer, and
+\* ThreadPool::start_thinking / SearchTimer::start / SearchTimer::stop, and
 \* Thread::main_thread_loop (including StopAttachment::drop).
 fair process Runner = RunnerId
 begin
@@ -163,11 +165,11 @@ R_Attach:
             end if;
         end with;
 R_StartTimer:
-        \* Optional ThreadPool::start_timer(time_manager, generation)
+        \* Optional SearchTimer::start(time_manager, generation)
         with mode \in {"none", "quiet", "fire"} do
             if mode # "none" then
                 timerStop := FALSE;
-                activeTimers := activeTimers \cup {<<gen, runId, mode>>};
+                activeTimers := activeTimers \cup {<<gen, runId, mode, "ready">>};
             end if;
         end with;
 R_Search:
@@ -185,10 +187,14 @@ R_Detach:
         runActive := FALSE;
         runAbortAuthorized := FALSE;
 R_StopTimerFlag:
-        \* Caller receives SearchResult and calls ThreadPool::stop_timer():
-        \* step 1 stores timer_stop = true.
+        \* SearchTimer::stop sets the predicate and calls notify_one under its mutex.
         if Mutant # "stop_timer_skips_flag" then
             timerStop := TRUE;
+        end if;
+        if Parked # {} /\ Mutant # "stop_skips_notify" then
+            with t \in Parked do
+                activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "ready"]};
+            end with;
         end if;
 R_StopTimerJoin:
         \* Step 2 joins timer_handle (blocks until the timer thread exits).
@@ -200,22 +206,25 @@ R_Finish:
     allRunsDone := TRUE;
 end process;
 
-\* Timer thread(s) modeling ThreadPool::timer_loop.
+\* SearchTimer::timer_loop releases the stop mutex around check_time_for.
 fair process Timer = TimerId
 begin
 T_Step:
     while ~allRunsDone \/ activeTimers # {} do
-        await (\E t \in activeTimers : t[3] = "fire" \/ timerStop)
-              \/ (allRunsDone /\ activeTimers = {});
         if activeTimers # {} then
-            with t \in {x \in activeTimers : x[3] = "fire" \/ timerStop} do
-                if t[3] = "quiet" then
-                    \* Deadline not reached; observed timer_stop = true and exit.
-                    activeTimers := activeTimers \ {t};
+            with t \in {x \in activeTimers : x[4] # "wait" \/ x[3] = "fire" \/ timerStop} do
+                if t[4] = "ready" then
+                    if timerStop then
+                        activeTimers := activeTimers \ {t};
+                    else
+                        activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "probe"]};
+                    end if;
+                elsif t[4] = "wait" then
+                    \* Timeout or spurious wake; quiet, non-expiring polls stutter.
+                    activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "ready"]};
                 else
                     either
-                        \* Deadline reached: call TimeManager::check_time_for(generation)
-                        \* (or unscoped request_abort in unscoped_timer_abort mutant).
+                        await t[3] = "fire";
                         if Mutant = "unscoped_timer_abort" then
                             RequestAbort(t[2]);
                         else
@@ -223,12 +232,18 @@ T_Step:
                         end if;
                         activeTimers := activeTimers \ {t};
                     or
-                        \* Observed timer_stop = true before deadline expired.
-                        await timerStop;
-                        activeTimers := activeTimers \ {t};
+                        \* Reacquire the mutex, recheck the predicate, then
+                        \* atomically release the mutex and register the wait.
+                        if timerStop /\ Mutant # "wait_skips_stop_recheck" then
+                            activeTimers := activeTimers \ {t};
+                        else
+                            activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "wait"]};
+                        end if;
                     end either;
                 end if;
             end with;
+        else
+            await allRunsDone;
         end if;
     end while;
 end process;
@@ -298,4 +313,10 @@ end process;
 end algorithm; *)
 \* BEGIN TRANSLATION
 \* END TRANSLATION
+
+StopWakesTimer == [][
+    /\ ((timerStop /\ timerStop') => Parked' \subseteq Parked)
+    /\ ((pc[RunnerId] = "R_StopTimerFlag" /\ pc'[RunnerId] = "R_StopTimerJoin" /\ Parked # {})
+        => Cardinality(Parked') < Cardinality(Parked))
+]_vars
 =============================================================================

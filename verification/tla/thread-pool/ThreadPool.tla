@@ -27,12 +27,13 @@ variables
     searchesSent = 0,
     searching = [t \in Threads |-> FALSE],
     helperJob = [w \in Workers |-> "idle"],
+    hasJob = [w \in Workers |-> FALSE],
     helperJobAborted = [w \in Workers |-> FALSE],
     failed = [w \in Workers |-> FALSE],
     workMode = [w \in Workers |-> "idle"],
     phase = "idle",
     sleeping = [w \in Workers |-> FALSE],
-    exitFlag = [t \in Threads |-> FALSE],
+    exitFlag = [w \in Workers |-> FALSE],
     exited = [t \in Threads |-> FALSE],
     exiting = FALSE,
     exitOwner = NONE,
@@ -51,12 +52,13 @@ define
         /\ searchesSent \in 0..MaxSearches
         /\ searching \in [Threads -> BOOLEAN]
         /\ helperJob \in [Workers -> WorkModes]
+        /\ hasJob \in [Workers -> BOOLEAN]
         /\ helperJobAborted \in [Workers -> BOOLEAN]
         /\ failed \in [Workers -> BOOLEAN]
         /\ workMode \in [Workers -> WorkModes]
         /\ phase \in WorkModes
         /\ sleeping \in [Workers -> BOOLEAN]
-        /\ exitFlag \in [Threads -> BOOLEAN]
+        /\ exitFlag \in [Workers -> BOOLEAN]
         /\ exited \in [Threads -> BOOLEAN]
         /\ exiting \in BOOLEAN
         /\ exitOwner \in AllActors \cup {NONE}
@@ -73,6 +75,8 @@ define
             /\ helperJob[w] \in {"idle", phase}
             /\ workMode[w] \in {"idle", phase}
             /\ (helperJob[w] # "idle" => workMode[w] = "idle")
+
+    JobFlagMatchesSlot == \A w \in Workers : hasJob[w] = (helperJob[w] # "idle")
 
     FailedWorkersIdle ==
         \A w \in Workers : failed[w] => ~searching[w] /\ helperJob[w] = "idle" /\ workMode[w] = "idle"
@@ -104,14 +108,20 @@ begin
 EX_Enter:
     exiting := TRUE;
     exitOwner := self;
-    exitFlag := [t \in Threads |-> TRUE];
+    j := 1;
 EX_Notify:
-    if Mutant # "exit_skips_notify" then
-        sleeping := [w \in Workers |-> FALSE];
-    end if;
+    while j < N do
+        exitFlag[j] := TRUE;
+        if Mutant # "exit_skips_notify" then
+            sleeping[j] := FALSE;
+        end if;
+        j := j + 1;
+    end while;
+EX_Send:
     if Mutant # "exit_skips_main_msg" then
         msgQueue := Append(msgQueue, "Exit");
     end if;
+    j := 0;
 EX_JoinLoop:
     while j < N do
         if Mutant = "drop_last_ref_self_join" \/ j # self then
@@ -164,16 +174,11 @@ end process;
 fair process Main = MainId
 variables curMsg = "Exit", worker = 1;
 begin
-M_Loop:
-    if exitFlag[MainId] then
-        goto M_Exit;
-    end if;
 M_Recv:
     await Len(msgQueue) > 0;
     curMsg := Head(msgQueue);
     msgQueue := Tail(msgQueue);
     if curMsg = "Exit" then
-        exitFlag[MainId] := TRUE;
         goto M_Exit;
     else
         searching[MainId] := TRUE;
@@ -196,6 +201,9 @@ M_BookNext:
         \* Under Thread::worker mutex: book slot and notify worker_wake.
         if (~failed[worker] /\ ~exitFlag[worker]) \/ Mutant = "rebook_failed_worker" then
             helperJob[worker] := phase;
+            if Mutant # "book_skips_fast_flag" then
+                hasJob[worker] := TRUE;
+            end if;
             searching[worker] := TRUE;
             sleeping[worker] := FALSE;
         end if;
@@ -248,7 +256,7 @@ M_SendResult:
         thinking := FALSE;
     end if;
     resultReady := TRUE;
-    goto M_Loop;
+    goto M_Recv;
 M_Exit:
     exited[MainId] := TRUE;
 end process;
@@ -259,15 +267,23 @@ W_Loop:
     \* Lock-free fast path: check exit, has_job, and thinking.
     if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
         goto W_Exit;
-    elsif helperJob[self] # "idle" then
-        workMode[self] := helperJob[self];
-        helperJob[self] := "idle";
-        goto W_RunHelper;
+    elsif hasJob[self] then
+        goto W_TakeJob;
     elsif ~thinking then
         goto W_SleepCheck;
     else
-        await helperJob[self] # "idle" \/ ~thinking \/ exitFlag[self];
+        await hasJob[self] \/ ~thinking \/ exitFlag[self];
         goto W_Loop;
+    end if;
+W_TakeJob:
+    \* Only this worker removes a booked job. Recheck shutdown under the lock.
+    if Mutant # "worker_ignores_exit_flag" /\ exitFlag[self] then
+        goto W_Exit;
+    else
+        hasJob[self] := FALSE;
+        workMode[self] := helperJob[self];
+        helperJob[self] := "idle";
+        goto W_RunHelper;
     end if;
 W_SleepCheck:
     \* Under Thread::worker mutex: re-check exit, slot.job, and thinking;
@@ -277,6 +293,7 @@ W_SleepCheck:
     elsif helperJob[self] # "idle" then
         workMode[self] := helperJob[self];
         helperJob[self] := "idle";
+        hasJob[self] := FALSE;
         goto W_RunHelper;
     elsif (~thinking \/ Mutant = "sleep_ignores_thinking") /\ ~exitFlag[self] then
         sleeping[self] := TRUE;

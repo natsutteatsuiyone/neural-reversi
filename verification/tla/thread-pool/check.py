@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tlc_runner import SuiteSpec, run_suite_cli  # noqa: E402
 
 MUTANTS = {
+    "book_skips_fast_flag": "JobFlagMatchesSlot",
     "panic_keeps_searching": "FailedWorkersIdle",
     "rebook_failed_worker": "FailedWorkersIdle",
     "start_skips_wake": "WorkersAwakeDuringSearch",

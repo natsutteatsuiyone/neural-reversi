@@ -2,6 +2,22 @@ use std::io::{self, Write};
 
 use crate::aspiration::{midgame_window, retry_midgame};
 use crate::score::Score;
+use crate::square::Square;
+use crate::types::Depth;
+
+struct SearchContext {
+    root_moves: RootMoves,
+}
+
+struct RootMoves(Option<RootMove>);
+
+impl RootMoves {
+    fn current_pv(&self) -> Option<&RootMove> {
+        self.0.as_ref()
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/midgame_window_source.rs"));
 
 fn write_windows(out: &mut impl Write) -> io::Result<()> {
     let edge = Score::INF.value() - 1;
@@ -21,11 +37,15 @@ fn write_windows(out: &mut impl Write) -> io::Result<()> {
     for depth in [0, 4, 5, 6, u32::MAX] {
         for helper in (0..16).chain([usize::MAX]) {
             for history in histories {
-                let (alpha, beta, delta) = midgame_window(
-                    depth,
-                    history.map(|(avg, mss)| (Score::from_raw(avg), mss)),
-                    helper,
-                );
+                let row = history.map(|(avg, mss)| RootMove {
+                    average_score: Score::from_raw(avg),
+                    mean_squared_score: mss,
+                    ..RootMove::new(Square::D3)
+                });
+                let ctx = SearchContext {
+                    root_moves: RootMoves(row),
+                };
+                let (alpha, beta, delta) = aspiration_window(&ctx, depth, helper);
                 let stats = history.map_or("none".into(), |(avg, mss)| format!("{avg},{mss}"));
                 writeln!(
                     out,

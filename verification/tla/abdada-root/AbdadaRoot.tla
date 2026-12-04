@@ -36,7 +36,7 @@ Join(h) ==
        ELSE /\ phase' = [phase EXCEPT ![h] = "poll"] /\ UNCHANGED <<active, joined>>
     /\ UNCHANGED <<epoch, running, main, winner, returned, abort, seen, merged, snapshot>>
 
-\* The stop check after search and try_complete under the mutex can race
+\* The stop check after search and complete_from_helper under the mutex can race
 \* with completion, cancellation, and publication of a later job.
 Search(h) ==
     /\ phase[h] = "search"
@@ -68,13 +68,23 @@ MainSearch ==
     /\ main' = IF running /\ ~abort THEN "complete" ELSE "stopped"
     /\ UNCHANGED <<epoch, running, winner, returned, abort, phase, seen, active, joined, merged, snapshot>>
 
-Resolve ==
+\* finish_from_main closes the job under its mutex. The caller then checks
+\* the global abort flag outside the lock if its own search was stopped.
+FinishFromMain ==
     /\ main \in {"complete","stopped"}
-    /\ returned' = IF main = "stopped" /\ abort THEN NoResult
-                   ELSE IF main = "complete" /\ (running \/ Mutant = "ignore_winner")
+    /\ running' = FALSE
+    /\ main' = CASE main = "complete" -> "readComplete"
+                 [] Mutant = "cache_abort" /\ ~abort -> "cachedClear"
+                 [] OTHER -> "readStopped"
+    /\ UNCHANGED <<epoch, winner, returned, abort, phase, seen, active, joined, merged, snapshot>>
+
+Resolve ==
+    /\ main \in {"readComplete","readStopped","cachedClear"}
+    /\ returned' = IF main = "readStopped" /\ abort THEN NoResult
+                   ELSE IF main = "readComplete" /\ (winner = NoResult \/ Mutant = "ignore_winner")
                         THEN <<epoch,0>> ELSE winner
-    /\ running' = FALSE /\ main' = "resolved"
-    /\ UNCHANGED <<epoch, winner, abort, phase, seen, active, joined, merged, snapshot>>
+    /\ main' = "resolved"
+    /\ UNCHANGED <<epoch, running, winner, abort, phase, seen, active, joined, merged, snapshot>>
 
 Snapshot ==
     /\ main = "resolved" /\ ~snapshot /\ (active = {} \/ Mutant = "skip_drain")
@@ -87,7 +97,7 @@ Abort ==
     /\ ~abort /\ abort' = TRUE
     /\ UNCHANGED <<epoch, running, main, winner, returned, phase, seen, active, joined, merged, snapshot>>
 Done == main = "start" /\ (epoch = Epochs \/ abort) /\ \A h \in H : phase[h] = "poll"
-Step == Start \/ Abort \/ MainSearch \/ Resolve \/ Snapshot \/ Advance
+Step == Start \/ Abort \/ MainSearch \/ FinishFromMain \/ Resolve \/ Snapshot \/ Advance
         \/ \E h \in H : Poll(h) \/ Join(h) \/ Search(h) \/ Merge(h) \/ Publish(h) \/ Drop(h)
 Spec == Init /\ [][Step \/ (Done /\ UNCHANGED vars)]_vars /\ WF_vars(Step)
 CurrentWinner == winner = NoResult \/ winner[1] = epoch
@@ -95,5 +105,7 @@ CurrentReturn == main = "resolved" =>
     \/ abort /\ returned = NoResult
     \/ returned = (IF winner = NoResult THEN <<epoch,0>> ELSE winner)
 SnapshotComplete == snapshot => joined = merged
+StoppedAbortWins == [][(main \in {"readStopped","cachedClear"} /\ abort /\ main' = "resolved")
+                      => returned' = NoResult]_vars
 EventuallyDrained == <>Done
 =============================================================================

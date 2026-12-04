@@ -11,7 +11,7 @@ TLA_DIR = Path(__file__).resolve().parent
 if str(TLA_DIR) not in sys.path:
     sys.path.insert(0, str(TLA_DIR))
 
-from tlc_runner import SuiteSpec, run_suite
+from tlc_runner import SuiteSpec, add_run_arguments, run_suite
 
 SUITE_NAMES = (
     "abdada-root",
@@ -55,39 +55,10 @@ def main(argv: list[str] | None = None) -> int:
         choices=SUITE_NAMES,
         help="run only the specified suite (repeatable; defaults to all suites)",
     )
-    g = ap.add_mutually_exclusive_group()
-    g.add_argument(
-        "--mutants",
-        action="store_true",
-        help="run every mutant in each selected suite; each must fail",
-    )
-    g.add_argument(
-        "--deep",
-        action="store_true",
-        help="run deep overrides for each selected suite (skips suites without deep_overrides)",
-    )
-    g.add_argument(
-        "--all",
-        action="store_true",
-        help="run clean, deep (when configured), and every mutant for each selected suite",
-    )
-    ap.add_argument(
-        "--workers",
-        default="auto",
-        help="TLC worker threads (default: auto)",
-    )
+    add_run_arguments(ap)
     args = ap.parse_args(argv)
 
     selected = list(dict.fromkeys(args.suite)) if args.suite else list(SUITE_NAMES)
-    if args.all:
-        mode = "all"
-    elif args.deep:
-        mode = "deep"
-    elif args.mutants:
-        mode = "mutants"
-    else:
-        mode = "clean"
-
     results: list[tuple[str, bool]] = []
     for name in selected:
         try:
@@ -96,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"== [{name}] FAIL: {exc}", file=sys.stderr)
             results.append((name, False))
             continue
-        passed = run_suite(suite, mode=mode, workers=args.workers)
+        passed = run_suite(suite, mode=args.mode, workers=args.workers)
         results.append((name, passed))
 
     print("\n=== TLA+ Summary ===")

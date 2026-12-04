@@ -17,6 +17,8 @@ MUTANTS = {
     "request_abort_for_ignores_gen": "NoStaleAbortLeak",
     "request_abort_for_clobbers_abort": "StoppedTokenReachesAttached",
     "stop_timer_skips_flag": "Deadlock",
+    "stop_skips_notify": "Property:StopWakesTimer",
+    "wait_skips_stop_recheck": "Property:StopWakesTimer",
 }
 
 DEEP_OVERRIDES = {

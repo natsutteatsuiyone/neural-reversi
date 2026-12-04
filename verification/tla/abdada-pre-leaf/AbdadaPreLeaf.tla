@@ -26,11 +26,21 @@ Child(i,r) ==
 First ==
     /\ phase = "first"
     /\ LET i == IF tt = 0 THEN 1 ELSE tt IN
-       /\ \E r \in Scores : Child(i,r) /\ Record(i,r,"scan")
+       /\ LET next == CASE n = 1 -> "done"
+                        [] n = 2 /\ Mutant # "queue_single" -> "second"
+                        [] OTHER -> "scan"
+          IN \E r \in Scores : Child(i,r) /\ Record(i,r,next)
        /\ buf' = CASE n = 1 -> <<>>
                     [] n = 2 -> <<IF Mutant = "repeat_tt" THEN i ELSE 3-i>>
                     [] OTHER -> buf
     /\ UNCHANGED <<queue,slots>>
+
+\* claim_or_wait_single_leaf resolves the other child directly. A busy
+\* child can supply a TT cutoff after the wait or be searched normally.
+Second ==
+    /\ phase = "second"
+    /\ \E r \in Scores : Child(Head(buf),r) /\ Record(Head(buf),r,"done")
+    /\ buf' = <<>> /\ UNCHANGED <<queue,slots>>
 
 \* Any remaining slot can win the value comparison. Rust copies the first
 \* element over that slot and excludes the first slot on the next iteration.
@@ -54,7 +64,7 @@ Replay ==
 Finish ==
     /\ phase = "scan" /\ buf = <<>> /\ slots = {} /\ phase' = "done"
     /\ UNCHANGED <<buf,queue,slots,seen,best>>
-Step == (First \/ Scan \/ Replay \/ Finish) /\ UNCHANGED <<n,value,tt>>
+Step == (First \/ Second \/ Scan \/ Replay \/ Finish) /\ UNCHANGED <<n,value,tt>>
 Spec == Init /\ [][Step \/ (phase = "done" /\ UNCHANGED vars)]_vars /\ WF_vars(Step)
 Pending == {queue[s] : s \in slots}
 FirstMove == IF phase = "first" /\ tt # 0 THEN {tt} ELSE {}
@@ -62,5 +72,6 @@ Coverage == /\ slots \subseteq DOMAIN queue
             /\ seen \union FirstMove \union Elems(buf) \union Pending = M
             /\ Cardinality(seen) + Cardinality(FirstMove) + Len(buf) + Cardinality(slots) = n
 ReturnedBound == phase = "done" => Sound(NodeValue,0,1,best)
+SingleChildDirect == n = 2 /\ tt # 0 => queue = <<>>
 EventuallyReturns == <>(phase = "done")
 =============================================================================

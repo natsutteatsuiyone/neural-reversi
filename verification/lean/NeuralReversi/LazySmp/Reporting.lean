@@ -211,47 +211,41 @@ theorem reportVoteContract_proven : ReportVoteContract := by
     · exact .inr (List.mem_filterMap.mp helper)
 
 open Threading
-open AtomicWord (Event ReadWindow SequencedBefore)
+open AtomicWord (Event SequencedBefore)
 open AtomicHistory (History HappensBefore)
 
-structure JobReturn (history : History) (waited : AtomicWord.Read history.epochs)
-    (booked finished : Fin history.epochs.length) (published drained : Event) : Prop where
-  matching : finished.val = booked.val + 1
-  busy : (history.epochs.get booked).value = 1
-  idle : (history.epochs.get waited.source).value = 0
-  window : ReadWindow waited (HappensBefore history) booked finished.val
-  read : waited ∈ history.epochReads
-  acquire : waited.acquire = true
-  release : (history.epochs.get finished).release = true
-  publishedBeforeFinish : SequencedBefore published (history.epochs.get finished).event
-  drainAfterWait : SequencedBefore waited.event drained
+/-- Critical sections of one worker slot between booking and the owner's successful
+    wait, before rebooking. Each unlock synchronizes with the next acquisition of
+    this mutex. A wakeup can recheck the predicate without changing it. -/
+inductive SlotWait (history : History) (finished waited : Event) : Bool → Event → Prop where
+  | idle : history.otherSync previous waited →
+      SlotWait history finished waited false previous
+  | observe : history.otherSync previous acquired → SequencedBefore acquired released →
+      SlotWait history finished waited running released →
+      SlotWait history finished waited running previous
+  | finish : history.otherSync previous acquired → SequencedBefore acquired finished →
+      SlotWait history finished waited false finished →
+      SlotWait history finished waited true previous
+
+private theorem SlotWait.ordered (trace : SlotWait history finished waited running previous) :
+    HappensBefore history previous waited ∧ (running = true → HappensBefore history finished waited) := by
+  induction trace with
+  | idle sync => exact ⟨.other sync, by simp⟩
+  | observe sync inside _ ih =>
+    exact ⟨.trans (.other sync) (.trans (.sequenced inside) ih.1), ih.2⟩
+  | finish sync inside _ ih =>
+    exact ⟨.trans (.other sync) (.trans (.sequenced inside) ih.1), fun _ => ih.1⟩
 
 def JobHandoffContract : Prop :=
-  ∀ (history : History) (waited : AtomicWord.Read history.epochs)
-    (booked finished : Fin history.epochs.length) (published drained : Event),
-    JobReturn history waited booked finished published drained →
-    waited.source = finished ∧ HappensBefore history published drained
+  ∀ (history : History) (booked finished waited published drained : Event),
+    SlotWait history finished waited true booked →
+    SequencedBefore published finished → SequencedBefore waited drained →
+    HappensBefore history finished waited ∧ HappensBefore history published drained
 
 theorem jobHandoffContract_proven : JobHandoffContract := by
-  intro history waited booked finished published drained matched
-  obtain ⟨lo, hi⟩ := matched.window.bounds
-  have notBooked : waited.source ≠ booked := by
-    intro same
-    have idle := matched.idle
-    rw [same, matched.busy] at idle
-    contradiction
-  have afterBooking := Nat.lt_of_le_of_ne lo fun eq => notBooked (Fin.ext eq.symm)
-  have last : waited.source = finished := by
-    apply Fin.ext
-    have := matched.matching
-    omega
-  have sync : HappensBefore history (history.epochs.get finished).event waited.event := by
-    apply HappensBefore.synchronized finished waited matched.read matched.acquire
-    unfold AtomicHistory.InReleaseSequence AtomicWord.InReleaseSequence
-    rw [last]
-    exact ⟨matched.release, Nat.le_refl _, fun _ lo hi => False.elim (by omega)⟩
-  exact ⟨last, .trans (.sequenced matched.publishedBeforeFinish)
-    (.trans sync (.sequenced matched.drainAfterWait))⟩
+  intro history booked finished waited published drained trace publishedBefore drainedAfter
+  have completed := trace.ordered.2 rfl
+  exact ⟨completed, .trans (.sequenced publishedBefore) (.trans completed (.sequenced drainedAfter))⟩
 
 example : (runTrials [⟨1, 4, false⟩, ⟨2, 6, true⟩, ⟨3, 20, false⟩] ⟨none, 0⟩).last =
     some (1 : Nat) := by decide

@@ -34,6 +34,12 @@ fn main() {
 
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
 
+    let rows = read_core("src/search/root_move.rs");
+    let midgame = read_core("src/search/midgame.rs");
+    let row = slice_fn(&rows, "pub struct RootMove {", Some("impl RootMove {"));
+    let window = slice_fn(&midgame, "fn aspiration_window(", None);
+    write_out(&out, "midgame_window_source.rs", format!("{row}\n{window}"));
+
     let pvs = read_core("src/search/pvs.rs");
     let lmr = slice_fn(
         &pvs,

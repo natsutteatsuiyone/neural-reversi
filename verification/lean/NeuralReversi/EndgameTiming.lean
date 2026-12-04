@@ -328,7 +328,7 @@ theorem timingContract_proven : TimingContract := by
   exact ⟨beforeHard, soft prediction level soft₁ soft₂ orderedSoft permitted⟩
 
 open SearchPublication (Completed Row capture finish)
-open EndgameProgress (AtLeast Clock ClockOrder capAllows lastLevel runNormal)
+open EndgameProgress (AtLeast Clock ClockOrder capAllows lastLevel lowestCompleted runNormal)
 
 def sampledMs (nanoseconds : Nat) : Nat :=
   (BitVec.ofNat 64 (nanoseconds / 1000000)).toNat
@@ -357,19 +357,24 @@ def NormalTimingContract : Prop :=
     inherited.marks.length = times.length →
     let keep := softAllows prediction
     let state := runNormal minimum depth allowed keep rows times 0 (SearchPublication.beginPhase inherited)
-    ∃ final, lastLevel allowed keep (sampledMs ∘ last) = some final ∧
+    ∃ final, lowestCompleted allowed keep times = some final ∧
+      lastLevel allowed keep (sampledMs ∘ last) = some final ∧
       (minimum ≤ final → AtLeast depth final state.marks ∧
         finish minimum state (.normal ⟨depth, final⟩ finalRows) = some (capture finalRows ⟨depth, final⟩ true)) ∧
       (final < minimum → finish minimum state (.normal ⟨depth, final⟩ finalRows) = state.last)
 
 theorem normalTimingContract_proven : NormalTimingContract := by
   intro minimum depth cap prediction previous last rows finalRows inherited entry ordered fits
-  refine EndgameProgress.normalRunContract_proven minimum depth cap (softAllows prediction)
-    (previous.map fun clock => sampledMs ∘ clock) (sampledMs ∘ last) rows finalRows inherited
-    entry (timingContract_proven.1 prediction) ?_
-  intro earlier observed
-  obtain ⟨clock, present, rfl⟩ := List.mem_map.mp observed
-  exact sampleContract_proven clock last (ordered clock present) fits
+  intro allowed times count keep state
+  obtain ⟨final, lowest, enough, below⟩ := EndgameProgress.normalRunContract_proven
+    minimum depth cap keep times rows finalRows inherited entry (by simp [times]) count
+  have eqLast := EndgameProgress.lowestCompleted_eq_last allowed keep
+    (previous.map fun clock => sampledMs ∘ clock) (sampledMs ∘ last)
+    (by simp [allowed, capAllows, entry]) (timingContract_proven.1 prediction) (by
+      intro earlier observed
+      obtain ⟨clock, present, rfl⟩ := List.mem_map.mp observed
+      exact sampleContract_proven clock last (ordered clock present) fits)
+  exact ⟨final, lowest, eqLast.symm.trans lowest, enough, below⟩
 
 example : round53 (2 ^ 53 + 1) = 2 ^ 53 ∧ round53 (2 ^ 53 + 3) = 2 ^ 53 + 4 := by decide
 

@@ -28,6 +28,10 @@ mod abort;
 #[path = "../../../../crates/reversi-core/src/search"]
 mod search {
     #[allow(dead_code)]
+    pub(crate) mod midgame_aspiration_cases {
+        include!("midgame_aspiration_cases.rs");
+    }
+    #[allow(dead_code)]
     pub(crate) mod time_control;
     pub(crate) mod threading {
         pub(crate) use crate::abort::AbortState;
@@ -54,7 +58,7 @@ mod lazy_smp_cases;
 #[path = "../../../../crates/reversi-core/src/search/midgame/lazy_smp/policy.rs"]
 mod lazy_smp_policy;
 mod lmr_cases;
-mod midgame_aspiration_cases;
+use search::midgame_aspiration_cases;
 mod midgame_probcut_cases;
 mod move_cases;
 mod pv_stack_cases;

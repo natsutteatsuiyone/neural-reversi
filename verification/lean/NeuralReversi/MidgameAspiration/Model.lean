@@ -31,13 +31,17 @@ theorem initialWidth_bounds {stats : History} (valid : stats.valid) (helper : Na
   omega
 
 def initial (depth : Nat) (history : Option History) (helper : Nat) : Attempt :=
-  if depth < 5 then ⟨-32767, 32767, 512⟩
+  if depth < 5 ∨ history.any (·.average == -32767) then ⟨-32767, 32767, 512⟩
   else
     match history with
     | none => ⟨-32767, 32767, 512⟩
     | some stats =>
       let delta := initialWidth stats helper
       ⟨max (stats.average - delta) (-32767), min (stats.average + delta) 32767, delta⟩
+
+theorem initial_unseeded (depth helper : Nat) :
+    initial depth (some History.empty) helper = ⟨-32767, 32767, 512⟩ := by
+  simp [initial, History.empty]
 
 def InitialContract : Prop :=
   ∀ (depth helper : Nat) (history : Option History), (∀ stats ∈ history, stats.valid) →

@@ -204,87 +204,6 @@ theorem swapList_count [DecidableEq α] (xs : List α) (a b : Nat) (m : α) :
     (swapList xs a b).count m = xs.count m :=
   (swapList_perm xs a b).count_eq m
 
-def postponeMove (xs : List α) (index : Nat) : List α :=
-  match xs.drop index with
-  | [] => xs
-  | x :: rest => xs.take index ++ rest ++ [x]
-
-theorem postponeMove_bounds_safe (len index : Nat) (cap : len ≤ 35) (hi : index < len) :
-    index ≤ len ∧ 1 ≤ len - index ∧ index < 35 :=
-  ⟨by omega, by omega, by omega⟩
-
-theorem postponeMove_eq (xs : List α) (index : Nat) (hi : index < xs.length) :
-    postponeMove xs index = xs.take index ++ xs.drop (index + 1) ++ [xs[index]] := by
-  unfold postponeMove
-  rw [List.drop_eq_getElem_cons hi]
-
-theorem postponeMove_length (xs : List α) (index : Nat) :
-    (postponeMove xs index).length = xs.length := by
-  by_cases hi : index < xs.length
-  · rw [postponeMove_eq xs index hi]
-    simp only [List.length_append, List.length_take, List.length_drop, List.length_singleton]
-    omega
-  · have hdrop : xs.drop index = [] := List.drop_eq_nil_of_le (by omega)
-    simp [postponeMove, hdrop]
-
-theorem postponeMove_perm (xs : List α) (index : Nat) :
-    List.Perm (postponeMove xs index) xs := by
-  by_cases hi : index < xs.length
-  · rw [postponeMove_eq xs index hi]
-    have hxs : xs = xs.take index ++ (xs[index] :: xs.drop (index + 1)) := by
-      have h1 := (List.take_append_drop index xs).symm
-      rw [List.drop_eq_getElem_cons hi] at h1
-      exact h1
-    have hperm : List.Perm (xs.take index ++ (xs.drop (index + 1) ++ [xs[index]]))
-        (xs.take index ++ (xs[index] :: xs.drop (index + 1))) :=
-      List.Perm.append_left (xs.take index) (List.perm_append_singleton xs[index] (xs.drop (index + 1)))
-    rw [List.append_assoc]
-    exact hperm.trans (by rw [← hxs])
-  · have hdrop : xs.drop index = [] := List.drop_eq_nil_of_le (by omega)
-    simp [postponeMove, hdrop]
-
-theorem postponeMove_mem_iff (xs : List α) (index : Nat) (m : α) :
-    m ∈ postponeMove xs index ↔ m ∈ xs :=
-  (postponeMove_perm xs index).mem_iff
-
-theorem postponeMove_count [DecidableEq α] (xs : List α) (index : Nat) (m : α) :
-    (postponeMove xs index).count m = xs.count m :=
-  (postponeMove_perm xs index).count_eq m
-
-theorem postponeMove_last (xs : List α) (index : Nat) (hi : index < xs.length) :
-    (postponeMove xs index)[xs.length - 1]? = xs[index]? := by
-  rw [postponeMove_eq xs index hi, List.getElem?_eq_getElem hi]
-  have hlen : (xs.take index ++ xs.drop (index + 1)).length = xs.length - 1 := by
-    simp only [List.length_append, List.length_take, List.length_drop]
-    omega
-  rw [List.getElem?_append_right (by omega), hlen]
-  simp
-
-theorem postponeMove_prefix (xs : List α) (index i : Nat)
-    (hi : index < xs.length) (hpre : i < index) :
-    (postponeMove xs index)[i]? = xs[i]? := by
-  rw [postponeMove_eq xs index hi, List.append_assoc]
-  have htake : i < (xs.take index).length := by
-    simp [Nat.min_eq_left (Nat.le_of_lt hi), hpre]
-  rw [List.getElem?_append_left htake, List.getElem?_take_of_lt hpre]
-
-theorem postponeMove_shifted (xs : List α) (index i : Nat)
-    (hlo : index ≤ i) (hhi : i + 1 < xs.length) :
-    (postponeMove xs index)[i]? = xs[i + 1]? := by
-  have hi : index < xs.length := by omega
-  rw [postponeMove_eq xs index hi]
-  have htakeLen : (xs.take index).length = index := by
-    simp [Nat.min_eq_left (Nat.le_of_lt hi)]
-  have hdropLen : (xs.drop (index + 1)).length = xs.length - (index + 1) := by
-    simp
-  have hpreLen : i < (xs.take index ++ xs.drop (index + 1)).length := by
-    simp [htakeLen, hdropLen]
-    omega
-  rw [List.getElem?_append_left hpreLen, List.getElem?_append_right (by omega), htakeLen,
-    List.getElem?_drop]
-  have heq : index + 1 + (i - index) = i + 1 := by omega
-  rw [heq]
-
 def compareSwap (key : α → Int) (xs : List α) (a b : Nat) : List α :=
   match xs[a]?, xs[b]? with
   | some va, some vb =>
@@ -449,8 +368,6 @@ theorem sortByKeyDesc_sorted (key : α → Int) (xs : List α) :
     simp only [sortByKeyDesc, List.length_cons]
     exact insertionSortDesc_sorted key (a :: b :: c :: d :: rest)
 
-example : postponeMove [10, 20, 30, 40] 1 = [10, 30, 40, 20] := rfl
-example : postponeMove [10, 20, 30] 0 = [20, 30, 10] := rfl
 example : swapList [10, 20, 30] 0 2 = [30, 20, 10] := rfl
 def SortContract : Prop :=
   ∀ (α : Type) (key : α → Int) (xs : List α),
@@ -462,12 +379,13 @@ theorem sortContract_proven : SortContract := by
 
 def ttMoveValue : Int := 1073741824
 
-def TtPresearchOrder [DecidableEq Label] (label : α → Label) (score : α → Int) (hint : Label)
+def TtPresearchOrder [DecidableEq Label] (lazyOrder : Bool) (label : α → Label) (score : α → Int) (hint : Label)
     (moves ordered : List α) : Prop :=
   match moves with
   | [first, _] => ordered = if label first = hint then moves else swapList moves 0 1
   | _ :: _ :: _ :: _ =>
-    ordered.Perm moves ∧ SortedDesc (fun move => if label move = hint then ttMoveValue else score move) ordered
+    if lazyOrder then ordered = swapList moves 0 (moves.findIdx fun move => decide (label move = hint))
+    else ordered.Perm moves ∧ SortedDesc (fun move => if label move = hint then ttMoveValue else score move) ordered
   | _ => ordered = moves
 
 /-- Every entry of the extracted square table lies between zero and its maximum. -/
@@ -498,14 +416,14 @@ theorem endgamePriorityContract_proven : EndgamePriorityContract := by
 
 def PresearchedOrderContract : Prop :=
   ∀ (α Label : Type) [DecidableEq Label] (label : α → Label) (moves ordered : List α)
-    (hint : Label) (score : α → Int),
+    (hint : Label) (score : α → Int) (lazyOrder : Bool),
     (∃ selected ∈ moves, label selected = hint) →
     (∀ move ∈ moves, label move ≠ hint → score move < ttMoveValue) →
-    TtPresearchOrder label score hint moves ordered →
+    TtPresearchOrder lazyOrder label score hint moves ordered →
     ordered.Perm moves ∧ ordered.head?.map label = some hint
 
 theorem presearchedOrderContract_proven : PresearchedOrderContract := by
-  rintro α Label eq label moves ordered hint score ⟨selected, present, matchHint⟩ lower observed
+  rintro α Label eq label moves ordered hint score lazyOrder ⟨selected, present, matchHint⟩ lower observed
   cases moves with
   | nil => simp at present
   | cons first rest =>
@@ -529,7 +447,22 @@ theorem presearchedOrderContract_proven : PresearchedOrderContract := by
       | cons third rest =>
         let moves := first :: second :: third :: rest
         let priority := fun move => if label move = hint then ttMoveValue else score move
-        obtain ⟨perm, sorted⟩ : ordered.Perm moves ∧ SortedDesc priority ordered := observed
+        by_cases lazyOn : lazyOrder = true
+        · let predicate := fun move => decide (label move = hint)
+          let idx := moves.findIdx predicate
+          have presentHint : ∃ move ∈ moves, predicate move := ⟨selected, present, by simp [predicate, matchHint]⟩
+          have hi : idx < moves.length := List.findIdx_lt_length_of_exists presentHint
+          have found : label moves[idx] = hint := of_decide_eq_true (List.findIdx_getElem (w := hi))
+          have atFront : ordered = swapList moves 0 idx := by
+            simpa only [TtPresearchOrder, lazyOn, ↓reduceIte, moves, predicate, idx] using observed
+          subst ordered
+          refine ⟨swapList_perm moves 0 idx, ?_⟩
+          rw [List.head?_eq_getElem?, swapList_getElem?_eq moves 0 idx 0 (by simp [moves]) hi]
+          by_cases same : 0 = idx
+          · simp [same, List.getElem?_eq_getElem hi, found]
+          · simp [same, List.getElem?_eq_getElem hi, found]
+        obtain ⟨perm, sorted⟩ : ordered.Perm moves ∧ SortedDesc priority ordered := by
+          simpa [TtPresearchOrder, lazyOn, moves, priority] using observed
         have carried : selected ∈ ordered := perm.mem_iff.mpr present
         refine ⟨perm, ?_⟩
         cases ordered with
@@ -547,15 +480,15 @@ theorem presearchedOrderContract_proven : PresearchedOrderContract := by
             omega
 
 def ReorderContract : Prop :=
-  ∀ (α : Type) (xs : List α),
-    (∀ a b, a < xs.length → b < xs.length →
-      List.Perm (swapList xs a b) xs ∧ swapList (swapList xs a b) a b = xs) ∧
-    ∀ i, i < xs.length → List.Perm (postponeMove xs i) xs
+  ∀ (α : Type) (xs : List α) a b, a < xs.length → b < xs.length →
+    List.Perm (swapList xs a b) xs ∧ swapList (swapList xs a b) a b = xs ∧
+    ∀ i, i < a → i < b → (swapList xs a b)[i]? = xs[i]?
 
 theorem reorderContract_proven : ReorderContract := by
-  intro α xs
-  exact ⟨fun a b _ _ => ⟨swapList_perm xs a b, swapList_involutive xs a b⟩,
-    fun i _ => postponeMove_perm xs i⟩
+  intro α xs a b ha hb
+  refine ⟨swapList_perm xs a b, swapList_involutive xs a b, ?_⟩
+  intro i beforeA beforeB
+  simp [swapList_getElem?_eq xs a b i ha hb, Nat.ne_of_lt beforeA, Nat.ne_of_lt beforeB]
 
 example : sortByKeyDesc id [1, 3, 2] = [3, 2, 1] := rfl
 example : sortByKeyDesc id [1, 2] = [2, 1] := rfl

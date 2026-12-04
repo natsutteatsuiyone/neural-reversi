@@ -12,6 +12,7 @@ SUITE = SuiteSpec(
     tla_module="AbdadaRoot",
     mutants={
         "ignore_winner": "CurrentReturn",
+        "cache_abort": "Property:StoppedAbortWins",
         "stale_completion": "CurrentWinner",
         "skip_drain": "SnapshotComplete",
     },

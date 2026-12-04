@@ -46,19 +46,7 @@ def ensure_jar() -> Path:
     return JAR
 
 
-def _run_one(
-    spec: SuiteSpec,
-    jar: Path,
-    mutant: str,
-    workers: str,
-    overrides: dict[str, str] | None = None,
-    run_name: str | None = None,
-) -> tuple[int, str, Path]:
-    label = run_name or mutant
-    out = TARGET_ROOT / spec.name / label
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True, exist_ok=True)
-
+def _prepare_model(spec: SuiteSpec, out: Path, mutant: str, overrides: dict[str, str] | None) -> None:
     for tla_file in spec.model_dir.glob("*.tla"):
         shutil.copy(tla_file, out)
 
@@ -66,27 +54,49 @@ def _run_one(
     cfg = cfg_path.read_text(encoding="utf-8")
     if spec.mutants or mutant != "none":
         cfg, n = re.subn(r'Mutant\s*=\s*"[^"]*"', f'Mutant = "{mutant}"', cfg)
-        assert n == 1, f"{cfg_path.name} must set Mutant exactly once"
+        if n != 1:
+            raise ValueError(f"{cfg_path.name} must set Mutant exactly once")
     for key, val in (overrides or {}).items():
         cfg, n = re.subn(rf"\b{re.escape(key)}\s*=\s*\S+", f"{key} = {val}", cfg)
-        assert n == 1, f"{cfg_path.name} must set {key} exactly once"
+        if n != 1:
+            raise ValueError(f"{cfg_path.name} must set {key} exactly once")
     (out / f"{spec.tla_module}.cfg").write_text(cfg, encoding="utf-8")
 
+
+def _run_one(
+    spec: SuiteSpec,
+    jar: Path,
+    label: str,
+    mutant: str,
+    workers: str,
+    overrides: dict[str, str] | None,
+) -> bool:
+    out = TARGET_ROOT / spec.name / label
+    shutil.rmtree(out, ignore_errors=True)
+    java_tmp = out / "java-tmp"
+    java_tmp.mkdir(parents=True, exist_ok=True)
+    java = ["java", f"-Djava.io.tmpdir={java_tmp.resolve()}"]
+    _prepare_model(spec, out, mutant, overrides)
+
     tla_name = f"{spec.tla_module}.tla"
+    log_path = out / "tlc.out"
+    print(f"== [{spec.name}] {label}  (full log: {log_path})", flush=True)
     if spec.pluscal:
         trans = subprocess.run(
-            ["java", "-cp", str(jar), "pcal.trans", "-nocfg", tla_name],
+            [*java, "-cp", str(jar), "pcal.trans", "-nocfg", tla_name],
             cwd=out,
             capture_output=True,
             text=True,
         )
         if trans.returncode != 0 or "Translation completed" not in trans.stdout:
             log = trans.stdout + trans.stderr
-            (out / "tlc.out").write_text(log, encoding="utf-8")
-            return 1, log, out
+            log_path.write_text(log, encoding="utf-8")
+            print(summary(log) or log[-3000:])
+            print("FAIL: PlusCal translation failed")
+            return False
 
     cmd = [
-        "java",
+        *java,
         "-XX:+UseParallelGC",
         "-jar",
         str(jar),
@@ -103,8 +113,20 @@ def _run_one(
 
     tlc = subprocess.run(cmd, cwd=out, capture_output=True, text=True)
     log = tlc.stdout + tlc.stderr
-    (out / "tlc.out").write_text(log, encoding="utf-8")
-    return tlc.returncode, log, out
+    log_path.write_text(log, encoding="utf-8")
+    print(summary(log) or log[-3000:])
+    if mutant == "none":
+        passed = tlc.returncode == 0 and "No error has been found" in log
+        print("PASS" if passed else "FAIL: TLC did not complete the clean check")
+    else:
+        expected = spec.mutants[mutant]
+        passed = tlc.returncode != 0 and _matches_expected(expected, log)
+        print(
+            f"PASS: mutant caught by {expected}"
+            if passed
+            else f"FAIL: mutant not caught by {expected}"
+        )
+    return passed
 
 
 def _matches_expected(expected: str, log: str) -> bool:
@@ -117,9 +139,8 @@ def _matches_expected(expected: str, log: str) -> bool:
     if expected.startswith("Property:"):
         prop = expected.split(":", 1)[1]
         return (
-            "Error: Temporal properties were violated." in log
-            or f"Error: Action property {prop} is violated." in log
-            or f"Property {prop} is violated" in log
+            f"Error: Action property {prop} is violated." in log
+            or f"Error: Property {prop} is violated." in log
         )
     return f"Invariant {expected} is violated" in log
 
@@ -152,98 +173,64 @@ def run_suite(
         if mutant not in spec.mutants:
             raise ValueError(f"{spec.name}: unknown mutant {mutant!r}")
         runs: list[tuple[str, str, dict[str, str] | None]] = [(mutant, mutant, None)]
-    elif mode == "all":
-        runs = [("none", "none", None)]
-        if spec.deep_overrides is not None:
+    elif mode in {"clean", "deep", "mutants", "all"}:
+        runs = []
+        if mode in {"clean", "all"}:
+            runs.append(("none", "none", None))
+        if mode in {"deep", "all"} and spec.deep_overrides is not None:
             runs.append(("deep", "none", spec.deep_overrides))
-        runs.extend((m, m, None) for m in sorted(spec.mutants))
-    elif mode == "deep":
-        if spec.deep_overrides is None:
+        elif mode == "deep":
             print(f"== [{spec.name}] deep: skipped (no deep_overrides configured)")
-            return True
-        runs = [("deep", "none", spec.deep_overrides)]
-    elif mode == "mutants":
-        runs = [(m, m, None) for m in sorted(spec.mutants)]
-    elif mode == "clean":
-        runs = [("none", "none", None)]
+        if mode in {"mutants", "all"}:
+            runs.extend((m, m, None) for m in sorted(spec.mutants))
     else:
         raise ValueError(f"unknown mode {mode!r}")
 
     ok = True
     for label, run_mutant, overrides in runs:
-        code, log, out = _run_one(
-            spec,
-            jar,
-            run_mutant,
-            workers,
-            overrides=overrides,
-            run_name=label,
-        )
-        print(f"== [{spec.name}] {label}  (full log: {out / 'tlc.out'})")
-        print(summary(log) or log[-3000:])
-        if run_mutant == "none":
-            passed = code == 0 and "No error has been found" in log
-            print(
-                "PASS"
-                if passed
-                else "FAIL: the model breaks a property (see the trace in the log)"
-            )
-        else:
-            expected = spec.mutants[run_mutant]
-            passed = code != 0 and _matches_expected(expected, log)
-            print(
-                f"PASS: mutant caught by {expected}"
-                if passed
-                else f"FAIL: mutant not caught by {expected}"
-            )
-        ok &= passed
+        ok &= _run_one(spec, jar, label, run_mutant, workers, overrides)
     return ok
 
 
-def run_suite_cli(spec: SuiteSpec, argv: list[str] | None = None) -> int:
-    """Standard CLI entry point for a suite's check.py."""
-    ap = argparse.ArgumentParser(description=f"Run TLC checks for {spec.name}")
-    g = ap.add_mutually_exclusive_group()
-    g.add_argument(
+def add_run_arguments(parser: argparse.ArgumentParser, spec: SuiteSpec | None = None) -> None:
+    parser.set_defaults(mode="clean", mutant=None)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--mutants",
-        action="store_true",
+        dest="mode",
+        action="store_const",
+        const="mutants",
         help="run every mutant; each must fail with its expected violation",
     )
-    if spec.mutants:
-        g.add_argument(
+    if spec is not None and spec.mutants:
+        modes.add_argument(
             "--mutant",
             choices=sorted(spec.mutants),
             help="run one named mutant",
         )
-    deep_help = (
-        f"run clean model with deep overrides ({spec.deep_overrides})"
-        if spec.deep_overrides is not None
-        else "run deep configuration (none configured; skips cleanly)"
-    )
-    g.add_argument("--deep", action="store_true", help=deep_help)
-    g.add_argument(
+    deep_help = "run deep overrides (skips suites without a deep configuration)"
+    if spec is not None and spec.deep_overrides is not None:
+        deep_help = f"run clean model with deep overrides ({spec.deep_overrides})"
+    modes.add_argument("--deep", dest="mode", action="store_const", const="deep", help=deep_help)
+    modes.add_argument(
         "--all",
-        action="store_true",
+        dest="mode",
+        action="store_const",
+        const="all",
         help="run clean model, deep config (if configured), and every mutant",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--workers",
         default="auto",
         help="TLC worker threads (default: auto)",
     )
-    args = ap.parse_args(argv)
 
-    mutant_arg = getattr(args, "mutant", None)
-    if args.all:
-        mode = "all"
-    elif args.deep:
-        mode = "deep"
-    elif args.mutants:
-        mode = "mutants"
-    elif mutant_arg is not None:
-        mode = "mutant"
-    else:
-        mode = "clean"
 
-    ok = run_suite(spec, mode=mode, mutant=mutant_arg, workers=args.workers)
+def run_suite_cli(spec: SuiteSpec, argv: list[str] | None = None) -> int:
+    """Standard CLI entry point for a suite's check.py."""
+    parser = argparse.ArgumentParser(description=f"Run TLC checks for {spec.name}")
+    add_run_arguments(parser, spec)
+    args = parser.parse_args(argv)
+    mode = "mutant" if args.mutant is not None else args.mode
+    ok = run_suite(spec, mode=mode, mutant=args.mutant, workers=args.workers)
     return 0 if ok else 1

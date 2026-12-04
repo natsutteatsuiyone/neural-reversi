@@ -98,8 +98,8 @@ theorem answer_sound (c : SolverCall) (mc : X86Config) (fc : FlipConfig) (b : Po
     split at ret <;> simp_all
   exact same ▸ keep (same ▸ ret)
 
-/-- Scan the worker's deep endgame cache for fail-low scores on legal children,
-    as in the exact pre-leaf shortcut and ordinary endgame cache cutoff. -/
+/-- Scan the worker's deep endgame cache for a fail-low child as in
+    `prepare_pre_leaf_children`. The first hit supplies a parent lower bound. -/
 def cacheCut (c : SolverCall) (mc : X86Config) (fc : FlipConfig) (b : Position)
     (z : ScoreRefresh.Score) (moves : List (GeneratedSquare mc b.val)) :=
   EndgameCacheCutoff.scan (EndgameTreeCache.entryFor c.address (c.input mc fc).history .deep) z

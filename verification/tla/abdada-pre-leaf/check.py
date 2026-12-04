@@ -13,6 +13,7 @@ SUITE = SuiteSpec(
     mutants={
         "drop_first": "Coverage",
         "repeat_tt": "Coverage",
+        "queue_single": "SingleChildDirect",
         "wrong_slot": "Coverage",
         "child_sign": "ReturnedBound",
     },

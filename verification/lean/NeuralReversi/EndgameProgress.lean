@@ -181,41 +181,81 @@ def lineStamp (minimum depth : Nat) (allowed : Nat → Bool) (keep : Continue) (
 def AtLeast (depth selectivity : Nat) (marks : List (Option Stamp)) : Prop :=
   ∀ mark ∈ marks, ∃ stamp, mark = some stamp ∧ depth ≤ stamp.depth ∧ selectivity ≤ stamp.selectivity
 
+def updateLowest (previous line : Option Nat) : Option Nat :=
+  match previous, line with
+  | some old, some level => some (min old level)
+  | none, some level => some level
+  | _, none => none
+
+def lowestCompleted (allowed : Nat → Bool) (keep : Continue) (times : List Clock) : Option Nat :=
+  (times.map (lastLevel allowed keep)).foldl updateLowest none
+
+private theorem fold_some_min (levels : List Nat) (previous : Nat) :
+    (levels.map some).foldl updateLowest (some previous) = some (levels.foldl min previous) := by
+  induction levels generalizing previous with
+  | nil => rfl
+  | cons level rest ih => exact ih (min previous level)
+
+private theorem lastLevel_present (allowed : Nat → Bool) (keep : Continue) (time : Clock)
+    (first : allowed 1 = true) :
+    lastLevel allowed keep time = some ((lastLevel allowed keep time).getD 0) := by
+  cases h : lastLevel allowed keep time with
+  | none => exact False.elim (line_nonempty allowed keep time first (List.getLast?_eq_none_iff.mp h))
+  | some level => rfl
+
+private theorem lowestCompleted_min (allowed : Nat → Bool) (keep : Continue) (times : List Clock)
+    (first : allowed 1 = true) :
+    lowestCompleted allowed keep times =
+      (times.map (fun time => (lastLevel allowed keep time).getD 0)).min? := by
+  let levels := times.map (fun time => (lastLevel allowed keep time).getD 0)
+  have same : levels.map some = times.map (lastLevel allowed keep) := by
+    simp only [levels, List.map_map]
+    exact List.map_congr_left (fun t _ => (lastLevel_present allowed keep t first).symm)
+  unfold lowestCompleted
+  rw [← same]
+  change (levels.map some).foldl updateLowest none = levels.min?
+  cases levels with
+  | nil => rfl
+  | cons level rest => exact fold_some_min rest level
+
 def FinalContract : Prop :=
-  ∀ (minimum depth : Nat) (allowed : Nat → Bool) (keep : Continue) (previous : List Clock)
-    (last : Clock) (rows : List Row) (state : Completed),
-    allowed 1 = true → StableBudget keep →
-    (∀ earlier ∈ previous, ClockOrder earlier last) →
-    state.marks = (previous ++ [last]).map (lineStamp minimum depth allowed keep) →
-    ∃ final, lastLevel allowed keep last = some final ∧
-      (minimum ≤ final →
-        AtLeast depth final state.marks ∧
-        finish minimum state (.normal ⟨depth, final⟩ rows) = some (capture rows ⟨depth, final⟩ true)) ∧
-      (final < minimum → finish minimum state (.normal ⟨depth, final⟩ rows) = state.last)
+  ∀ (allowed : Nat → Bool) (keep : Continue) (times : List Clock) (final : Nat),
+    allowed 1 = true →
+    (lowestCompleted allowed keep times = some final ↔
+      (∃ time ∈ times, lastLevel allowed keep time = some final) ∧
+      ∀ time ∈ times, ∀ level, lastLevel allowed keep time = some level → final ≤ level)
 
 theorem finalContract_proven : FinalContract := by
-  intro minimum depth allowed keep previous last rows state first budget later recorded
-  have terminal (time : Clock) : ∃ level, lastLevel allowed keep time = some level := by
-    cases found : lastLevel allowed keep time with
-    | none => exact False.elim (line_nonempty allowed keep time first (List.getLast?_eq_none_iff.mp found))
-    | some level => exact ⟨level, rfl⟩
-  obtain ⟨final, ended⟩ := terminal last
-  refine ⟨final, ended, fun threshold => ⟨?_, by simp [finish, threshold]⟩,
-    fun below => by simp [finish, Nat.not_le_of_gt below]⟩
-  intro mark found
-  rw [recorded] at found
-  obtain ⟨time, included, rfl⟩ := List.mem_map.mp found
-  obtain ⟨level, completed⟩ := terminal time
-  have timeOrder : ClockOrder time last := by
-    rcases List.mem_append.mp included with earlier | self
-    · exact later time earlier
-    · have same := List.mem_singleton.mp self
-      subst time
+  intro allowed keep times final first
+  rw [lowestCompleted_min allowed keep times first, List.min?_eq_some_iff]
+  constructor
+  · rintro ⟨member, smallest⟩
+    obtain ⟨time, seen, eq⟩ := List.mem_map.mp member
+    refine ⟨⟨time, seen, (lastLevel_present allowed keep time first).trans (congrArg some eq)⟩, ?_⟩
+    intro t inside level reachedLevel
+    apply smallest
+    exact List.mem_map.mpr ⟨t, inside, by simp [reachedLevel]⟩
+  · rintro ⟨⟨time, seen, eq⟩, smallest⟩
+    refine ⟨List.mem_map.mpr ⟨time, seen, by simp [eq]⟩, ?_⟩
+    intro level member
+    obtain ⟨t, inside, rfl⟩ := List.mem_map.mp member
+    exact smallest t inside _ (lastLevel_present allowed keep t first)
+
+theorem lowestCompleted_eq_last (allowed : Nat → Bool) (keep : Continue)
+    (previous : List Clock) (last : Clock) (first : allowed 1 = true)
+    (stable : StableBudget keep) (ordered : ∀ time ∈ previous, ClockOrder time last) :
+    lowestCompleted allowed keep (previous ++ [last]) = lastLevel allowed keep last := by
+  have ended := lastLevel_present allowed keep last first
+  apply Eq.trans _ ended.symm
+  apply (finalContract_proven allowed keep _ _ first).mpr
+  refine ⟨⟨last, by simp, ended⟩, ?_⟩
+  intro time seen level line
+  have clockOrder : ClockOrder time last := by
+    rcases List.mem_append.mp seen with previousTime | lastTime
+    · exact ordered time previousTime
+    · cases List.mem_singleton.mp lastTime
       exact fun _ => Nat.le_refl _
-  have smallest := (prefixContract_proven allowed keep time last budget timeOrder).2 level final completed ended
-  have eligible := Nat.le_trans threshold smallest
-  change (lineLevels allowed keep time).getLast? = some level at completed
-  exact ⟨⟨depth, level⟩, by simp [lineStamp, lastStamp, completed, eligible], Nat.le_refl _, smallest⟩
+  exact (prefixContract_proven allowed keep time last stable clockOrder).2 _ _ line ended
 
 def attemptAt (index depth : Nat) (rows : Nat → List Row) (level : Nat) : Attempt :=
   ⟨index, ⟨depth, level⟩, true, rows level, false⟩
@@ -293,32 +333,47 @@ private theorem runNormal_marks (minimum depth : Nat) (allowed : Nat → Bool) (
     simpa [runNormal, next, index, List.append_assoc] using result
 
 def NormalRunContract : Prop :=
-  ∀ (minimum depth cap : Nat) (keep : Continue) (previous : List Clock)
-    (last : Clock) (rows : Nat → Nat → List Row) (finalRows : List Row) (inherited : Completed),
-    1 ≤ cap → StableBudget keep →
-    (∀ earlier ∈ previous, ClockOrder earlier last) →
+  ∀ (minimum depth cap : Nat) (keep : Continue) (times : List Clock)
+    (rows : Nat → Nat → List Row) (finalRows : List Row) (inherited : Completed),
+    1 ≤ cap → times ≠ [] → inherited.marks.length = times.length →
     let allowed := capAllows cap
-    let times := previous ++ [last]
-    inherited.marks.length = times.length →
     let state := runNormal minimum depth allowed keep rows times 0 (SearchPublication.beginPhase inherited)
-    ∃ final, lastLevel allowed keep last = some final ∧
+    ∃ final, lowestCompleted allowed keep times = some final ∧
       (minimum ≤ final →
         AtLeast depth final state.marks ∧
         finish minimum state (.normal ⟨depth, final⟩ finalRows) = some (capture finalRows ⟨depth, final⟩ true)) ∧
       (final < minimum → finish minimum state (.normal ⟨depth, final⟩ finalRows) = state.last)
 
 theorem normalRunContract_proven : NormalRunContract := by
-  intro minimum depth cap keep previous last rows finalRows inherited entry budget later allowed times count state
+  intro minimum depth cap keep times rows finalRows inherited entry nonempty count allowed state
   have first : allowed 1 = true := by simp [allowed, capAllows, entry]
   have marks : state.marks = times.map (lineStamp minimum depth allowed keep) := by
     change (runNormal minimum depth allowed keep rows times 0 (SearchPublication.beginPhase inherited)).marks = _
     simpa only [List.nil_append, List.length_nil] using
       runNormal_marks minimum depth allowed keep rows times [] (SearchPublication.beginPhase inherited)
         (by simp [SearchPublication.beginPhase, SearchPublication.start, count])
-  exact finalContract_proven minimum depth allowed keep previous last finalRows state first budget later marks
+  cases found : lowestCompleted allowed keep times with
+  | none => simp [lowestCompleted_min allowed keep times first, nonempty] at found
+  | some final =>
+    refine ⟨final, rfl, fun threshold => ⟨?_, by simp [finish, threshold]⟩,
+      fun below => by simp [finish, Nat.not_le_of_gt below]⟩
+    intro mark member
+    rw [marks] at member
+    obtain ⟨time, seen, rfl⟩ := List.mem_map.mp member
+    let level := (lastLevel allowed keep time).getD 0
+    have line := lastLevel_present allowed keep time first
+    have lower := ((finalContract_proven allowed keep times final first).mp found).2 time seen level line
+    change (lineLevels allowed keep time).getLast? = some level at line
+    exact ⟨⟨depth, level⟩, by simp [lineStamp, lastStamp, line, Nat.le_trans threshold lower], Nat.le_refl _, lower⟩
 
 example : lastLevel (fun _ => true) (fun _ time => decide (time < 10)) (fun level => 2 * level) = some 5 ∧
     lastLevel (fun _ => true) (fun _ time => decide (time < 10)) (fun level => 5 + 2 * level) = some 3 := by
   decide
+
+example :
+    let keep : Continue := fun _ time => decide (time < 10)
+    let last : Clock := fun _ => 0
+    lastLevel (capAllows 5) keep last = some 5 ∧
+      lowestCompleted (capAllows 5) keep [fun _ => 10, last] = some 1 := by decide
 
 end NeuralReversi.EndgameProgress
