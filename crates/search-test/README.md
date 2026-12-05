@@ -10,6 +10,7 @@ Search test suite runner for measuring the search performance of Reversi (Othell
 | `--time` or `-t` | Search time limit per position in milliseconds (conflicts with `--depth` and `--selective-only`) | - |
 | `--hash-size` | Transposition table size in MB | 1024 |
 | `--threads` | Number of parallel search threads | System default |
+| `--pin-threads` | Bind each search thread to its own CPU: one per core, largest L3 cache first, SMT siblings last (Windows only) | Off |
 | `--problem` | Problem set to run: preset name or `.obf` file path. Repeatable. | All `.obf` files in problem directory |
 | `--problem-dir` | Path to the directory containing `.obf` problem files | Auto-discovered |
 | `--verbose` or `-v` | Enable verbose output with per-iteration search statistics | Off |

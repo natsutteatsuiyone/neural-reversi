@@ -11,6 +11,7 @@ use crate::search::time_control::TimeManager;
 
 use super::AbortState;
 use super::in_flight::InFlightTable;
+use super::placement;
 use super::root_epoch::RootEpochState;
 use super::thread::{HelperJob, Thread};
 
@@ -146,6 +147,15 @@ impl ThreadPool {
     #[inline]
     pub(crate) fn size(&self) -> usize {
         self.size
+    }
+
+    /// Binds each thread to its own CPU by cache topology, the main thread
+    /// first; see [`placement`].
+    ///
+    /// Returns `false` when the platform is unsupported or the OS did not
+    /// bind every thread.
+    pub(crate) fn pin_threads(&self) -> bool {
+        placement::pin(&self.thread_handles)
     }
 
     /// Initializes the thread pool by creating and starting all threads.

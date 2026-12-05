@@ -17,6 +17,7 @@ Options:
 - `--hash-size <size>` - Set the transposition table size in MB (default: 512)
 - `-l, --level <level>` - Set the AI difficulty level (default: 21)
 - `--threads <number>` - Set the number of threads to use for search (default: number of CPU cores, capped at 64; explicit values must be 1 to 64 and are lowered to the CPU count)
+- `--pin-threads` - Bind each search thread to its own CPU: one per core, the cores of the largest L3 cache first, SMT siblings last (Windows only; off by default). The threads no longer move to idle CPUs, so do not pin engines that search at the same time on one machine
 - `--eval-file <FILE>` - Path to the main network weight file (optional; defaults to the engine's standard weights)
 - `--eval-sm-file <FILE>` - Path to the small network weight file (optional; defaults to the engine's standard weights)
 
@@ -54,6 +55,7 @@ Options:
 - `--hash-size <size>` - Set the transposition table size in MB (default: 512)
 - `-l, --level <level>` - Set the AI search level (default: 21)
 - `--threads <number>` - Set the number of threads to use for search (default: number of CPU cores, capped at 64; explicit values must be 1 to 64 and are lowered to the CPU count)
+- `--pin-threads` - Bind each search thread to its own CPU: one per core, the cores of the largest L3 cache first, SMT siblings last (Windows only; off by default). The threads no longer move to idle CPUs, so do not pin engines that search at the same time on one machine
 - `--eval-file <FILE>` - Path to the main network weight file (optional; defaults to the engine's standard weights)
 - `--eval-sm-file <FILE>` - Path to the small network weight file (optional; defaults to the engine's standard weights)
 
@@ -127,6 +129,7 @@ Options:
 - `--hash-size <size>` - Transposition table size in MB. Default: `512`.
 - `-l, --level <level>` - Fallback search level when server time is unparseable. Default: `21`.
 - `--threads <n>` - Number of search threads. Default: CPU count (capped at 64; explicit values must be 1 to 64 and are lowered to the CPU count).
+- `--pin-threads` - Bind each search thread to its own CPU: one per core, the cores of the largest L3 cache first, SMT siblings last. Windows only; off by default. The threads no longer move to idle CPUs, so do not pin engines that search at the same time on one machine.
 - `--eval-file <FILE>` - Path to the main network weight file. Optional; defaults to the engine's standard weights.
 - `--eval-sm-file <FILE>` - Path to the small network weight file. Optional; defaults to the engine's standard weights.
 
@@ -207,6 +210,7 @@ Options:
 - `--hash-size <size>` - Set the transposition table size in MB (default: 512)
 - `-l, --level <level>` - Set the AI search level (default: 21)
 - `--threads <number>` - Set the number of threads to use for search (default: number of CPU cores, capped at 64; explicit values must be 1 to 64 and are lowered to the CPU count)
+- `--pin-threads` - Bind each search thread to its own CPU: one per core, the cores of the largest L3 cache first, SMT siblings last (Windows only; off by default). The threads no longer move to idle CPUs, so do not pin engines that search at the same time on one machine
 - `--eval-file <FILE>` - Path to the main network weight file (optional; defaults to the engine's standard weights)
 - `--eval-sm-file <FILE>` - Path to the small network weight file (optional; defaults to the engine's standard weights)
 

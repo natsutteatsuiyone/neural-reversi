@@ -1267,6 +1267,10 @@ struct Args {
     #[arg(long)]
     threads: Option<usize>,
 
+    /// Bind each search thread to its own CPU: one per core, largest L3 cache first (Windows only)
+    #[arg(long)]
+    pin_threads: bool,
+
     /// Problem set to run (preset: `fforum`; problem name such as `hard-20`; or `.obf` file path).
     /// Can be specified multiple times. Default: all `.obf` files in problem directory.
     #[arg(long)]
@@ -1346,6 +1350,9 @@ fn main() {
 
     let search_options = SearchOptions::new(args.hash_size as usize).with_threads(args.threads);
     let engine = Engine::new(&search_options);
+    if args.pin_threads && !engine.pin_threads() {
+        eprintln!("Warning: --pin-threads had no effect: cannot bind threads on this system");
+    }
     let game = engine.open();
     let constraint = build_constraint(&args);
 

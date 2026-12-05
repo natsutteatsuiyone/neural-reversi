@@ -11,6 +11,7 @@
 
 mod abort;
 mod in_flight;
+mod placement;
 mod pool;
 mod root_epoch;
 mod thread;

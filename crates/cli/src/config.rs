@@ -11,6 +11,7 @@ pub struct EngineConfig {
     pub hash_size: usize,
     pub level: usize,
     pub threads: Option<usize>,
+    pub pin_threads: bool,
     pub eval_file: Option<PathBuf>,
     pub eval_sm_file: Option<PathBuf>,
 }
@@ -25,11 +26,11 @@ impl EngineConfig {
     pub fn engine(&self) -> Result<Engine, String> {
         let eval = Eval::with_weight_files(self.eval_file.as_deref(), self.eval_sm_file.as_deref())
             .map_err(|e| e.to_string())?;
-        Ok(Engine::from_eval(
-            Arc::new(eval),
-            self.hash_size,
-            self.threads,
-        ))
+        let engine = Engine::from_eval(Arc::new(eval), self.hash_size, self.threads);
+        if self.pin_threads && !engine.pin_threads() {
+            eprintln!("Warning: --pin-threads had no effect: cannot bind threads on this system");
+        }
+        Ok(engine)
     }
 }
 

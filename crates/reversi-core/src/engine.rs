@@ -79,6 +79,17 @@ impl Engine {
         self.pool.size()
     }
 
+    /// Binds each search thread to its own CPU: one per core, the cores of
+    /// the largest L3 cache first, SMT siblings last.
+    ///
+    /// The threads no longer move to idle CPUs, so engines that search at the
+    /// same time on one machine must not all be pinned. Returns `false` when
+    /// the platform is unsupported (only Windows is) or the OS did not bind
+    /// every thread.
+    pub fn pin_threads(&self) -> bool {
+        self.pool.pin_threads()
+    }
+
     /// Creates the search state of a new game, with its own transposition table.
     pub(crate) fn new_game(&self) -> Search {
         self.game(Arc::new(self.new_table()), None)

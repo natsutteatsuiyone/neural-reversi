@@ -99,6 +99,12 @@ struct EngineParams {
     threads: Option<usize>,
 
     #[arg(
+        long,
+        help = "Bind each search thread to its own CPU: one per core, largest L3 cache first, SMT siblings last (Windows only); not for engines that search at the same time on one machine"
+    )]
+    pin_threads: bool,
+
+    #[arg(
         long = "eval-file",
         value_name = "FILE",
         value_hint = clap::ValueHint::FilePath,
@@ -123,6 +129,7 @@ impl From<EngineParams> for EngineConfig {
             hash_size: params.hash_size,
             level: params.level,
             threads: params.threads,
+            pin_threads: params.pin_threads,
             eval_file: params.eval_file,
             eval_sm_file: params.eval_sm_file,
         }
