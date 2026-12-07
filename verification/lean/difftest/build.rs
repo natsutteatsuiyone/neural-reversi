@@ -27,7 +27,6 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(feature, values(\"probcut-trace\"))");
     println!("cargo::rerun-if-changed={CORE}/build.rs");
     println!("cargo::rerun-if-changed={CORE}/src/eval/pattern_table_data.rs");
-    println!("cargo::rerun-if-changed={CORE}/src/probcut/midgame_params.rs");
     println!("cargo::rerun-if-env-changed=CARGO_CFG_TARGET_ARCH");
     println!("cargo::rerun-if-env-changed=CARGO_CFG_TARGET_FEATURE");
     engine_build::generate_tables();

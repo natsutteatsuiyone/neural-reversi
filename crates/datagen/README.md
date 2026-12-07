@@ -105,6 +105,40 @@ datagen fit-probcut --input ./probcut_training_data.csv > probcut_params.rs
 CSVs without the `game` column are rejected; regenerate them with the current
 `probcut` command.
 
+### Midgame ProbCut
+
+Midgame ProbCut uses the same visited-node conditional modeling workflow as
+Endgame ProbCut:
+
+```bash
+# Tree samples from the fitting folds (needs the `trace` feature).
+cargo run -p datagen --release --features trace -- midgame-trace \
+    -i games.txt -o midgame-trace-train.csv --fit-folds \
+    --roots 300 --root-depth 16 --root-min-ply 8 --root-max-ply 44 \
+    --one-in 64 --sample-max-depth 14
+# Holdout trace for validation.
+cargo run -p datagen --release --features trace -- midgame-trace \
+    -i games.txt -o midgame-trace-holdout.csv \
+    --roots 100 --root-depth 16 --root-min-ply 8 --root-max-ply 44 \
+    --one-in 64 --sample-max-depth 14
+# Fit the 7-parameter location-scale model and print the Rust block.
+cargo run -p datagen --release -- fit-midgame-probcut \
+    -i midgame-trace-train.csv --validate midgame-trace-holdout.csv > midgame_model.rs
+```
+
+- `midgame-trace`: searches midgame roots at `--root-depth` and records
+  ProbCut attempts whose board hash is divisible by `--one-in`. Every node is
+  labeled by non-selective (ProbCut disabled) fixed-depth search at both the
+  verification depth and the target depth, so `deep` never hides a wrong cut.
+  Output has a `# weights=<main>` header followed by
+  10 columns:
+  `game,ply,depth,s0,verify,deep,beta,cut_node,engine_cut,replayed_cut`.
+- `fit-midgame-probcut`: fits `MidgameVerifyModel` (`mean` over
+  `[1, depth mod 2, cut_node]` and `ln_sigma` over
+  `[1, (pc_depth - 2)/2, (min(ply, 44) - 30)/30, clamp((10 - rem)/10, 0, 1)]`)
+  on `0 <= verify - beta <= 32` using the hybrid asymmetric Student-t (`nu = 6`)
+  + tail-weighted BCE loss, and replays per-depth-band cut decisions to stderr.
+
 ### Endgame ProbCut
 
 Endgame ProbCut is fitted on positions traced from the engine's own search

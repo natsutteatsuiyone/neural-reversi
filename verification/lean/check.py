@@ -314,7 +314,6 @@ def _cached_pattern_table_builder(core: Path) -> Path | None:
     for rel in (
         "build.rs",
         "src/eval/pattern_table_data.rs",
-        "src/probcut/midgame_params.rs",
     ):
         digest.update(b"\0")
         digest.update(rel.encode("utf-8"))

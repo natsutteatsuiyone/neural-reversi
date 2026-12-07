@@ -18,7 +18,8 @@ def guardedProbcut (rawBeta : BitVec 32) (sel : Nat) (evaluation : Int)
 
 def ProbcutContract : Prop :=
   ∀ rawBeta sel evaluation verify plan,
-    (¬ FiniteScore rawBeta.toInt → guardedProbcut rawBeta sel evaluation verify plan = ⟨none, sel, none⟩) ∧
+    (¬ FiniteScore rawBeta.toInt →
+      guardedProbcut rawBeta sel evaluation verify plan = ⟨none, sel, none⟩) ∧
     (∀ score, (guardedProbcut rawBeta sel evaluation verify plan).cutoff = some score →
       score = rawBeta.toInt ∧ FiniteScore score)
 
@@ -39,7 +40,7 @@ theorem probcutContract_proven : ProbcutContract := by
       have equal : score = rawBeta.toInt := by
         cases plan with
         | skip => cases result
-        | useStatic requested =>
+        | evalOnly threshold =>
           simp only [MidgameProbCut.run] at result
           split at result <;> cases result <;> rfl
         | verify call =>
@@ -184,7 +185,7 @@ theorem aspirationContract_proven : AspirationContract := by
   obtain ⟨history, produced, source⟩ := matched i alpha beta window completed
   exact returnContract_proven history alpha beta _ produced window source
 
-example : (guardedProbcut (-32767) 0 0 (fun _ => 0) (.useStatic (-32766))).cutoff = none := by decide
+example : (guardedProbcut (-32767) 0 0 (fun _ => 0) (.verify ⟨2, -1, 0, 5, true⟩)).cutoff = none := by decide
 example : (chosenChild true true false (-100) 201 ⟨9, 11, -22⟩).score = 22 := by decide
 example : bestReturned [⟨-32767, 32767, 3⟩, ⟨-1, 0, 2⟩] = -2 := by decide
 

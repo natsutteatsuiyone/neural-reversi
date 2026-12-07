@@ -1,7 +1,11 @@
+#![expect(clippy::large_unopt_stack_frames)]
+
 mod endgame_probcut;
 mod fit_endgame_probcut;
+mod fit_midgame_probcut;
 mod fit_probcut;
 mod least_squares;
+mod midgame_probcut;
 mod opening;
 mod overwrite_scores;
 mod probcut;
@@ -41,6 +45,46 @@ struct TraceSampling {
     /// Keep at most this many distinct positions per empty count.
     #[arg(long, default_value_t = usize::MAX)]
     max_per_empties: usize,
+}
+
+#[derive(Debug, clap::Args)]
+struct MidgameTraceArgs {
+    #[arg(short, long)]
+    input: PathBuf,
+
+    #[arg(short, long)]
+    output: PathBuf,
+
+    #[arg(long, default_value_t = 300)]
+    roots: usize,
+
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(6..=30))]
+    root_depth: Depth,
+
+    #[arg(long, default_value_t = 8)]
+    root_min_ply: usize,
+
+    #[arg(long, default_value_t = 44)]
+    root_max_ply: usize,
+
+    /// Draw roots from the fitting folds instead of the holdout fold.
+    #[arg(long)]
+    fit_folds: bool,
+
+    /// Keep attempts whose position hash is divisible by this.
+    #[arg(long, default_value_t = 64)]
+    one_in: u64,
+
+    /// Keep attempts with at most this search depth.
+    #[arg(long, default_value_t = 14)]
+    sample_max_depth: u32,
+
+    /// Keep at most this many distinct `(board, depth)` positions per depth.
+    #[arg(long, default_value_t = usize::MAX)]
+    max_per_depth: usize,
+
+    #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
+    threads: usize,
 }
 
 #[derive(Debug, Subcommand)]
@@ -152,9 +196,22 @@ enum SubCommands {
         #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
         threads: usize,
     },
+    /// Traces midgame ProbCut attempts from game positions and labels them
+    /// with depth-2 and target-depth scores (requires the `trace` feature).
+    MidgameTrace(Box<MidgameTraceArgs>),
     FitProbcut {
         #[arg(short, long)]
         input: PathBuf,
+    },
+    /// Fits the midgame ProbCut model from `midgame-trace` samples and prints
+    /// the Rust block to stdout; diagnostics go to stderr.
+    FitMidgameProbcut {
+        #[arg(short, long)]
+        input: PathBuf,
+
+        /// `midgame-trace` output to check the fitted model against.
+        #[arg(long)]
+        validate: Option<PathBuf>,
     },
     /// Fits the endgame ProbCut models from `endgame-trace` samples and prints
     /// the Rust block to stdout; diagnostics go to stderr.
@@ -384,8 +441,47 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         SubCommands::EndgameTrace { .. } => {
             anyhow::bail!("endgame-trace needs datagen built with `--features trace`")
         }
+        #[cfg(feature = "trace")]
+        SubCommands::MidgameTrace(args) => {
+            let MidgameTraceArgs {
+                input,
+                output,
+                roots,
+                root_depth,
+                root_min_ply,
+                root_max_ply,
+                fit_folds,
+                one_in,
+                sample_max_depth,
+                max_per_depth,
+                threads,
+            } = *args;
+            midgame_probcut::trace(
+                &input,
+                &output,
+                &midgame_probcut::MidgameTraceOptions {
+                    roots,
+                    root_depth,
+                    root_plies: root_min_ply..=root_max_ply,
+                    fit_folds,
+                    one_in,
+                    sample_depths: 4..=sample_max_depth,
+                    max_per_depth,
+                    threads,
+                },
+            )
+            .context("failed to execute midgame-trace")
+        }
+        #[cfg(not(feature = "trace"))]
+        SubCommands::MidgameTrace(_) => {
+            anyhow::bail!("midgame-trace needs datagen built with `--features trace`")
+        }
         SubCommands::FitProbcut { input } => {
             fit_probcut::execute(&input).context("failed to execute fit-probcut")
+        }
+        SubCommands::FitMidgameProbcut { input, validate } => {
+            fit_midgame_probcut::execute(&input, validate.as_deref())
+                .context("failed to execute fit-midgame-probcut")
         }
         SubCommands::FitEndgameProbcut {
             input,

@@ -7,25 +7,27 @@ public import NeuralReversi.EndgameProbCut
 namespace NeuralReversi.MidgameProbCut
 
 open Aspiration (SoundResult Window)
-open EndgameProbCut (clamp)
 open PvsMoveLoop (scoreInf scoreMax)
 
 def DepthContract : Prop :=
-  (∀ depth < 2 ^ 32, shallowDepth depth < 2 ^ 32) ∧
-  (∀ depth, 0 < depth → shallowDepth depth < depth) ∧
-  (∀ depth, shallowDepth depth = 0 ↔ depth < 6) ∧
-  (∀ depth < 60, shallowDepth depth % 2 = 0 ∧ shallowDepth depth ≤ 18)
+  ∀ depth, depth < 2 ^ 32 →
+    shallowDepth depth < 2 ^ 32 ∧
+    shallowDepth depth % 2 = 0 ∧
+    (0 < depth → shallowDepth depth < depth) ∧
+    (shallowDepth depth = 0 ↔ depth < 6)
 
 theorem depthContract_proven : DepthContract := by
-  unfold DepthContract shallowDepth
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> (intro; omega)
+  intro depth small
+  unfold shallowDepth
+  refine ⟨by omega, by omega, fun pos => by omega, ?_⟩
+  constructor <;> omega
 
 inductive Reached : Bool → Nat → Nat → Prop where
   | root : ply + depth ≤ 60 → Reached true ply depth
   | pass : Reached root ply depth → Reached root ply depth
   | reduce : Reached root ply depth → next ≤ depth → Reached root ply next
   | place : Reached root ply depth → next < depth → Reached false (ply + 1) next
-  | verify : Reached false ply depth → 0 < shallowDepth depth → Reached false ply (shallowDepth depth)
+  | verify : Reached false ply depth → 4 ≤ depth → Reached false ply (shallowDepth depth)
 
 def ReachContract : Prop :=
   ∀ root ply depth, Reached root ply depth →
@@ -40,8 +42,8 @@ theorem reachContract_proven : ReachContract := by
     | pass _ ih => exact ih
     | reduce _ smaller ih => exact ⟨by have := ih.1; omega, ih.2⟩
     | place _ smaller ih => exact ⟨by have := ih.1; omega, by omega⟩
-    | @verify ply depth _ smaller ih =>
-      have reduction := depthContract_proven.2.1 depth (by unfold shallowDepth at smaller; omega)
+    | @verify ply depth _ deep ih =>
+      have reduction := (depthContract_proven depth (by have := ih.1; omega)).2.2.1 (by omega)
       exact ⟨by have := ih.1; omega, ih.2⟩
   exact ⟨bounds.1, bounds.2, fun nonroot gate => by have := bounds.2 nonroot; have := bounds.1; omega⟩
 
@@ -72,37 +74,19 @@ theorem boardPlyContract_proven : BoardPlyContract := by
   · unfold boardPly
     omega
 
-def table (cell : Fin 60 → Fin 60 → α) : Array (Array α) :=
-  Array.ofFn fun row => Array.ofFn (cell row)
-
-def lookup (entries : Array (Array α)) (ply depth : Nat) : Option α := do
-  let row ← entries[ply]?
-  row[depth]?
-
-def TableContract : Prop :=
-  ∀ (Value : Type) (cell : Fin 60 → Fin 60 → Value) (ply depth : Nat),
-    lookup (table cell) ply depth =
-      if p : ply < 60 then if d : depth < 60 then some (cell ⟨ply, p⟩ ⟨depth, d⟩) else none
-      else none
-
-theorem tableContract_proven : TableContract := by
-  intro Value cell ply depth
-  by_cases row : ply < 60 <;> by_cases column : depth < 60 <;> simp [lookup, table, row, column]
-
 def ThresholdContract : Prop :=
-  (∀ threshold, -scoreInf ≤ publicThreshold threshold ∧ publicThreshold threshold ≤ scoreInf) ∧
-  (∀ threshold, scoreMax ≤ verificationBeta threshold ↔ scoreMax ≤ threshold) ∧
-  (∀ threshold, verificationBeta threshold < scoreMax →
-    Window (verificationBeta threshold - 1) (verificationBeta threshold)) ∧
-  (∀ threshold score, -scoreInf < score → score < scoreInf →
-    (publicThreshold threshold ≤ score ↔ threshold ≤ score) ∧
-    (verificationBeta threshold ≤ score ↔ threshold ≤ score))
+  ∀ (beta verification screen : Int), -scoreInf < beta → beta ≤ scoreInf →
+    0 ≤ verification →
+    let built := thresholds beta verification screen
+    built.verification = min scoreMax (beta + verification) ∧
+    built.screen = EndgameProbCut.clamp (-scoreMax) scoreMax (beta + screen) ∧
+    (-scoreMax ≤ built.screen ∧ built.screen ≤ scoreMax) ∧
+    (built.verification < scoreMax →
+      beta ≤ built.verification ∧ Window (built.verification - 1) built.verification) ∧
+    (-scoreMax ≤ beta → screen ≤ verification → built.screen ≤ built.verification)
 
 theorem thresholdContract_proven : ThresholdContract := by
-  unfold ThresholdContract
-  simp only [publicThreshold, verificationBeta, clamp, scoreInf, scoreMax]
-  refine ⟨fun _ => ⟨by omega, by omega⟩, fun _ => by omega, fun _ _ => ⟨by omega, by omega, by omega⟩,
-    fun _ _ _ _ => ⟨by omega, by omega⟩⟩
+  exact EndgameProbCut.thresholdContract_proven
 
 structure Call where
   depth : Nat
@@ -114,17 +98,17 @@ structure Call where
 
 inductive Plan where
   | skip
-  | useStatic (beta : Int)
+  | evalOnly (threshold : Int)
   | verify (call : Call)
   deriving DecidableEq
 
-def plan (pv : Bool) (depth selectivity : Nat) (evaluation rawVerification rawScreen : Int) : Plan :=
-  let beta := verificationBeta rawVerification
-  let pcDepth := shallowDepth depth
+def plan (pv : Bool) (depth selectivity : Nat) (evaluation : Int)
+    (threshold : EndgameProbCut.Thresholds) : Plan :=
   if pv = true ∨ depth < 4 ∨ selectivity = 5 then .skip
-  else if scoreMax ≤ beta ∨ evaluation < publicThreshold rawScreen then .skip
-  else if pcDepth = 0 then .useStatic beta
-  else .verify ⟨pcDepth, beta - 1, beta, 5, true⟩
+  else if scoreMax ≤ threshold.verification then .skip
+  else if shallowDepth depth = 0 then .evalOnly threshold.verification
+  else if evaluation < threshold.screen then .skip
+  else .verify ⟨shallowDepth depth, threshold.verification - 1, threshold.verification, 5, true⟩
 
 structure Outcome where
   call : Option Call
@@ -134,78 +118,81 @@ structure Outcome where
 
 def run (selectivity : Nat) (beta evaluation : Int) (verify : Call → Int) : Plan → Outcome
   | .skip => ⟨none, selectivity, none⟩
-  | .useStatic requested => ⟨none, selectivity, if requested ≤ evaluation then some beta else none⟩
+  | .evalOnly threshold => ⟨none, selectivity, if threshold ≤ evaluation then some beta else none⟩
   | .verify call => ⟨some call, selectivity, if call.beta ≤ verify call then some beta else none⟩
 
 def CallContract : Prop :=
-  ∀ (pv : Bool) (depth selectivity : Nat) (beta evaluation rawVerification rawScreen : Int) (verify : Call → Int),
-    let expected := plan pv depth selectivity evaluation rawVerification rawScreen
+  ∀ (pv : Bool) (depth selectivity : Nat) (beta evaluation verification screen : Int)
+    (verify : Call → Int),
+    depth < 2 ^ 32 → -scoreInf < beta → beta ≤ scoreInf → 0 ≤ verification →
+    let threshold := thresholds beta verification screen
+    let expected := plan pv depth selectivity evaluation threshold
     let result := run selectivity beta evaluation verify expected
     result.selectivity = selectivity ∧
     (∀ call, result.call = some call →
-      0 < call.depth ∧ call.depth < depth ∧ call.beta = call.alpha + 1 ∧ Window call.alpha call.beta ∧
+      call.depth = shallowDepth depth ∧ 0 < call.depth ∧ call.depth < depth ∧
+      call.beta = call.alpha + 1 ∧ Window call.alpha call.beta ∧
       call.selectivity = 5 ∧ call.cutNode = true ∧
-      ∀ d, plan false d call.selectivity evaluation rawVerification rawScreen = .skip) ∧
-    (shallowDepth depth = 0 → result.call = none)
+      ∀ d, plan false d call.selectivity evaluation threshold = .skip)
 
 theorem callContract_proven : CallContract := by
-  intro pv depth selectivity beta evaluation rawVerification rawScreen verify expected result
+  intro pv depth selectivity beta evaluation verification screen verify small low high nonneg
+    threshold expected result
   dsimp only [result, expected, plan]
   split
   · simp [run]
   · split
     · simp [run]
-    · rename_i eligible fits
-      split
+    · split
       · simp [run]
-      · rename_i searched
-        refine ⟨rfl, ?_, fun premise => False.elim (searched premise)⟩
-        intro call actual
-        simp only [run, Option.some.injEq] at actual
-        subst call
-        have lessDepth := depthContract_proven.2.1 depth (by unfold shallowDepth at searched; omega)
-        have window := thresholdContract_proven.2.2.1 rawVerification (by omega)
-        refine ⟨Nat.pos_of_ne_zero searched, lessDepth, ?_, window, rfl, rfl, ?_⟩
-        · change verificationBeta rawVerification = verificationBeta rawVerification - 1 + 1
-          omega
-        · intro d
-          simp
+      · split
+        · simp [run]
+        · rename_i eligible fits nonzero screened
+          refine ⟨rfl, ?_⟩
+          intro call actual
+          simp only [run, Option.some.injEq] at actual
+          subst call
+          have depthProps := depthContract_proven depth small
+          have posDepth : 0 < depth := by
+            have : 4 ≤ depth := Nat.le_of_not_lt fun short => eligible (.inr (.inl short))
+            omega
+          have lessDepth := depthProps.2.2.1 posDepth
+          have posShallow : 0 < shallowDepth depth := Nat.pos_of_ne_zero nonzero
+          have window := (thresholdContract_proven beta verification screen low high nonneg).2.2.2.1
+            (by dsimp only [threshold] at fits; omega)
+          refine ⟨rfl, posShallow, lessDepth, ?_, window.2, rfl, rfl, ?_⟩
+          · dsimp only
+            omega
+          · intro d
+            simp
 
 def CutContract : Prop :=
-  ∀ (pv : Bool) (depth selectivity : Nat) (beta evaluation rawVerification rawScreen returned : Int)
+  ∀ (pv : Bool) (depth selectivity : Nat) (beta evaluation verification screen returned : Int)
     (verify : Call → Int) (shallow : Int),
-    -scoreInf < evaluation → evaluation < scoreInf →
-    -scoreInf < shallow → shallow < scoreInf →
+    -scoreInf < beta → beta ≤ scoreInf → 0 ≤ verification →
     (∀ call, Window call.alpha call.beta → SoundResult shallow call.alpha call.beta (verify call)) →
-    let expected := plan pv depth selectivity evaluation rawVerification rawScreen
+    let threshold := thresholds beta verification screen
+    let expected := plan pv depth selectivity evaluation threshold
     let result := run selectivity beta evaluation verify expected
+    let observed := if shallowDepth depth = 0 then evaluation else shallow
     (result.cutoff = some returned ↔
-      pv = false ∧ 4 ≤ depth ∧ selectivity ≠ 5 ∧ rawVerification < scoreMax ∧ rawScreen ≤ evaluation ∧
-      rawVerification ≤ (if shallowDepth depth = 0 then evaluation else shallow) ∧ returned = beta) ∧
+      pv = false ∧ 4 ≤ depth ∧ selectivity ≠ 5 ∧
+      threshold.verification < scoreMax ∧
+      (shallowDepth depth = 0 ∨ threshold.screen ≤ evaluation) ∧
+      threshold.verification ≤ observed ∧ returned = beta) ∧
     (∀ full, result.cutoff = some returned →
-      (if shallowDepth depth = 0 then evaluation else shallow) - (rawVerification - beta) ≤ full →
+      observed - verification ≤ full →
       returned ≤ full)
 
 theorem cutContract_proven : CutContract := by
-  intro pv depth selectivity beta evaluation rawVerification rawScreen returned verify shallow lower upper shallowLow shallowHigh
-    sound expected result
-  have cap : scoreMax ≤ verificationBeta rawVerification ↔ scoreMax ≤ rawVerification :=
-    thresholdContract_proven.2.1 rawVerification
-  have screen : publicThreshold rawScreen ≤ evaluation ↔ rawScreen ≤ evaluation :=
-    (thresholdContract_proven.2.2.2 rawScreen evaluation lower upper).1
-  have static : verificationBeta rawVerification ≤ evaluation ↔ rawVerification ≤ evaluation :=
-    (thresholdContract_proven.2.2.2 rawVerification evaluation lower upper).2
+  intro pv depth selectivity beta evaluation verification screen returned verify shallow
+    low high nonneg sound threshold expected result observed
+  have built := thresholdContract_proven beta verification screen low high nonneg
   have decision : result.cutoff = some returned ↔
-      pv = false ∧ 4 ≤ depth ∧ selectivity ≠ 5 ∧ rawVerification < scoreMax ∧ rawScreen ≤ evaluation ∧
-      rawVerification ≤ (if shallowDepth depth = 0 then evaluation else shallow) ∧ returned = beta := by
-    have searched : verificationBeta rawVerification < scoreMax →
-        let call : Call := ⟨shallowDepth depth, verificationBeta rawVerification - 1,
-          verificationBeta rawVerification, 5, true⟩
-        verificationBeta rawVerification ≤ verify call ↔ rawVerification ≤ shallow := by
-      intro fit call
-      have obs := sound call (thresholdContract_proven.2.2.1 rawVerification fit)
-      have shifted := ShallowSearch.reachesThreshold _ _ _ obs
-      exact shifted.trans ((thresholdContract_proven.2.2.2 rawVerification shallow shallowLow shallowHigh).2)
+      pv = false ∧ 4 ≤ depth ∧ selectivity ≠ 5 ∧
+      threshold.verification < scoreMax ∧
+      (shallowDepth depth = 0 ∨ threshold.screen ≤ evaluation) ∧
+      threshold.verification ≤ observed ∧ returned = beta := by
     by_cases eligible : pv = true ∨ depth < 4 ∨ selectivity = 5
     · have excluded : ¬ (pv = false ∧ 4 ≤ depth ∧ selectivity ≠ 5) := by
         rcases eligible with isPV | short | exactLevel <;> simp_all <;> omega
@@ -215,29 +202,46 @@ theorem cutContract_proven : CutContract := by
         cases pv <;> simp_all <;> omega
       dsimp only [result, expected, plan]
       rw [ite_eq_right eligible]
-      by_cases deny : scoreMax ≤ verificationBeta rawVerification ∨ evaluation < publicThreshold rawScreen
-      · simp only [ite_eq_left deny, run, reduceCtorEq]
+      by_cases capped : scoreMax ≤ threshold.verification
+      · simp only [ite_eq_left capped, run, reduceCtorEq]
         apply (iff_false_intro ?_).symm
-        rintro ⟨_, _, _, uncapped, screened, _, _⟩
-        exact deny.elim (fun exceeds => Int.not_le_of_gt uncapped (cap.mp exceeds))
-          (fun misses => Int.not_lt_of_ge (screen.mpr screened) misses)
-      · have covers : verificationBeta rawVerification < scoreMax := by omega
-        have room : rawVerification < scoreMax := by omega
-        have passesScreen : rawScreen ≤ evaluation := screen.mp (by omega)
-        rw [ite_eq_right deny]
-        by_cases zero : shallowDepth depth = 0
-        · simp [zero, run, static, groups.1, groups.2.1, groups.2.2, room, passesScreen, eq_comm]
-        · simp [zero, run, searched covers, groups.1, groups.2.1, groups.2.2, room, passesScreen, eq_comm]
+        rintro ⟨_, _, _, uncapped, _⟩
+        exact Int.not_le_of_gt uncapped capped
+      · have covers : threshold.verification < scoreMax := by omega
+        rw [ite_eq_right capped]
+        by_cases staticOnly : shallowDepth depth = 0
+        · rw [ite_eq_left staticOnly]
+          simp [run, observed, staticOnly, groups.1, groups.2.1, groups.2.2, covers, eq_comm]
+        · rw [ite_eq_right staticOnly]
+          by_cases missed : evaluation < threshold.screen
+          · simp only [ite_eq_left missed, run, reduceCtorEq]
+            apply (iff_false_intro ?_).symm
+            rintro ⟨_, _, _, _, gate, _⟩
+            rcases gate with zero | passed
+            · exact staticOnly zero
+            · exact Int.not_lt_of_ge passed missed
+          · have passed : threshold.screen ≤ evaluation := by omega
+            rw [ite_eq_right missed]
+            have searched :
+                let call : Call := ⟨shallowDepth depth, threshold.verification - 1,
+                  threshold.verification, 5, true⟩
+                threshold.verification ≤ verify call ↔ threshold.verification ≤ shallow := by
+              intro call
+              have obs := sound call (built.2.2.2.1 covers).2
+              exact ShallowSearch.reachesThreshold _ _ _ obs
+            simp [run, observed, staticOnly, searched, groups.1, groups.2.1, groups.2.2,
+              covers, passed, eq_comm]
   exact ⟨decision, fun full pass margin => by
-    obtain ⟨_, _, _, _, _, reached, equal⟩ := decision.mp pass
+    obtain ⟨_, _, _, available, _, reached, equal⟩ := decision.mp pass
+    have eqVerif : threshold.verification = min scoreMax (beta + verification) := built.1
     omega⟩
 
 example :
-    lookup (table fun (p d : Fin 60) => (p.val, d.val)) 1 2 = some (1, 2) ∧
-    lookup (table fun (p d : Fin 60) => (p.val, d.val)) 0 60 = none ∧
-    plan false 5 0 0 (-32768) (-32768) = .useStatic (-32766) ∧
-    plan false 6 0 0 (-32768) (-32768) = .verify ⟨2, -32767, -32766, 5, true⟩ ∧
-    plan false 6 5 0 (-32768) (-32768) = .skip ∧
-    plan false 6 0 0 16384 (-32768) = .skip := by decide
+    plan false 4 0 0 ⟨0, -100⟩ = .evalOnly 0 ∧
+    plan false 5 0 0 ⟨0, -100⟩ = .evalOnly 0 ∧
+    plan false 6 0 0 ⟨0, -100⟩ = .verify ⟨2, -1, 0, 5, true⟩ ∧
+    plan false 12 0 0 ⟨0, -100⟩ = .verify ⟨4, -1, 0, 5, true⟩ ∧
+    plan false 6 5 0 ⟨0, -100⟩ = .skip ∧
+    plan false 6 0 0 ⟨16384, -100⟩ = .skip := by decide
 
 end NeuralReversi.MidgameProbCut

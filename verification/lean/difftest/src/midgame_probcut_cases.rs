@@ -1,78 +1,90 @@
 use std::io::{self, Write};
 
-use crate::probcut::{self, ProbcutCoefficients, Selectivity};
+use crate::probcut::{self, MidgameWindow, Selectivity};
 use crate::score::Score;
 use crate::types::Depth;
 
-fn write_thresholds(
+fn write_window(
     out: &mut impl Write,
     depth: Depth,
     beta: Score,
-    t: f64,
-    cut_node: bool,
-    coefficients: &ProbcutCoefficients,
+    margins: (f64, f64),
 ) -> io::Result<()> {
-    let shallow = probcut::probcut_depth(depth);
-    let verification = probcut::compute_probcut_beta(beta, t, coefficients);
-    let screen = probcut::compute_eval_beta(beta, t, coefficients, cut_node);
+    let (verification, screen) = margins;
+    let window = MidgameWindow::from_scaled_margins(beta, verification, screen);
     writeln!(
         out,
-        "{depth} {shallow} {} {} {} {} {} {} {} {} {}",
+        "{depth} {} {} {} {} {} {} {} {}",
+        probcut::probcut_depth(depth),
         beta.value(),
-        t.to_bits(),
-        u8::from(cut_node),
-        coefficients.mean.to_bits(),
-        coefficients.sigma.to_bits(),
-        coefficients.mean0.to_bits(),
-        coefficients.sigma0.to_bits(),
-        verification.value(),
-        screen.value(),
+        verification.to_bits(),
+        screen.to_bits(),
+        verification.ceil() as i32,
+        screen.floor() as i32,
+        window.pc_beta.value(),
+        window.screen_beta.value(),
     )
 }
 
 pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
-    for ply in 0..60 {
-        for depth in 0..60 {
-            let coefficients = probcut::midgame_coefficients(ply, depth);
-            for (beta, selectivity, cut_node) in [
-                (-Score::INF + 1, Selectivity::Mid, true),
-                (Score::INF, Selectivity::Mid, false),
-                (Score::from_raw(5473), Selectivity::Level1, true),
-                (Score::from_raw(-8289), Selectivity::Level1, false),
-                (Score::ZERO, Selectivity::Level4, false),
-            ] {
-                write_thresholds(
-                    out,
-                    depth,
-                    beta,
-                    selectivity.t_value(),
-                    cut_node,
-                    coefficients,
-                )?;
+    let betas = [
+        -Score::INF + 1,
+        Score::MIN,
+        Score::from_raw(-8289),
+        Score::ZERO,
+        Score::from_raw(5473),
+        Score::MAX - 1,
+        Score::MAX,
+        Score::INF,
+    ];
+    for ply in (0..60).step_by(3) {
+        for depth in [4, 5, 8, 12, 16, 20, 30, 59] {
+            for selectivity in [Selectivity::Mid, Selectivity::Level1, Selectivity::Level4] {
+                for cut_node in [false, true] {
+                    let margins = MidgameWindow::scaled_margins(ply, depth, selectivity, cut_node);
+                    for beta in betas {
+                        write_window(out, depth, beta, margins)?;
+                    }
+                }
             }
         }
     }
 
-    for (value, t) in [
-        (0.0, -0.0),
-        (f64::from_bits(1), 0.5),
-        (-f64::from_bits(3), 0.5),
-        (f64::MIN_POSITIVE.next_down(), 0.5),
-        (f64::MIN_POSITIVE, 0.5f64.next_up()),
-        (1.0f64.next_down(), 1.0),
-        (1.0f64.next_up(), 1.0),
-        (f64::from(i32::MIN), 1.0),
-        (f64::from(i32::MAX), 1.0),
-    ] {
-        let coefficients = ProbcutCoefficients {
-            mean: value,
-            sigma: value,
-            mean0: -value,
-            sigma0: value,
-        };
-        for beta in [Score::ZERO, Score::from_raw(1), -Score::INF, Score::INF] {
-            for cut_node in [false, true] {
-                write_thresholds(out, Depth::MAX, beta, t, cut_node, &coefficients)?;
+    let verification_margins = [
+        -0.0,
+        f64::from_bits(1),
+        1.0f64.next_down(),
+        1.0,
+        1.0f64.next_up(),
+        f64::from(i32::MAX).next_down(),
+        f64::from(i32::MAX),
+        f64::from(i32::MAX).next_up(),
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    let screen_margins = [
+        f64::NEG_INFINITY,
+        f64::from(i32::MIN).next_down(),
+        f64::from(i32::MIN),
+        f64::from(i32::MIN).next_up(),
+        (-1.0f64).next_down(),
+        -1.0,
+        (-1.0f64).next_up(),
+        -f64::from_bits(1),
+        -0.0,
+        0.0,
+        1.0f64.next_down(),
+        1.0,
+        1.0f64.next_up(),
+        f64::from(i32::MAX).next_up(),
+        f64::INFINITY,
+        -f64::NAN,
+    ];
+    for beta in betas {
+        for verification in verification_margins {
+            for screen in screen_margins {
+                write_window(out, Depth::MAX, beta, (verification, screen))?;
             }
         }
     }

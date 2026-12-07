@@ -294,37 +294,52 @@ pub(in crate::search) fn try_probcut(
     if !beta.is_finite() {
         return None;
     }
-    let ply = ctx.ply();
+    let result = midgame_probcut_decision(ctx, board, depth, beta, cut_node, eval_score, thread);
+    #[cfg(feature = "probcut-trace")]
+    probcut::midgame_trace::record(board, depth, beta, cut_node, eval_score, result);
+    result
+}
+
+fn midgame_probcut_decision(
+    ctx: &mut SearchContext,
+    board: &Board,
+    depth: Depth,
+    beta: Score,
+    cut_node: bool,
+    eval_score: Score,
+    thread: &Thread,
+) -> Option<Score> {
+    if eval_score < probcut::midgame_fast_screen_floor(cut_node, beta) {
+        return None;
+    }
+
+    let win = probcut::midgame_probcut_window(ctx.ply(), depth, ctx.selectivity, cut_node, beta);
+    if win.pc_beta >= Score::MAX {
+        return None;
+    }
+
     let pc_depth = probcut::probcut_depth(depth);
-    let pc = probcut::midgame_coefficients(ply, depth);
-    let t = ctx.selectivity.t_value();
-
-    let pc_beta = probcut::compute_probcut_beta(beta, t, pc).max(-Score::INF + 1);
-    if pc_beta >= Score::MAX {
-        return None;
-    }
-
-    let eval_beta = probcut::compute_eval_beta(beta, t, pc, cut_node);
-
-    if eval_score < eval_beta {
-        return None;
-    }
-
     if pc_depth == 0 {
-        return (eval_score >= pc_beta).then_some(beta);
+        return (eval_score >= win.pc_beta).then_some(beta);
+    }
+
+    if eval_score < win.screen_beta {
+        return None;
     }
 
     let current_selectivity = ctx.selectivity;
-    ctx.selectivity = Selectivity::None; // Disable nested probcut
-    let score =
-        search::<NonPV, MidGameStrategy>(ctx, board, pc_depth, pc_beta - 1, pc_beta, thread, true);
+    ctx.selectivity = Selectivity::None;
+    let score = search::<NonPV, MidGameStrategy>(
+        ctx,
+        board,
+        pc_depth,
+        win.pc_beta - 1,
+        win.pc_beta,
+        thread,
+        true,
+    );
     ctx.selectivity = current_selectivity;
-
-    if score >= pc_beta {
-        return Some(beta);
-    }
-
-    None
+    (score >= win.pc_beta).then_some(beta)
 }
 
 /// Searches positions at depth 2 or 3 for the midgame search, with the
@@ -609,41 +624,26 @@ mod schedule_tests {
     #[test]
     fn probcut_search_rejects_sentinel_scores_and_restores_selectivity() {
         let board = Board::new().make_move(Square::D3);
-        let roots = RootMoves::new(&board);
-        let tt = TranspositionTable::new(0);
         let eval = shared_eval();
-        let pool = ThreadPool::new(1);
-        let mut ctx = SearchContext::new(&board, Selectivity::Mid, roots, &tt, &eval);
-        let static_eval = evaluate(&ctx, &board);
 
-        for depth in [4, 6] {
+        let pool = ThreadPool::new(1);
+        let thread = pool.main();
+        for depth in [4, 6, 12] {
+            let roots = RootMoves::new(&board);
+            let tt = TranspositionTable::new(0);
+            let mut ctx = SearchContext::new(&board, Selectivity::Mid, roots, &tt, &eval);
+            let static_eval = evaluate(&ctx, &board);
             let before = ctx.n_nodes;
             for sentinel in [-Score::INF, Score::INF] {
                 assert_eq!(
-                    try_probcut(
-                        &mut ctx,
-                        &board,
-                        depth,
-                        sentinel,
-                        true,
-                        static_eval,
-                        pool.main()
-                    ),
+                    try_probcut(&mut ctx, &board, depth, sentinel, true, static_eval, thread),
                     None,
                 );
             }
             assert_eq!(ctx.n_nodes, before);
             let beta = -Score::INF + 1;
             assert_eq!(
-                try_probcut(
-                    &mut ctx,
-                    &board,
-                    depth,
-                    beta,
-                    true,
-                    static_eval,
-                    pool.main()
-                ),
+                try_probcut(&mut ctx, &board, depth, beta, true, static_eval, thread),
                 Some(beta),
             );
             assert_eq!(ctx.n_nodes > before, depth >= 6);

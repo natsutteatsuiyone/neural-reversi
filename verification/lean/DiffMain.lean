@@ -830,26 +830,21 @@ private def checkEndgameProbCutCase (line : String) : Except String Unit := do
     throw s!"ProbCut thresholds disagree with the model: {line}"
 
 private def checkMidgameProbCutCase (line : String) : Except String Unit := do
-  let [depth, shallow, beta, t, cutNode, mean, sigma, mean0, sigma0, pcBeta, screen] :=
+  let [depth, shallow, beta, verificationBits, screenBits, upperDelta, lowerDelta, pcBeta, screenBeta] :=
     line.splitOn " " | throw s!"malformed midgame ProbCut case: {line}"
   let depth ← parseNat "deep depth" depth
   unless depth < 2 ^ 32 && some (MidgameProbCut.shallowDepth depth) == shallow.toNat? do
     throw s!"midgame ProbCut shallow depth disagrees with the model: {line}"
   let beta ← parseInt "midgame ProbCut beta" beta
-  let cutNode ← parseFlag "midgame ProbCut node type" cutNode
-  let parseFloat (word : String) : Except String Int := do
-    let bits ← parseU64 "binary64 bits" word
-    let some units := Binary64Arithmetic.finiteUnits bits
-      | throw s!"expected a finite coefficient: {word}"
-    return units
-  let coefficients : MidgameProbCut.Coefficients :=
-    ⟨← parseFloat mean, ← parseFloat sigma, ← parseFloat mean0, ← parseFloat sigma0⟩
-  let some (verification, evaluation) := MidgameProbCut.thresholdsFromUnits beta
-    (← parseFloat t) coefficients cutNode | throw s!"nonfinite modeled intermediate: {line}"
-  unless some (MidgameProbCut.publicThreshold verification) == pcBeta.toInt? do
-    throw s!"midgame ProbCut verification threshold disagrees with the model: {line}"
-  unless some (MidgameProbCut.publicThreshold evaluation) == screen.toInt? do
-    throw s!"midgame ProbCut screen threshold disagrees with the model: {line}"
+  let verification ← parseU64 "midgame verification margin" verificationBits
+  let screen ← parseU64 "midgame screen margin" screenBits
+  unless some (EndgameProbCut.roundedMargin true verification) == upperDelta.toInt? do
+    throw s!"midgame verification ceil and cast disagree with the model: {line}"
+  unless some (EndgameProbCut.roundedMargin false screen) == lowerDelta.toInt? do
+    throw s!"midgame screen floor and cast disagree with the model: {line}"
+  let expected := MidgameProbCut.nativeThresholds beta verification screen
+  unless some expected.verification == pcBeta.toInt? && some expected.screen == screenBeta.toInt? do
+    throw s!"midgame ProbCut thresholds disagree with the model: {line}"
 
 open PrincipalVariation in
 private def checkPvStackCase (line : String) : Except String Unit := do
