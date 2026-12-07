@@ -246,6 +246,7 @@ fn get_stable_edge(p: u64, occ: u64) -> u64 {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct LineMasks {
     horizontal: u64,
     vertical: u64,
@@ -289,7 +290,102 @@ impl LineMasks {
 }
 
 /// Detects completely filled lines in all four directions.
+#[inline(always)]
 fn get_full_lines(disc: u64) -> LineMasks {
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx512vl") => {
+            // SAFETY: this branch is compiled only when AVX-512VL is enabled.
+            unsafe { get_full_lines_avx512(disc) }
+        }
+        _ => get_full_lines_scalar(disc),
+    }
+}
+
+/// Detects completely filled lines using 128-bit AVX-512VL operations.
+///
+/// Restricted to `avx512vl` and 128-bit XMM registers (no `vzeroupper`):
+/// `vpternlogq` folds the diagonal edge masks within volatile `xmm0..xmm5`,
+/// avoiding callee-saved `xmm6` spills when inlined into `shallow_search`.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512vl"))]
+#[target_feature(enable = "avx512vl")]
+#[inline(always)]
+fn get_full_lines_avx512(disc: u64) -> LineMasks {
+    use std::arch::x86_64::*;
+
+    let mut vertical = disc;
+    vertical &= vertical.rotate_right(8);
+    vertical &= vertical.rotate_right(16);
+    vertical &= vertical.rotate_left(32);
+
+    let s1 = _mm_set_epi64x(9, 7);
+    let s2 = _mm_set_epi64x(18, 14);
+    let s4 = _mm_set_epi64x(36, 28);
+
+    let d = _mm_set1_epi64x(disc as i64);
+    let horizontal = _mm_cvtsi128_si64(_mm_cmpeq_epi8(d, _mm_set1_epi8(-1))) as u64;
+
+    // Truth table 0xE0 computes `a & (b | c)` with the edge mask in the
+    // third operand so `vpternlogq` folds the constant load directly.
+    let mut l = _mm_ternarylogic_epi64::<0xE0>(
+        d,
+        _mm_srlv_epi64(d, s1),
+        _mm_set_epi64x(
+            0xff80_8080_8080_8080_u64 as i64,
+            0xff01_0101_0101_0101_u64 as i64,
+        ),
+    );
+    let mut r = _mm_ternarylogic_epi64::<0xE0>(
+        d,
+        _mm_sllv_epi64(d, s1),
+        _mm_set_epi64x(
+            0x0101_0101_0101_01ff_u64 as i64,
+            0x8080_8080_8080_80ff_u64 as i64,
+        ),
+    );
+    l = _mm_ternarylogic_epi64::<0xE0>(
+        l,
+        _mm_srlv_epi64(l, s2),
+        _mm_set_epi64x(
+            0xffff_c0c0_c0c0_c0c0_u64 as i64,
+            0xffff_0303_0303_0303_u64 as i64,
+        ),
+    );
+    r = _mm_ternarylogic_epi64::<0xE0>(
+        r,
+        _mm_sllv_epi64(r, s2),
+        _mm_set_epi64x(
+            0x0303_0303_0303_ffff_u64 as i64,
+            0xc0c0_c0c0_c0c0_ffff_u64 as i64,
+        ),
+    );
+    l = _mm_ternarylogic_epi64::<0xE0>(
+        l,
+        _mm_srlv_epi64(l, s4),
+        _mm_set_epi64x(
+            0xffff_ffff_f0f0_f0f0_u64 as i64,
+            0xffff_ffff_0f0f_0f0f_u64 as i64,
+        ),
+    );
+    r = _mm_ternarylogic_epi64::<0xE0>(
+        r,
+        _mm_sllv_epi64(r, s4),
+        _mm_set_epi64x(
+            0x0f0f_0f0f_ffff_ffff_u64 as i64,
+            0xf0f0_f0f0_ffff_ffff_u64 as i64,
+        ),
+    );
+    let diag = _mm_and_si128(l, r);
+
+    LineMasks {
+        horizontal,
+        vertical,
+        diag_7: _mm_cvtsi128_si64(diag) as u64,
+        diag_9: _mm_extract_epi64(diag, 1) as u64,
+    }
+}
+
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx512vl"))))]
+fn get_full_lines_scalar(disc: u64) -> LineMasks {
     let mut h = disc; // Horizontal
     let mut v = disc; // Vertical
     let mut l7 = disc; // Left diagonal (/), shift by 7
@@ -497,7 +593,7 @@ fn scan_step_avx2(
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
 #[inline(always)]
-fn scan_empties_avx2(empties: __m256i) -> (__m256i, __m256i, __m256i) {
+fn scan_empties_avx2(empties: __m256i) -> (__m256i, __m256i, __m256i, __m256i) {
     use std::arch::x86_64::*;
 
     let s1 = axis_lanes(|axis| u64::from(axis.step_1));
@@ -547,7 +643,8 @@ fn scan_empties_avx2(empties: __m256i) -> (__m256i, __m256i, __m256i) {
     );
 
     (
-        _mm256_or_si256(l1, r1),
+        l1,
+        r1,
         _mm256_andnot_si256(_mm256_or_si256(l2, r1), l1),
         _mm256_andnot_si256(_mm256_or_si256(r2, l1), r1),
     )
@@ -571,6 +668,58 @@ fn adjacent_lanes_avx2(bits: __m256i) -> __m256i {
     _mm256_or_si256(l, r)
 }
 
+/// Computes `a & !(b | c)`, using a single `vpternlogq` on AVX-512VL to
+/// keep `b | c` off the critical path.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[target_feature(enable = "avx2")]
+#[inline(always)]
+fn andnot_or_avx2(a: __m256i, b: __m256i, c: __m256i) -> __m256i {
+    use std::arch::x86_64::*;
+
+    cfg_select! {
+        target_feature = "avx512vl" => {
+            // SAFETY: this branch is compiled only when AVX-512VL is enabled.
+            unsafe { _mm256_ternarylogic_epi64::<0x10>(a, b, c) }
+        }
+        _ => _mm256_andnot_si256(_mm256_or_si256(b, c), a),
+    }
+}
+
+/// Computes `(a | b) & !c`, using a single `vpternlogq` on AVX-512VL.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[target_feature(enable = "avx2")]
+#[inline(always)]
+fn or_andnot_avx2(a: __m256i, b: __m256i, c: __m256i) -> __m256i {
+    use std::arch::x86_64::*;
+
+    cfg_select! {
+        target_feature = "avx512vl" => {
+            // SAFETY: this branch is compiled only when AVX-512VL is enabled.
+            unsafe { _mm256_ternarylogic_epi64::<0x54>(a, b, c) }
+        }
+        _ => _mm256_andnot_si256(c, _mm256_or_si256(a, b)),
+    }
+}
+
+/// Computes `(!a) | b | c`, using a single `vpternlogq` on AVX-512VL.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[target_feature(enable = "avx2")]
+#[inline(always)]
+fn not_or_or_avx2(a: __m256i, b: __m256i, c: __m256i) -> __m256i {
+    use std::arch::x86_64::*;
+
+    cfg_select! {
+        target_feature = "avx512vl" => {
+            // SAFETY: this branch is compiled only when AVX-512VL is enabled.
+            unsafe { _mm256_ternarylogic_epi64::<0xEF>(a, b, c) }
+        }
+        _ => _mm256_or_si256(
+            _mm256_xor_si256(a, _mm256_set1_epi64x(-1)),
+            _mm256_or_si256(b, c),
+        ),
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
 #[inline(always)]
@@ -582,7 +731,7 @@ fn lock_other_axes_avx2(discs: u64, unsafe_lanes: __m256i) -> __m256i {
     let swap_halves = _mm256_permute4x64_epi64(unsafe_lanes, 0x4e);
     let reverse = _mm256_permute4x64_epi64(unsafe_lanes, 0x1b);
     let safe_pair = _mm256_andnot_si256(swap_pair, discs);
-    _mm256_andnot_si256(_mm256_or_si256(swap_halves, reverse), safe_pair)
+    andnot_or_avx2(safe_pair, swap_halves, reverse)
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -634,23 +783,23 @@ fn single_empty_line_stable_avx2(player: u64, opponent: u64, stable: u64) -> u64
     let occ = player | opponent;
     let opp_edge = get_stable_edge(opponent, occ);
     let empties = _mm256_set1_epi64x(!occ as i64);
-    let (has_empty, one_l, one_r) = scan_empties_avx2(empties);
+    let (l1, r1, one_l, one_r) = scan_empties_avx2(empties);
 
     let prev_touch = adjacent_lanes_avx2(_mm256_set1_epi64x(stable as i64));
-    let p_unsafe = _mm256_andnot_si256(prev_touch, has_empty);
+    let opp_edge_touch = adjacent_lanes_avx2(_mm256_set1_epi64x(opp_edge as i64));
+
+    let p_unsafe = or_andnot_avx2(l1, r1, prev_touch);
+    let opp_u0 = or_andnot_avx2(l1, r1, opp_edge_touch);
+
     let p_locked = lock_other_axes_avx2(player, p_unsafe);
     let (pl, pr) = propagate_avx2(p_locked, one_l, one_r);
 
-    let opp_edge_touch = adjacent_lanes_avx2(_mm256_set1_epi64x(opp_edge as i64));
-    let opp_unsafe = _mm256_andnot_si256(
-        _mm256_or_si256(pl, pr),
-        _mm256_andnot_si256(opp_edge_touch, has_empty),
-    );
+    let opp_unsafe = andnot_or_avx2(opp_u0, pl, pr);
     let opp_locked = lock_other_axes_avx2(opponent, opp_unsafe);
     let (bl, br) = propagate_avx2(opp_locked, one_l, one_r);
 
-    let base_safe = _mm256_xor_si256(p_unsafe, _mm256_set1_epi64x(-1));
-    let safe_lines = LineMasks::from_lanes(_mm256_or_si256(base_safe, _mm256_or_si256(bl, br)));
+    let safe_lanes = not_or_or_avx2(p_unsafe, bl, br);
+    let safe_lines = LineMasks::from_lanes(safe_lanes);
 
     get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
 }
@@ -1225,6 +1374,92 @@ mod tests {
             stability_cutoff(&white, white.empty_count(), DiscScore::new(6)),
             Some(DiscScore::new(6))
         );
+    }
+
+    fn reference_get_full_lines(disc: u64) -> LineMasks {
+        let bit = |r: i32, c: i32| ((disc >> (r * 8 + c)) & 1) != 0;
+        let mut out = LineMasks {
+            horizontal: 0,
+            vertical: 0,
+            diag_7: 0,
+            diag_9: 0,
+        };
+
+        for r in 0..8 {
+            for c in 0..8 {
+                let sq = 1u64 << (r * 8 + c);
+                if (0..8).all(|c2| bit(r, c2)) {
+                    out.horizontal |= sq;
+                }
+                if (0..8).all(|r2| bit(r2, c)) {
+                    out.vertical |= sq;
+                }
+                if (0..8)
+                    .filter_map(|r2| {
+                        let c2 = r + c - r2;
+                        (0..8).contains(&c2).then_some((r2, c2))
+                    })
+                    .all(|(r2, c2)| bit(r2, c2))
+                {
+                    out.diag_7 |= sq;
+                }
+                if (0..8)
+                    .filter_map(|r2| {
+                        let c2 = c - r + r2;
+                        (0..8).contains(&c2).then_some((r2, c2))
+                    })
+                    .all(|(r2, c2)| bit(r2, c2))
+                {
+                    out.diag_9 |= sq;
+                }
+            }
+        }
+
+        out
+    }
+
+    #[test]
+    fn full_lines_matches_reference() {
+        let mut cases = vec![
+            0u64,
+            !0u64,
+            FILE_A,
+            FILE_H,
+            0xff,
+            0xff00_0000_0000_0000,
+            0x8040_2010_0804_0201,
+            0x0102_0408_1020_4080,
+            0x0000_0000_0000_0001,
+            0x8000_0000_0000_0000,
+        ];
+        // Single-bit clear on every square catches off-by-one diagonal masks.
+        for sq in 0..64 {
+            cases.push(!(1u64 << sq));
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x00F0_1111_1E55);
+        for n_empties in 1..=20 {
+            for _ in 0..100 {
+                let board = random_filled_board(&mut rng, n_empties);
+                cases.push((board.player() | board.opponent()).bits());
+            }
+        }
+
+        for disc in cases {
+            let expected = reference_get_full_lines(disc);
+            assert_eq!(get_full_lines(disc), expected, "disc={disc:#018x}");
+            assert_eq!(
+                get_full_lines_scalar(disc),
+                expected,
+                "scalar mismatch on disc={disc:#018x}"
+            );
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512vl"))]
+            assert_eq!(
+                unsafe { get_full_lines_avx512(disc) },
+                expected,
+                "avx512 mismatch on disc={disc:#018x}"
+            );
+        }
     }
 
     #[test]
