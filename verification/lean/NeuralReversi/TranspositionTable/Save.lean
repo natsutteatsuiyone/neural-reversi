@@ -20,23 +20,24 @@ def proposal (key storedKey : Key) (data stored : EntryData) : Option EntryData 
     if same = false ∨ stored.depth.toNat ≤ (depth + 2).toNat ∨
         (selectivityRank stored.selectivity < data.selectivity.toNat ∧
           stored.depth.toNat ≤ (depth + 4).toNat) ∨ data.generation ≠ stored.generation then
-      if data.bestMove ≠ noMove ∨ same = false then some data
-      else some (withBestMoveOf data stored)
+      let write := if data.bestMove ≠ noMove ∨ same = false then data else withBestMoveOf data stored
+      if same = true ∧ write = stored then none else some write
     else none
-
-def Reject (key storedKey : Key) (data stored : EntryData) : Prop :=
-  data.bound ≠ boundByte .exact ∧ stored.bound ≠ 0 ∧ key = storedKey ∧
-    data.generation = stored.generation ∧
-    (if min stored.selectivity.toNat 5 < data.selectivity.toNat then 4 else 2) <
-      stored.depth.toNat - data.depth.toNat
-
-instance (key storedKey : Key) (data stored : EntryData) : Decidable (Reject key storedKey data stored) :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _ ∧ _))
 
 def payload (key storedKey : Key) (data stored : EntryData) : EntryData :=
   if data.bound ≠ boundByte .exact ∧ stored.bound ≠ 0 ∧ key = storedKey ∧
       data.bestMove = noMove then { data with bestMove := stored.bestMove }
   else data
+
+def Reject (key storedKey : Key) (data stored : EntryData) : Prop :=
+  data.bound ≠ boundByte .exact ∧ stored.bound ≠ 0 ∧ key = storedKey ∧
+    (payload key storedKey data stored = stored ∨
+      (data.generation = stored.generation ∧
+        (if min stored.selectivity.toNat 5 < data.selectivity.toNat then 4 else 2) <
+          stored.depth.toNat - data.depth.toNat))
+
+instance (key storedKey : Key) (data stored : EntryData) : Decidable (Reject key storedKey data stored) :=
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ (_ ∨ (_ ∧ _))))
 
 private theorem widened_add (d : BitVec 8) (k : BitVec 32) (h : k.toNat ≤ 4) :
     (d.setWidth 32 + k).toNat = d.toNat + k.toNat := by
@@ -52,7 +53,7 @@ private theorem decision (key storedKey : Key) (data stored : EntryData) :
     rw [sameBoardBits_exact, Prod.ext_iff]
   have different : sameBoardBits key.1 key.2 storedKey.1 storedKey.2 = false ↔ key ≠ storedKey := by
     simp [← same]
-  simp only [proposal, Reject, payload, different, widened_add _ 2 (by decide),
+  simp only [proposal, Reject, payload, same, different, widened_add _ 2 (by decide),
     widened_add _ 4 (by decide), selectivityRank_eq_min]
   by_cases exactBound : data.bound = boundByte .exact
   · simp [exactBound]
@@ -60,9 +61,14 @@ private theorem decision (key storedKey : Key) (data stored : EntryData) :
   · simp [empty]
   by_cases sameKey : key = storedKey
   · simp only [exactBound, empty, sameKey, true_and, ↓reduceIte, withBestMoveOf]
-    split <;> rename_i gate
-    · split <;> split <;> simp_all <;> intro gen <;> simp [gen] at gate <;> omega
-    · split <;> simp_all <;> omega
+    by_cases move : data.bestMove = noMove <;>
+      by_cases sel : min stored.selectivity.toNat 5 < data.selectivity.toNat <;>
+      by_cases gen : data.generation = stored.generation
+    all_goals
+      simp [move, sel, gen]
+      repeat' split
+      all_goals simp_all
+      all_goals omega
   · simp [exactBound, sameKey]
 
 def legal (key : Key) (move : BitVec 8) : Prop :=
@@ -218,13 +224,19 @@ theorem freshWriteContract_proven : FreshWriteContract := by
   rw [observed, current] at same
   exact SeqLock.seqWord_local_injective _ _ ordered noWrap same.symm
 
-private def sampleEntry (move : BitVec 8) : EntryData := ⟨0, move, 1, 10, 0, 0, 0⟩
+private def sampleEntry (move : BitVec 8) (depth : BitVec 8 := 10) : EntryData :=
+  ⟨0, move, 1, depth, 0, 0, 0⟩
 
 example :
     let first : Observation := ⟨2, 2, ⟨7, 8, pack false (sampleEntry 10)⟩, 4⟩
     let second : Observation := ⟨4, 4, ⟨7, 8, pack false (sampleEntry 20)⟩, 4⟩
-    let data := sampleEntry noMove
+    let data := sampleEntry noMove 11
     (run false (7, 8) data [first, second]).map (attempt false (7, 8) data) =
-      some (.written 6 (sampleEntry 20)) := by decide
+      some (.written 6 (sampleEntry 20 11)) := by decide
+
+example :
+    let obs : Observation := ⟨2, 2, ⟨7, 8, pack false (sampleEntry 10)⟩, 2⟩
+    let data := sampleEntry noMove 10
+    attempt false (7, 8) data obs = .rejected := by decide
 
 end NeuralReversi.TranspositionTable.Save

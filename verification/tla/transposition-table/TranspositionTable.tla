@@ -69,8 +69,9 @@ ReplacementScore(m, curGen) == m.depth - RelativeAge(m.gen, curGen) * AgeWeight
 ShouldReplace(newBoard, newMeta, storedBoard, storedMeta) ==
     \/ storedMeta.bound = "None"
     \/ newBoard # storedBoard
-    \/ newMeta.depth + 2 >= storedMeta.depth
-    \/ newMeta.gen # storedMeta.gen
+    \/ ( /\ newMeta # storedMeta
+         /\ ( \/ newMeta.depth + 2 >= storedMeta.depth
+              \/ newMeta.gen # storedMeta.gen ) )
 
 \* Mirrors TranspositionTable::probe cluster victim selection over {0, 1}:
 \* prefer empty or matching board; if both occupied & stable, pick lower

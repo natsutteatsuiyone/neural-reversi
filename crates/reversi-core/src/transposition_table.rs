@@ -432,7 +432,8 @@ impl TTEntry {
     /// For the same board, non-exact results replace when depth regression is at
     /// most two plies (four with higher selectivity), or generation changed. If
     /// `data` has no best move, the existing move is preserved for same-board
-    /// non-exact updates.
+    /// non-exact updates. When the resulting entry is identical to the stored
+    /// same-board entry, the write is skipped without taking the SeqLock.
     ///
     /// A write can be dropped if every attempt contends with another writer.
     #[inline(always)]
@@ -488,6 +489,11 @@ impl TTEntry {
             } else {
                 data.with_best_move_of(stored_data)
             };
+
+            // Avoid taking the SeqLock and bouncing the cache line on a no-op update.
+            if same_board && write_data == stored_data {
+                return;
+            }
 
             if self.seqlock_write(stored_seq, new_player, new_opponent, write_data) {
                 return;

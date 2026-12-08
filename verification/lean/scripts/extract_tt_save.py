@@ -214,6 +214,13 @@ def attempt(cfg, method, locs, taken):
         }
         if name == "Bitboard::bits":
             return {("playerBits",): "p", ("opponentBits",): "o"}[tuple(args)]
+        if name == "<TTEntryData as PartialEq>::eq":
+            left, right = args
+            checked(
+                right == "old" and left in ("entry", "(Packing.withBestMoveOf entry old)"),
+                f"{name}: unexpected operands {args}",
+            )
+            return f"{left} = {right}"
         expected,result = known[name]
         checked(args == expected, f"{name}: expected {expected}, got {args}")
         return result

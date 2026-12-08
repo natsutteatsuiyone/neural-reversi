@@ -484,6 +484,37 @@ mod tt_entry {
     }
 
     #[test]
+    fn same_board_identical_non_exact_save_skips_seqlock_write() {
+        let entry = TTEntry::default();
+        let board = make_board(0x0000_0000_0000_0f0f, 0x0000_0000_0000_f0f0);
+        let initial = raw_entry_data(30, sq(11), Bound::Lower, 12, Selectivity::Level3, 1, false);
+
+        entry.save(&board, initial);
+        let seq_after_first = entry.snapshot_seq();
+        assert!(seq_after_first > 0);
+
+        // Saving the exact same entry does not acquire the SeqLock or advance seq.
+        entry.save(&board, initial);
+        assert_eq!(entry.snapshot_seq(), seq_after_first);
+        assert_eq!(stable_data(&entry, &board), initial);
+
+        // Preserving the stored best move when the new entry has none also produces
+        // an identical payload, so the write is skipped too.
+        entry.save(
+            &board,
+            raw_entry_data(30, None, Bound::Lower, 12, Selectivity::Level3, 1, false),
+        );
+        assert_eq!(entry.snapshot_seq(), seq_after_first);
+        assert_eq!(stable_data(&entry, &board), initial);
+
+        // Changing any metadata field still writes through the SeqLock.
+        let updated = raw_entry_data(32, sq(11), Bound::Lower, 12, Selectivity::Level3, 1, false);
+        entry.save(&board, updated);
+        assert!(entry.snapshot_seq() > seq_after_first);
+        assert_eq!(stable_data(&entry, &board), updated);
+    }
+
+    #[test]
     fn different_board_replaces_the_slot_even_with_weaker_metadata() {
         let old_board = Board::from_bitboards(Square::D4.bitboard(), Square::C4.bitboard());
         let old_move = Square::B4;

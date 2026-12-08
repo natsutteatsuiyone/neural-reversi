@@ -40,7 +40,10 @@ theorem nonexact_request {entry : EntryData} (bound : entry.bound ≠ Packing.bo
       by_cases b : selectivityRank old.selectivity < entry.selectivity.toNat <;>
       by_cases c : old.depth.toNat ≤ (entry.depth.setWidth 32 + 4).toNat <;>
       by_cases g : entry.generation = old.generation <;>
-      by_cases m : entry.bestMove = Packing.noMove <;> simp_all [requested]
+      by_cases m : entry.bestMove = Packing.noMove <;>
+      by_cases e1 : entry = old <;>
+      by_cases e2 : Packing.withBestMoveOf entry old = old <;>
+      simp_all [requested]
   all_goals (repeat' split) <;> first | rfl | (exfalso; omega)
 
 
@@ -61,14 +64,22 @@ def outcome (current : Word) (step : SourceStep) : Save.Outcome :=
   | some req => Save.claimWrite current req.expected req.entry
   | none => if step.retry then .retry else .rejected
 
+private def OrdinaryStep (s : SourceStep) : Prop :=
+  (¬∃ x y d, s.ops = [.exact x y d]) ∧ (requested s.ops = none → s.retry = false)
+
+private theorem ordinary_ite {P : Prop} [Decidable P] {a b : SourceStep}
+    (ha : OrdinaryStep a) (hb : OrdinaryStep b) : OrdinaryStep (if P then a else b) := by
+  split <;> assumption
+
 theorem ordinary_stop {entry : EntryData} (bound : entry.bound ≠ Packing.boundByte .exact)
     (cas p o saved old) :
     ¬(∃ x y d, (saveStep true true cas p o entry saved old).ops = [.exact x y d]) ∧
     (requested (saveStep true true cas p o entry saved old).ops = none →
       (saveStep true true cas p o entry saved old).retry = false) := by
+  change OrdinaryStep (saveStep true true cas p o entry saved old)
   simp only [saveStep, bound, ↓reduceIte]
-  repeat' first | split | constructor
-  all_goals simp [requested]
+  repeat' apply ordinary_ite
+  all_goals exact ⟨by simp, by simp [requested]⟩
 
 theorem expand_eq {s : SourceStep}
     (ordinary : ¬∃ p o d, s.ops = [.exact p o d]) :
