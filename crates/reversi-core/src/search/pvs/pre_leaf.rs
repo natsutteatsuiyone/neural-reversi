@@ -126,7 +126,9 @@ fn prepare_pre_leaf_children(
     for (idx, mv) in move_list.iter().enumerate() {
         let next = frame.board.make_move_with_flipped(mv.flipped, mv.sq);
         let hash = next.hash();
-        tt.tt.prefetch(hash);
+        // Sibling leaves are probed after earlier children run full 12-empty
+        // NWS subtrees; prefetch into L2 so they survive without polluting L1D.
+        tt.tt.prefetch_l2(hash);
         if let Some(child_score) = caches.fail_low_score_with_hash(&next, hash, child_alpha) {
             let score = Score::from_disc_diff(-child_score);
             tt.tt.store(

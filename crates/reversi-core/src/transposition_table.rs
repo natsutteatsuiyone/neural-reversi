@@ -764,18 +764,32 @@ impl TranspositionTable {
         self.generation.store(0, Ordering::Relaxed);
     }
 
-    /// Prefetches the cluster corresponding to the given hash key with a
-    /// temporal-locality cache hint.
+    /// Prefetches the cluster corresponding to the given hash key into L1 cache.
     ///
     /// Clusters are 64 bytes (2 x 32-byte entries) and the backing allocation is
     /// 64-byte aligned, so prefetching the cluster start covers the full cluster.
     #[inline(always)]
     pub fn prefetch(&self, key: u64) {
+        self.prefetch_with_locality(key, Locality::L1);
+    }
+
+    /// Prefetches the cluster corresponding to the given hash key into L2 cache.
+    ///
+    /// Use this for speculative or deferred child-batch prefetches whose entries
+    /// may go unused (due to cutoffs) or be evicted from L1D by intervening
+    /// neural-network evaluations and child subtrees before they are probed.
+    #[inline(always)]
+    pub fn prefetch_l2(&self, key: u64) {
+        self.prefetch_with_locality(key, Locality::L2);
+    }
+
+    #[inline(always)]
+    fn prefetch_with_locality(&self, key: u64, locality: Locality) {
         let index = self.get_cluster_idx(key);
         // SAFETY: `get_cluster_idx` returns an index within `entries`, so `.add(index)`
         // stays within the allocation.
         let addr = unsafe { self.entries.as_ptr().add(index) };
-        prefetch_read(addr, Locality::L1);
+        prefetch_read(addr, locality);
     }
 
     /// Performs a read-only lookup without selecting a replacement slot.

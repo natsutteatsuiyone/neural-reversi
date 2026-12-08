@@ -617,6 +617,17 @@ mod transposition_table {
     }
 
     #[test]
+    fn prefetch_variants_accept_boundary_keys_without_mutating_table() {
+        let tt = TranspositionTable::new(0);
+        let board = make_board(START_PLAYER, START_OPPONENT);
+        for key in [0u64, 1u64 << 63, u64::MAX, board.hash()] {
+            tt.prefetch(key);
+            tt.prefetch_l2(key);
+        }
+        assert!(tt.lookup(&board, board.hash()).is_none());
+    }
+
+    #[test]
     fn generation_wraps_at_seven_bits_and_can_be_reset() {
         let tt = TranspositionTable::new(0);
 

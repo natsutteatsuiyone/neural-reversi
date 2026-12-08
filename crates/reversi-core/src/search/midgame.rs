@@ -381,9 +381,16 @@ pub(in crate::search) fn evaluate_shallow_with_tt(
     }
 
     if depth == 3 {
+        // The TT move is searched first and probed immediately; remaining
+        // children are probed after intervening depth-2 NN evaluations, so
+        // keep them in L2 to avoid evicting L1D lines.
         for mv in move_list.iter() {
             let next = board.make_move_with_flipped(mv.flipped, mv.sq);
-            ctx.tt.prefetch(next.hash());
+            if Some(mv.sq) == tt_move {
+                ctx.tt.prefetch(next.hash());
+            } else {
+                ctx.tt.prefetch_l2(next.hash());
+            }
         }
     }
     if move_list.count() >= 2 {

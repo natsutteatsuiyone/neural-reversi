@@ -134,10 +134,12 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     }
 
     if !NT::PV_NODE && SS::PREFETCH_CHILDREN_BEFORE_PROBE {
-        // Hide child TT latency behind the parent TT probe.
+        // Hide child TT latency behind the parent TT probe. Use L2 so bulk
+        // speculative child fetches (many cut by TT/ProbCut or separated from
+        // their probe by neural-network evals) do not evict hot L1D lines.
         for mv in move_list.iter() {
             let next = board.make_move_with_flipped(mv.flipped, mv.sq);
-            ctx.tt.prefetch(next.hash());
+            ctx.tt.prefetch_l2(next.hash());
         }
     }
 
