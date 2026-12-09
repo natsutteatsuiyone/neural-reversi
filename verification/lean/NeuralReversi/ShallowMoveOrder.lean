@@ -81,10 +81,10 @@ theorem quadrantMask_bit : ∀ (parity : Fin 16) (sq : Fin 64),
 def groups (moves : LegalMoves.Raw) (empties : Bits) (parity : Fin 16) : List LegalMoves.Raw :=
   let isolated := LegalMoves.bitand moves (~~~(neighbors empties))
   let rest := LegalMoves.andNot moves isolated.bits
-  let odd := LegalMoves.bitand rest (quadrantMask parity)
-  let even := LegalMoves.bitand rest (~~~(quadrantMask parity))
-  [isolated, LegalMoves.corners odd, LegalMoves.nonCorners odd,
-    LegalMoves.corners even, LegalMoves.nonCorners even]
+  let nonCorners := LegalMoves.nonCorners rest
+  [isolated, LegalMoves.corners rest,
+    LegalMoves.bitand nonCorners (quadrantMask parity),
+    LegalMoves.bitand nonCorners (~~~(quadrantMask parity))]
 
 def stagesFor (masks : List LegalMoves.Raw) (sq : Fin 64) : List Nat :=
   masks.zipIdx.filterMap fun (mask, stage) => if mask.bits.getLsbD sq.val then some stage else none
@@ -95,9 +95,8 @@ def PartitionContract : Prop := by
     stagesFor (groups moves empties parity) sq =
       if !moves.bits.getLsbD sq.val then [] else
       if ¬ HasEmptyNeighbor empties sq then [0] else
-      if parity.val.testBit (quadrant sq) then
-        (if cornerCoordinate sq.val then [1] else [2])
-      else (if cornerCoordinate sq.val then [3] else [4])
+      if cornerCoordinate sq.val then [1] else
+      if parity.val.testBit (quadrant sq) then [2] else [3]
 
 theorem partitionContract_proven : PartitionContract := by
   intro moves empties parity sq

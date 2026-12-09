@@ -14,7 +14,9 @@ def squareWeight : Int := 128
 def stabilityWeight : Int := 2048
 def mobilityWeight : Int := 16384
 def searchStabilityWeight : Int := 256
-def searchMobilityWeight : Int := 480
+def searchMobilityWeightSelective : Int := 320
+def searchMobilityWeightExact : Int := 640
 def searchPotentialWeight : Int := 256
+def belowAlphaShortfallMultiplier : Int := 2
 
 end NeuralReversi.MoveList.OrderWeights

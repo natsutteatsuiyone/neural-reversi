@@ -10,6 +10,7 @@ mod pre_leaf;
 use std::mem::MaybeUninit;
 use std::ops::ControlFlow;
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
@@ -156,6 +157,8 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         cut_node,
     };
 
+    let mut etc_hints = EtcHints::empty();
+
     // NonPV cutoffs (and exact TT hits on non-root parallel endgame PV nodes,
     // reconstructing the PV line from TT without re-searching the subtree).
     if NT::PV_NODE {
@@ -197,7 +200,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         // Enhanced Transposition Cutoff
         if frame.depth >= SS::MIN_ETC_DEPTH {
             ctx.stats.increment_etc_attempt();
-            if let Some(score) = enhanced_transposition_cutoff::<SS>(
+            match enhanced_transposition_cutoff::<SS>(
                 ctx,
                 frame,
                 &move_list,
@@ -205,8 +208,11 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
                 tt_probe_result.slot(),
                 tt_pv,
             ) {
-                ctx.stats.increment_etc_cut();
-                return score;
+                EtcOutcome::Cutoff(score) => {
+                    ctx.stats.increment_etc_cut();
+                    return score;
+                }
+                EtcOutcome::Hints(hints) => etc_hints = hints,
             }
         } else if SS::IS_ENDGAME && frame.depth == ctx.abdada.leaf_depth + 1 {
             return search_pre_leaf(
@@ -297,6 +303,22 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
 
     let store_selectivity = SS::result_selectivity::<NT>(frame.depth, ctx.selectivity);
 
+    let mut tt_move = tt_move;
+    let mut initial_best_score = -Score::INF;
+    if SS::IS_ENDGAME && !etc_hints.proven_fail_low.is_empty() {
+        move_list.retain(board, |mv| !etc_hints.proven_fail_low.contains(mv.sq));
+        debug_assert!(move_list.count() >= 1);
+        initial_best_score = etc_hints.proven_best;
+        if let Some(sq) = tt_move
+            && etc_hints.proven_fail_low.contains(sq)
+        {
+            tt_move = None;
+        }
+    }
+    if SS::IS_ENDGAME && tt_move.is_none() {
+        tt_move = etc_hints.prior_cut_move;
+    }
+
     let saved_anc = if SS::IS_ENDGAME
         && !NT::PV_NODE
         && frame.depth >= ANCESTOR_MIN_DEPTH.max(ctx.abdada.defer_depth)
@@ -308,14 +330,22 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         None
     };
 
-    let best =
-        match search_moves::<NT, SS>(ctx, frame, alpha, &mut move_list, tt_move, tt_pv, thread) {
-            Ok(best) => {
-                ctx.abdada.ancestors.pop(saved_anc);
-                best
-            }
-            Err(exit) => return exit_early(ctx, saved_anc, exit),
-        };
+    let best = match search_moves::<NT, SS>(
+        ctx,
+        frame,
+        alpha,
+        initial_best_score,
+        &mut move_list,
+        tt_move,
+        tt_pv,
+        thread,
+    ) {
+        Ok(best) => {
+            ctx.abdada.ancestors.pop(saved_anc);
+            best
+        }
+        Err(exit) => return exit_early(ctx, saved_anc, exit),
+    };
 
     let bound = Bound::classify::<NT>(best.score, alpha, beta);
     if let Some(eval) = raw_eval
@@ -359,8 +389,13 @@ struct NodeBest {
 impl NodeBest {
     #[inline(always)]
     fn new(alpha: Score) -> Self {
+        Self::with_floor(alpha, -Score::INF)
+    }
+
+    #[inline(always)]
+    fn with_floor(alpha: Score, initial_score: Score) -> Self {
         Self {
-            score: -Score::INF,
+            score: initial_score,
             best_move: None,
             alpha,
         }
@@ -474,11 +509,13 @@ fn order_remaining_moves<NT: NodeType, SS: SearchStrategy>(
     debug_assert!(move_count == 0 || tt_move.is_none() || Some(move_list[0].sq) == tt_move);
 }
 
+#[expect(clippy::too_many_arguments)]
 #[inline(always)]
 fn search_moves<NT: NodeType, SS: SearchStrategy>(
     ctx: &mut SearchContext,
     frame: NodeFrame<'_>,
     alpha: Score,
+    initial_best_score: Score,
     move_list: &mut MoveList,
     tt_move: Option<Square>,
     tt_pv: bool,
@@ -495,7 +532,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
         && all_node
         && frame.depth >= EndGameStrategy::MIN_ETC_DEPTH
         && frame.depth <= SPECULATIVE_DEFER_MAX_DEPTH;
-    let mut best = NodeBest::new(alpha);
+    let mut best = NodeBest::with_floor(alpha, initial_best_score);
     let mut move_count: usize = 0;
 
     if !NT::PV_NODE && (n_moves == 1 || (tt_move.is_some() && !joined_contended)) {
@@ -809,6 +846,29 @@ struct ChildPosition {
     sq: Square,
 }
 
+#[derive(Clone, Copy)]
+struct EtcHints {
+    proven_fail_low: Bitboard,
+    proven_best: Score,
+    prior_cut_move: Option<Square>,
+}
+
+impl EtcHints {
+    #[inline(always)]
+    const fn empty() -> Self {
+        Self {
+            proven_fail_low: Bitboard::new(0),
+            proven_best: Score::from_raw(-Score::INF.value()),
+            prior_cut_move: None,
+        }
+    }
+}
+
+enum EtcOutcome {
+    Cutoff(Score),
+    Hints(EtcHints),
+}
+
 #[inline(always)]
 fn try_etc_child<SS: SearchStrategy>(
     ctx: &mut SearchContext,
@@ -860,7 +920,7 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
     alpha: Score,
     tt_slot: TTSlot<'_>,
     tt_pv: bool,
-) -> Option<Score> {
+) -> EtcOutcome {
     let etc_depth = frame.depth - 1;
 
     if SS::IS_ENDGAME {
@@ -879,16 +939,78 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
             });
         }
 
+        let mut proven_fail_low = Bitboard::new(0);
+        let mut proven_best = -Score::INF;
+        let mut proven_count = 0usize;
+        let mut prior_cut: Option<(Square, Selectivity, Score)> = None;
+
         for slot in &children[..n_moves] {
             // SAFETY: `0..n_moves` were initialized in the loop above.
             let child = unsafe { slot.assume_init() };
-            if let Some(score) =
-                try_etc_child::<SS>(ctx, frame, &child, etc_depth, alpha, tt_slot, tt_pv)
-            {
-                return Some(score);
+            ctx.increment_nodes();
+            let Some(etc_tt_data) = ctx.tt.lookup(&child.next, child.hash) else {
+                continue;
+            };
+            if etc_tt_data.is_endgame() && etc_tt_data.depth() >= etc_depth {
+                let score = -etc_tt_data.score();
+                let bound = etc_tt_data.bound();
+                let sel = etc_tt_data.selectivity();
+                if sel >= ctx.selectivity {
+                    if matches!(bound, Bound::Exact | Bound::Upper) && score > alpha {
+                        ctx.tt.store(
+                            tt_slot,
+                            frame.board,
+                            score,
+                            Bound::Lower,
+                            frame.depth,
+                            Some(child.sq),
+                            ctx.selectivity,
+                            true,
+                            tt_pv,
+                        );
+                        return EtcOutcome::Cutoff(score);
+                    }
+                    if matches!(bound, Bound::Exact | Bound::Lower) && score <= alpha {
+                        proven_fail_low = proven_fail_low.set(child.sq);
+                        proven_best = proven_best.max(score);
+                        proven_count += 1;
+                    }
+                } else if matches!(bound, Bound::Exact | Bound::Upper) && score > alpha {
+                    let better = match prior_cut {
+                        None => true,
+                        Some((_, best_sel, best_score)) => {
+                            sel > best_sel || (sel == best_sel && score > best_score)
+                        }
+                    };
+                    if better {
+                        prior_cut = Some((child.sq, sel, score));
+                    }
+                }
             }
         }
-        return None;
+
+        if proven_count == n_moves {
+            let store_selectivity =
+                EndGameStrategy::result_selectivity::<NonPV>(frame.depth, ctx.selectivity);
+            ctx.tt.store(
+                tt_slot,
+                frame.board,
+                proven_best,
+                Bound::Upper,
+                frame.depth,
+                None,
+                store_selectivity,
+                true,
+                tt_pv,
+            );
+            return EtcOutcome::Cutoff(proven_best);
+        }
+
+        return EtcOutcome::Hints(EtcHints {
+            proven_fail_low,
+            proven_best,
+            prior_cut_move: prior_cut.map(|(sq, _, _)| sq),
+        });
     }
 
     for mv in move_list.iter() {
@@ -901,10 +1023,10 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
         if let Some(score) =
             try_etc_child::<SS>(ctx, frame, &child, etc_depth, alpha, tt_slot, tt_pv)
         {
-            return Some(score);
+            return EtcOutcome::Cutoff(score);
         }
     }
-    None
+    EtcOutcome::Hints(EtcHints::empty())
 }
 
 /// Minimum depth to enable Late Move Reductions.
@@ -1068,19 +1190,328 @@ mod tests {
             beta: Score::from_raw(-1),
             cut_node: false,
         };
-        let score = enhanced_transposition_cutoff::<MidGameStrategy>(
+        let score = match enhanced_transposition_cutoff::<MidGameStrategy>(
             &mut ctx,
             frame,
             &moves,
             Score::from_raw(-2),
             parent,
             false,
-        );
+        ) {
+            EtcOutcome::Cutoff(score) => Some(score),
+            EtcOutcome::Hints(_) => None,
+        };
         assert_eq!(score, Some(Score::from_raw(-1)));
         let stored = tt.lookup(&board, board.hash()).unwrap();
         assert_eq!(stored.bound(), Bound::Lower);
         assert_eq!(Some(stored.score()), score);
         assert_eq!(stored.best_move(), Some(moves[2].sq));
+    }
+
+    fn store_endgame_child_bound(
+        tt: &crate::transposition_table::TranspositionTable,
+        board: &Board,
+        mv: &Move,
+        score: Score,
+        bound: Bound,
+        child_depth: Depth,
+        selectivity: Selectivity,
+    ) {
+        let child = board.make_move_with_flipped(mv.flipped, mv.sq);
+        let slot = tt.probe(&child, child.hash()).slot();
+        tt.store(
+            slot,
+            &child,
+            score,
+            bound,
+            child_depth,
+            None,
+            selectivity,
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn endgame_etc_returns_all_node_upper_bound_when_all_children_fail_low() {
+        use crate::search::root_move::RootMoves;
+        use crate::transposition_table::TranspositionTable;
+
+        let board = Board::new();
+        let moves = MoveList::new(&board);
+        let children = [
+            (Bound::Lower, 8),
+            (Bound::Exact, 4),
+            (Bound::Lower, 6),
+            (Bound::Exact, 10),
+        ];
+        assert_eq!(moves.count(), children.len());
+        let tt = TranspositionTable::new(1);
+        let depth = EndGameStrategy::MIN_ETC_DEPTH;
+        for (mv, (bound, raw)) in moves.iter().zip(children) {
+            store_endgame_child_bound(
+                &tt,
+                &board,
+                mv,
+                Score::from_raw(raw),
+                bound,
+                depth - 1,
+                Selectivity::None,
+            );
+        }
+
+        let root_moves = RootMoves::new(&board);
+        let eval = Eval::shared_for_tests();
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
+        let parent = tt.probe(&board, board.hash()).slot();
+        let alpha = Score::from_raw(-2);
+        let frame = NodeFrame {
+            board: &board,
+            tt_key: board.hash(),
+            depth,
+            beta: alpha + 1,
+            cut_node: false,
+        };
+        let outcome = enhanced_transposition_cutoff::<EndGameStrategy>(
+            &mut ctx, frame, &moves, alpha, parent, false,
+        );
+        let EtcOutcome::Cutoff(score) = outcome else {
+            panic!("expected All-node ETC cutoff");
+        };
+        assert_eq!(score, Score::from_raw(-4));
+        let stored = tt.lookup(&board, board.hash()).unwrap();
+        assert_eq!(stored.bound(), Bound::Upper);
+        assert_eq!(stored.score(), Score::from_raw(-4));
+        assert_eq!(stored.best_move(), None);
+        assert_eq!(stored.selectivity(), Selectivity::None);
+        assert!(stored.is_endgame());
+    }
+
+    #[test]
+    fn endgame_etc_collects_proven_fail_low_and_best_prior_cut_move() {
+        use crate::search::root_move::RootMoves;
+        use crate::transposition_table::TranspositionTable;
+
+        let board = Board::new();
+        let moves = MoveList::new(&board);
+        assert_eq!(moves.count(), 4);
+        let tt = TranspositionTable::new(1);
+        let depth = EndGameStrategy::MIN_ETC_DEPTH;
+        let entries = [
+            Some((Bound::Lower, 6, Selectivity::None)),
+            Some((Bound::Upper, -10, Selectivity::Level1)),
+            Some((Bound::Exact, -2, Selectivity::Level2)),
+            None,
+        ];
+        for (mv, entry) in moves.iter().zip(entries) {
+            if let Some((bound, raw, sel)) = entry {
+                store_endgame_child_bound(
+                    &tt,
+                    &board,
+                    mv,
+                    Score::from_raw(raw),
+                    bound,
+                    depth - 1,
+                    sel,
+                );
+            }
+        }
+
+        let root_moves = RootMoves::new(&board);
+        let eval = Eval::shared_for_tests();
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
+        let parent = tt.probe(&board, board.hash()).slot();
+        let frame = NodeFrame {
+            board: &board,
+            tt_key: board.hash(),
+            depth,
+            beta: Score::from_raw(1),
+            cut_node: true,
+        };
+        let EtcOutcome::Hints(hints) = enhanced_transposition_cutoff::<EndGameStrategy>(
+            &mut ctx,
+            frame,
+            &moves,
+            Score::ZERO,
+            parent,
+            false,
+        ) else {
+            panic!("expected ETC hints without cutoff");
+        };
+        assert_eq!(hints.proven_fail_low, moves[0].sq.bitboard());
+        assert_eq!(hints.proven_best, Score::from_raw(-6));
+        assert_eq!(hints.prior_cut_move, Some(moves[2].sq));
+        assert!(tt.lookup(&board, board.hash()).is_none());
+    }
+
+    #[test]
+    fn endgame_search_preserves_fail_soft_floor_from_skipped_etc_fail_low_children() {
+        use crate::search::root_move::RootMoves;
+        use crate::search::threading::ThreadPool;
+        use crate::transposition_table::TranspositionTable;
+
+        let mut board = Board::new();
+        while board.empty_count() > EndGameStrategy::MIN_ETC_DEPTH {
+            let legal = board.legal_moves();
+            if legal.is_empty() {
+                board = board.switch_players();
+            } else {
+                let idx = (13 * board.empty_count() % legal.count()) as usize;
+                board = board.make_move(legal.iter().nth(idx).unwrap());
+            }
+        }
+        let moves = MoveList::new(&board);
+        assert!(moves.count() >= 2);
+        assert!(moves.wipeout_move().is_none());
+
+        let depth = board.empty_count();
+        let eval = Eval::shared_for_tests();
+        let pool = ThreadPool::new(1);
+
+        let remaining = moves[moves.count() - 1];
+        let remaining_child = board.make_move_with_flipped(remaining.flipped, remaining.sq);
+        let probe_tt = TranspositionTable::new(1);
+        let mut probe_ctx = SearchContext::new(
+            &remaining_child,
+            Selectivity::None,
+            RootMoves::new(&remaining_child),
+            &probe_tt,
+            &eval,
+        );
+        let remaining_score = -search::<PV, EndGameStrategy>(
+            &mut probe_ctx,
+            &remaining_child,
+            depth - 1,
+            -Score::MAX,
+            Score::MAX,
+            pool.main(),
+            false,
+        );
+
+        let floor = remaining_score + Score::from_disc_diff(DiscScore::new(4));
+        let alpha = floor + Score::from_disc_diff(DiscScore::new(2));
+        assert!(stability_cutoff(&board, depth, alpha.to_disc_diff()).is_none());
+        let nws_tt = TranspositionTable::new(1);
+        let mut nws_ctx = SearchContext::new(
+            &remaining_child,
+            Selectivity::None,
+            RootMoves::new(&remaining_child),
+            &nws_tt,
+            &eval,
+        );
+        let remaining_nws = -search::<NonPV, EndGameStrategy>(
+            &mut nws_ctx,
+            &remaining_child,
+            depth - 1,
+            -(alpha + 1),
+            -alpha,
+            pool.main(),
+            true,
+        );
+        assert!(remaining_nws < floor);
+
+        let tt = TranspositionTable::new(1);
+        store_endgame_child_bound(
+            &tt,
+            &board,
+            &moves[0],
+            -floor,
+            Bound::Lower,
+            depth - 1,
+            Selectivity::None,
+        );
+        for mv in moves.iter().skip(1).take(moves.count() - 2) {
+            store_endgame_child_bound(
+                &tt,
+                &board,
+                mv,
+                Score::MAX,
+                Bound::Lower,
+                depth - 1,
+                Selectivity::None,
+            );
+        }
+
+        let root_moves = RootMoves::new(&board);
+        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
+        let score = search::<NonPV, EndGameStrategy>(
+            &mut ctx,
+            &board,
+            depth,
+            alpha,
+            alpha + 1,
+            pool.main(),
+            false,
+        );
+        assert_eq!(score, floor);
+        let stored = tt.lookup(&board, board.hash()).unwrap();
+        assert_eq!(stored.bound(), Bound::Upper);
+        assert_eq!(stored.score(), floor);
+    }
+
+    #[test]
+    fn endgame_non_pv_ordering_penalizes_below_alpha_and_keeps_tt_move_first() {
+        use crate::search::root_move::RootMoves;
+        use crate::transposition_table::TranspositionTable;
+
+        let mut board = Board::new();
+        while board.empty_count() > 16 {
+            let legal = board.legal_moves();
+            if legal.is_empty() {
+                board = board.switch_players();
+            } else {
+                board = board.make_move(legal.iter().next().unwrap());
+            }
+        }
+        let moves_ref = MoveList::new(&board);
+        assert!(moves_ref.count() >= 2);
+        let tt_sq = moves_ref[moves_ref.count() - 1].sq;
+        let depth = board.empty_count();
+
+        let tt = TranspositionTable::new(1);
+        let eval = Eval::shared_for_tests();
+        let mut ctx = SearchContext::new(
+            &board,
+            Selectivity::None,
+            RootMoves::new(&board),
+            &tt,
+            &eval,
+        );
+
+        let mut pv_moves = moves_ref.clone();
+        pv_moves.evaluate_moves::<PV, EndGameStrategy>(
+            &mut ctx,
+            &board,
+            depth,
+            Some(tt_sq),
+            Score::MAX,
+            true,
+        );
+
+        let mut non_pv_moves = moves_ref.clone();
+        non_pv_moves.evaluate_moves::<NonPV, EndGameStrategy>(
+            &mut ctx,
+            &board,
+            depth,
+            Some(tt_sq),
+            Score::MAX,
+            true,
+        );
+
+        let mut penalized_any = false;
+        for (pv, non_pv) in pv_moves.iter().zip(non_pv_moves.iter()) {
+            assert_eq!(pv.sq, non_pv.sq);
+            if pv.sq == tt_sq {
+                assert_eq!(non_pv.value, pv.value);
+            } else {
+                assert!(non_pv.value < pv.value);
+                penalized_any = true;
+            }
+        }
+        assert!(penalized_any);
+
+        non_pv_moves.sort();
+        assert_eq!(non_pv_moves[0].sq, tt_sq);
     }
 
     /// Reduction for a move whose ordering estimate sits exactly on alpha, so

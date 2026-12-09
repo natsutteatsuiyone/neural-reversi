@@ -36,7 +36,7 @@ pub struct SearchContext<'a> {
     /// Neural network evaluator for position assessment.
     pub(in crate::search) eval: &'a Eval,
     /// Selectivity level.
-    pub(in crate::search) selectivity: Selectivity,
+    pub(crate) selectivity: Selectivity,
     /// Current side to move.
     pub(in crate::search) side_to_move: SideToMove,
     /// Current evaluation mode (midgame vs endgame).

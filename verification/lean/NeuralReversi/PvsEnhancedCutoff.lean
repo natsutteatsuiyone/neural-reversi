@@ -81,4 +81,54 @@ theorem contract_proven : Contract := by
     have lower : -e.score.toInt ≤ -(childValue p.1) := by omega
     exact ⟨high, lower, Int.le_trans lower (dominates p member)⟩
 
+def failLowCandidate (q : Query) (p : Probe) : Option Int := do
+  let e ← p.2
+  let score := (-(e.score.signExtend 32)).toInt
+  if (q.endgame = false ∨ isEndgame e = true) ∧ (q.depth - 1).toNat ≤ e.depth.toNat ∧
+      q.selectivity.val ≤ selectivityRank e.selectivity ∧
+      (e.bound = Packing.boundByte .exact ∨ e.bound = Packing.boundByte .lower) ∧
+      score ≤ q.alpha.raw.toInt then
+    some score
+  else none
+
+def FailLowWitness (q : Query) (p : Probe) (score : Int) : Prop :=
+  ∃ e, p.2 = some e ∧ Eligible e (q.depth - 1) q.selectivity q.endgame ∧
+    (e.bound = Packing.boundByte .exact ∨ e.bound = Packing.boundByte .lower) ∧
+    -e.score.toInt ≤ q.alpha.raw.toInt ∧ -e.score.toInt = score
+
+private theorem failLowCandidate_spec (q : Query) (p : Probe) (score : Int) :
+    failLowCandidate q p = some score ↔ FailLowWitness q p score := by
+  rcases p with ⟨sq, _ | e⟩
+  · simp [failLowCandidate, FailLowWitness]
+  · have flag : isEndgame e = e.flags.getLsbD 0 := (byte_masks e.flags).1
+    simp [failLowCandidate, FailLowWitness, Eligible, flag, selectivityRank_eq_min, negated_score, and_assoc]
+
+def FailLowContract : Prop :=
+  ∀ (q : Query) (probes : List Probe) (childValue : Fin 64 → Int),
+    (∀ p ∈ probes, ∀ e, p.2 = some e → BoundSound e (childValue p.1)) →
+    (∀ p ∈ probes, ∀ s, failLowCandidate q p = some s →
+      -(childValue p.1) ≤ s ∧ s ≤ q.alpha.raw.toInt) ∧
+    (∀ (provenBest parentValue : Int),
+      (∀ p ∈ probes, ∃ s, failLowCandidate q p = some s ∧ s ≤ provenBest) →
+      (∃ p ∈ probes, ∃ s, failLowCandidate q p = some s ∧ s = provenBest) →
+      (∃ p ∈ probes, -(childValue p.1) = parentValue) →
+      parentValue ≤ provenBest ∧ provenBest ≤ q.alpha.raw.toInt)
+
+theorem failLowContract_proven : FailLowContract := by
+  intro q probes childValue sound
+  have perChild : ∀ p ∈ probes, ∀ s, failLowCandidate q p = some s →
+      -(childValue p.1) ≤ s ∧ s ≤ q.alpha.raw.toInt := by
+    intro p member s hit
+    obtain ⟨e, lookup, _, tag, low, eq⟩ := (failLowCandidate_spec q p s).mp hit
+    have lower := (sound p member e lookup).1 (by rcases tag with h | h <;> rw [h] <;> decide)
+    omega
+  refine ⟨perChild, ?_⟩
+  intro provenBest parentValue allProven attained bestChild
+  obtain ⟨p, member, rfl⟩ := bestChild
+  obtain ⟨s, hit, leBest⟩ := allProven p member
+  obtain ⟨leS, _⟩ := perChild p member s hit
+  obtain ⟨pMax, memMax, sMax, hitMax, eqBest⟩ := attained
+  obtain ⟨_, leAlpha⟩ := perChild pMax memMax sMax hitMax
+  exact ⟨Int.le_trans leS leBest, eqBest ▸ leAlpha⟩
+
 end NeuralReversi.PvsEnhancedCutoff

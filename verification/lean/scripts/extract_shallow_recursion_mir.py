@@ -134,8 +134,8 @@ def groups():
     adjacent=("BitOr",("BitOr",horizontal,("Shl",row,8)),("Shr",row,8))
     isolated=("and",LGL,("not",("bitboard",adjacent)))
     rest=("andNot",LGL,("as-bits",isolated))
-    odd=("and",rest,ODD);even=("and",rest,("not",ODD))
-    return [isolated,("corners",odd),("nonCorners",odd),("corners",even),("nonCorners",even)]
+    non_corners=("nonCorners",rest)
+    return [isolated,("corners",rest),("and",non_corners,ODD),("and",non_corners,("not",ODD))]
 
 
 def verify_sites(walker, sites, expected):
@@ -147,7 +147,7 @@ def verify_node(cfg, sites):
     local=("slot",CACHE,("hash",BOARD)); probe=("probe",CACHE,local,BOARD,ALPHA); stable=("stable",BOARD,EMPTIES,ALPHA)
     one=("only",LGL);beta=("add",ALPHA,1); neg=("neg",beta); node=("node",EMPS,ODD,beta)
     important={"shallow","child","write","probe","stable","nodes","stable-stat","group","drop"}
-    for mode in ["terminal","pass","cached","stable","only",*range(6)]:
+    for mode in ["terminal","pass","cached","stable","only",*range(5)]:
         events=[]
         def decide(v):
             if v==probe:return mode=="cached"
@@ -191,9 +191,9 @@ def verify_node(cfg, sites):
                 wanted=best;expected.append(("write",CACHE,local,BOARD,ALPHA,best))
         checked(actual==wanted and events==expected,f"wrong shallow node calls / writes: {mode}: {actual} {events}")
         if isinstance(mode, int):
-            ordinals = [1, 2, *range(5, 5 + min(mode + 1, 5))]
-            if mode == 5:
-                ordinals.append(10)
+            ordinals = [1, 2, *range(5, 5 + min(mode + 1, 4))]
+            if mode == 4:
+                ordinals.append(9)
         else:
             ordinals = {"terminal": [], "pass": [0], "cached": [1, 2], "stable": [1, 2], "only": [1, 2, 3, 4]}[mode]
         verify_sites(w, sites, ordinals)
@@ -284,9 +284,8 @@ def masks (moves : LegalMoves.Raw) (empties oddQuadrants : Bitboard.Bits) : List
   let neighbors := ShallowMoveOrder.neighbors empties
   let isolated := LegalMoves.bitand moves (~~~neighbors)
   let rest := LegalMoves.andNot moves isolated.bits
-  let odd := LegalMoves.bitand rest oddQuadrants
-  let even := LegalMoves.bitand rest (~~~oddQuadrants)
-  [isolated, LegalMoves.corners odd, LegalMoves.nonCorners odd, LegalMoves.corners even, LegalMoves.nonCorners even]
+  let nonCorners := LegalMoves.nonCorners rest
+  [isolated, LegalMoves.corners rest, LegalMoves.bitand nonCorners oddQuadrants, LegalMoves.bitand nonCorners (~~~oddQuadrants)]
 
 def write (b : Position) (alpha : Int) (r : Result) : Result :=
   ⟨r.score, r.history ++ [⟨.shallow, ⟨b.val, alpha, r.score⟩⟩]⟩

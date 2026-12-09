@@ -102,7 +102,7 @@ impl MoveList {
         let sort_depth: i32 = if SS::IS_ENDGAME {
             match depth {
                 0..=19 => 0,
-                20..=28 => 1,
+                20..=28 if !ctx.selectivity.is_enabled() => 1,
                 _ => 2,
             }
         } else {
@@ -128,8 +128,15 @@ impl MoveList {
             false
         };
 
-        const MOBILITY_SCALE_SEARCH: i32 = Score::SCALE * 15 / 8;
+        const MOBILITY_SCALE_SEARCH_SELECTIVE: i32 = Score::SCALE * 10 / 8;
+        const MOBILITY_SCALE_SEARCH_EXACT: i32 = Score::SCALE * 20 / 8;
         const POTENTIAL_MOBILITY_SCALE_SEARCH: i32 = Score::SCALE;
+        const BELOW_ALPHA_SHORTFALL_MULTIPLIER: i32 = 2;
+        let mobility_scale_search = if ctx.selectivity.is_enabled() {
+            MOBILITY_SCALE_SEARCH_SELECTIVE
+        } else {
+            MOBILITY_SCALE_SEARCH_EXACT
+        };
 
         if skip_search_ordering {
             for mv in self.iter_mut() {
@@ -180,12 +187,15 @@ impl MoveList {
                 };
 
                 if SS::IS_ENDGAME {
+                    if !NT::PV_NODE && mv.value < alpha.value() {
+                        mv.value -= (alpha.value() - mv.value) * BELOW_ALPHA_SHORTFALL_MULTIPLIER;
+                    }
                     mv.value +=
                         next.opponent().corner_stability() as i32 * CORNER_STABILITY_WEIGHT_SEARCH;
                     let (moves, potential) = next.legal_moves_and_potential();
                     let mobility = moves.corner_weighted_count() as i32;
                     let potential_mobility = potential.corner_weighted_count() as i32;
-                    mv.value -= mobility * MOBILITY_SCALE_SEARCH;
+                    mv.value -= mobility * mobility_scale_search;
                     mv.value -= potential_mobility * POTENTIAL_MOBILITY_SCALE_SEARCH;
                 } else {
                     let (moves, potential) = next.legal_moves_and_potential();

@@ -394,25 +394,36 @@ theorem squareValue_range : ∀ i : Fin 64, 0 ≤ OrderWeights.squareValue[i] �
 
 /-- The endgame ordering keys, with the extracted weights, fit in `i32` below the TT hint. -/
 def EndgamePriorityContract : Prop :=
-  ∀ square stability mobility potential evalScore : Int,
+  ∀ square stability mobility potential evalScore alpha : Int,
     0 ≤ square → square ≤ OrderWeights.squareMax → 0 ≤ stability → stability ≤ 64 →
     0 ≤ mobility → mobility ≤ 128 → 0 ≤ potential → potential ≤ 128 →
-    -32767 ≤ evalScore → evalScore ≤ 32767 →
+    -32767 ≤ evalScore → evalScore ≤ 32767 → -32767 ≤ alpha → alpha ≤ 32767 →
     let fast := square * OrderWeights.squareWeight + stability * OrderWeights.stabilityWeight +
       (36 - mobility) * OrderWeights.mobilityWeight
     let skip := -mobility
-    let shallow := evalScore + stability * OrderWeights.searchStabilityWeight -
-      mobility * OrderWeights.searchMobilityWeight - potential * OrderWeights.searchPotentialWeight
-    ∀ value ∈ [fast, skip, shallow], -2147483648 ≤ value ∧ value < ttMoveValue
+    let adjustedEval := if evalScore < alpha then
+      evalScore - (alpha - evalScore) * OrderWeights.belowAlphaShortfallMultiplier
+    else evalScore
+    let shallowSelective := evalScore + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightSelective - potential * OrderWeights.searchPotentialWeight
+    let shallowExact := evalScore + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightExact - potential * OrderWeights.searchPotentialWeight
+    let shallowSelectiveNonPv := adjustedEval + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightSelective - potential * OrderWeights.searchPotentialWeight
+    let shallowExactNonPv := adjustedEval + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightExact - potential * OrderWeights.searchPotentialWeight
+    ∀ value ∈ [fast, skip, shallowSelective, shallowExact, shallowSelectiveNonPv, shallowExactNonPv],
+      -2147483648 ≤ value ∧ value < ttMoveValue
 
 theorem endgamePriorityContract_proven : EndgamePriorityContract := by
-  intro square stability mobility potential evalScore svLo svHi stLo stHi mLo mHi pLo pHi eLo eHi
+  intro square stability mobility potential evalScore alpha svLo svHi stLo stHi mLo mHi pLo pHi eLo eHi aLo aHi
   simp only [OrderWeights.squareMax, OrderWeights.squareWeight, OrderWeights.stabilityWeight,
-    OrderWeights.mobilityWeight, OrderWeights.searchStabilityWeight, OrderWeights.searchMobilityWeight,
-    OrderWeights.searchPotentialWeight] at svHi ⊢
+    OrderWeights.mobilityWeight, OrderWeights.searchStabilityWeight, OrderWeights.searchMobilityWeightSelective,
+    OrderWeights.searchMobilityWeightExact, OrderWeights.searchPotentialWeight,
+    OrderWeights.belowAlphaShortfallMultiplier] at svHi ⊢
   intro value member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with rfl | rfl | rfl <;> unfold ttMoveValue <;> omega
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl <;> unfold ttMoveValue <;> first | omega | (split <;> omega)
 
 def PresearchedOrderContract : Prop :=
   ∀ (α Label : Type) [DecidableEq Label] (label : α → Label) (moves ordered : List α)

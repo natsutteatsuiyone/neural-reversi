@@ -917,8 +917,6 @@ fn search_move_nws_ec<C: StopCheck>(
 
 /// Null window search for positions with `EMPTIES` (5 or 6) empty squares.
 ///
-/// Orders moves by isolated empties, quadrant parity, and corner priority.
-///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
 fn shallow_search<const EMPTIES: u32>(
     ctx: &mut SearchContext,
@@ -990,13 +988,24 @@ fn shallow_search<const EMPTIES: u32>(
         return score;
     }
 
-    let odd_moves = moves & node.odd_quadrants;
-    let even_moves = moves & !node.odd_quadrants;
+    if let Some(score) = shallow_search_moves::<EMPTIES>(
+        ctx,
+        board,
+        moves.corners(),
+        cache_idx,
+        node,
+        &mut best_score,
+        sc,
+    ) {
+        return score;
+    }
+
+    let non_corners = moves.non_corners();
 
     if let Some(score) = shallow_search_moves::<EMPTIES>(
         ctx,
         board,
-        odd_moves.corners(),
+        non_corners & node.odd_quadrants,
         cache_idx,
         node,
         &mut best_score,
@@ -1008,31 +1017,7 @@ fn shallow_search<const EMPTIES: u32>(
     if let Some(score) = shallow_search_moves::<EMPTIES>(
         ctx,
         board,
-        odd_moves.non_corners(),
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        even_moves.corners(),
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        even_moves.non_corners(),
+        non_corners & !node.odd_quadrants,
         cache_idx,
         node,
         &mut best_score,

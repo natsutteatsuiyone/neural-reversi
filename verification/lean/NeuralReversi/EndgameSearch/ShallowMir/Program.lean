@@ -12,9 +12,8 @@ def masks (moves : LegalMoves.Raw) (empties oddQuadrants : Bitboard.Bits) : List
   let neighbors := ShallowMoveOrder.neighbors empties
   let isolated := LegalMoves.bitand moves (~~~neighbors)
   let rest := LegalMoves.andNot moves isolated.bits
-  let odd := LegalMoves.bitand rest oddQuadrants
-  let even := LegalMoves.bitand rest (~~~oddQuadrants)
-  [isolated, LegalMoves.corners odd, LegalMoves.nonCorners odd, LegalMoves.corners even, LegalMoves.nonCorners even]
+  let nonCorners := LegalMoves.nonCorners rest
+  [isolated, LegalMoves.corners rest, LegalMoves.bitand nonCorners oddQuadrants, LegalMoves.bitand nonCorners (~~~oddQuadrants)]
 
 def write (b : Position) (alpha : Int) (r : Result) : Result :=
   ⟨r.score, r.history ++ [⟨.shallow, ⟨b.val, alpha, r.score⟩⟩]⟩

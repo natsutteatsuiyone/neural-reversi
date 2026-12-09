@@ -18,8 +18,10 @@ WEIGHTS = {
     "stabilityWeight": PRE + "CORNER_STABILITY_WEIGHT",
     "mobilityWeight": PRE + "MOBILITY_WEIGHT",
     "searchStabilityWeight": PRE + "CORNER_STABILITY_WEIGHT_SEARCH",
-    "searchMobilityWeight": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH",
+    "searchMobilityWeightSelective": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_SELECTIVE",
+    "searchMobilityWeightExact": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT",
     "searchPotentialWeight": IMPL + "evaluate_moves_by_search-POTENTIAL_MOBILITY_SCALE_SEARCH",
+    "belowAlphaShortfallMultiplier": IMPL + "evaluate_moves_by_search-BELOW_ALPHA_SHORTFALL_MULTIPLIER",
 }
 
 
