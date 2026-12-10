@@ -55,6 +55,8 @@ const BOUNDARY_STORE_MIN_SUBTREE_NODES: u64 = 64;
 /// Minimum empties for enhanced transposition cutoff via child EC entries.
 const MIN_EC_ETC_EMPTIES: u32 = 12;
 
+const EC_SHARED_PARTITION_MAX_EMPTIES: u32 = 10;
+
 /// Total EC cache budget distributed across endgame search threads, in bytes.
 const TOTAL_EC_CACHE_BYTES: usize = 2 * 1024 * 1024;
 
@@ -102,6 +104,12 @@ impl EndGameCaches {
     }
 
     #[inline(always)]
+    fn ec_slot(&self, hash: u64, n_empties: u32) -> CacheSlot<Deep> {
+        self.ec
+            .slot_for_empties(hash, n_empties, EC_SHARED_PARTITION_MAX_EMPTIES)
+    }
+
+    #[inline(always)]
     pub(super) fn fail_low_score_with_hash(
         &self,
         board: &Board,
@@ -114,7 +122,8 @@ impl EndGameCaches {
 
     #[inline(always)]
     fn probe_ec_with_hash(&self, board: &Board, hash: u64, alpha: DiscScore) -> Option<DiscScore> {
-        self.ec.probe(self.ec.slot(hash), board, alpha)
+        self.ec
+            .probe(self.ec_slot(hash, board.empty_count()), board, alpha)
     }
 }
 
@@ -811,7 +820,7 @@ fn null_window_search<C: StopCheck>(
         return -null_window_search(ctx, &next, -beta, caches, stop, next_moves, empties);
     }
 
-    let cache_idx = caches.ec.slot(board.hash());
+    let cache_idx = caches.ec_slot(board.hash(), n_empties);
     if let Some(score) = caches.ec.probe(cache_idx, board, alpha) {
         return score;
     }
@@ -1210,7 +1219,7 @@ mod tests {
         );
 
         assert_eq!(score, ABORT_SCORE);
-        let cache_idx = caches.ec.slot(board.hash());
+        let cache_idx = caches.ec_slot(board.hash(), board.empty_count());
         assert!(
             caches
                 .ec
@@ -1228,7 +1237,7 @@ mod tests {
         .unwrap();
         let mut caches = EndGameCaches::for_thread_count(1);
         let hash = board.hash();
-        let slot = caches.ec.slot(hash);
+        let slot = caches.ec_slot(hash, board.empty_count());
         let disc = DiscScore::new;
         assert_eq!(
             caches.fail_low_score_with_hash(&board, hash, disc(64)),
@@ -1295,13 +1304,13 @@ mod tests {
             Empties::new(&board),
         );
 
-        let slot = caches.ec.slot(board.hash());
+        let slot = caches.ec_slot(board.hash(), board.empty_count());
         assert_eq!(caches.ec.probe(slot, &board, alpha), None);
         assert_eq!(score, ABORT_SCORE);
         let mut completed_shallow_children = 0;
         for sq in moves.iter() {
             let child = board.make_move(sq);
-            let slot = caches.ec.slot(child.hash());
+            let slot = caches.ec_slot(child.hash(), child.empty_count());
             assert_eq!(caches.ec.probe(slot, &child, -(alpha + 1)), None);
 
             for reply in child.legal_moves().iter() {

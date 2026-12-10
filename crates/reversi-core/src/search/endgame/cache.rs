@@ -77,10 +77,11 @@ pub struct Shallow;
 
 /// An entry position in an [`EndGameCache`] of kind `K`.
 ///
-/// Only [`EndGameCache::slot`] creates one, so it is in bounds for the cache
-/// that issued it, which unsafe code relies on. A slot of one kind cannot go
-/// to a cache of the other kind. Which cache of its kind issued it is not
-/// tracked: a slot must go back to that cache or to one of the same size.
+/// Only [`EndGameCache::slot`] and [`EndGameCache::slot_for_empties`] create
+/// one, so it is in bounds for the cache that issued it, which unsafe code
+/// relies on. A slot of one kind cannot go to a cache of the other kind. Which
+/// cache of its kind issued it is not tracked: a slot must go back to that
+/// cache or to one of the same size.
 #[derive(Clone, Copy)]
 pub struct CacheSlot<K>(usize, PhantomData<K>);
 
@@ -122,8 +123,8 @@ impl<K> EndGameCache<K> {
     #[inline(always)]
     pub fn probe(&self, slot: CacheSlot<K>, board: &Board, alpha: DiscScore) -> Option<DiscScore> {
         debug_assert!(slot.0 < self.table.len());
-        // SAFETY: only `slot` creates a `CacheSlot`, with an index below the
-        // `table.len()` of the cache that issued it.
+        // SAFETY: only `slot` and `slot_for_empties` create a `CacheSlot`, with
+        // an index below the `table.len()` of the cache that issued it.
         let entry = unsafe { self.table.get_unchecked(slot.0) };
 
         if entry.player != board.player().bits() || entry.opponent != board.opponent().bits() {
@@ -150,6 +151,35 @@ impl<K> EndGameCache<K> {
     #[cfg(test)]
     pub fn clear(&mut self) {
         self.table.fill(RawEntry::EMPTY);
+    }
+}
+
+impl EndGameCache<Deep> {
+    /// Computes a depth-partitioned slot for a deep endgame position.
+    ///
+    /// Partitions the backing table into two disjoint regions whenever it
+    /// holds at least four entries:
+    /// - `[0, len - len / 4)` (75%) for `n_empties <= split_empties`
+    /// - `[len - len / 4, len)` (25%) for `n_empties > split_empties`
+    #[inline(always)]
+    pub fn slot_for_empties(
+        &self,
+        key: u64,
+        n_empties: u32,
+        split_empties: u32,
+    ) -> CacheSlot<Deep> {
+        let len = self.table.len();
+        let high_len = len >> 2;
+        let low_len = len - high_len;
+        let (base, region_len) = if n_empties <= split_empties || high_len == 0 {
+            (0, low_len)
+        } else {
+            (low_len, high_len)
+        };
+        CacheSlot(
+            base + crate::util::mul_hi64(key, region_len as u64) as usize,
+            PhantomData,
+        )
     }
 }
 
@@ -415,6 +445,69 @@ mod tests {
         assert_eq!(
             cache.probe(cache_idx, &board, DiscScore::new(-65)),
             Some(DiscScore::new(-64))
+        );
+    }
+
+    #[test]
+    fn slot_for_empties_partitions_deep_cache_disjointly_and_in_bounds() {
+        let split = 10;
+        let keys = [
+            0u64,
+            1,
+            u64::MAX,
+            u64::MAX - 1,
+            0x0123_4567_89AB_CDEF,
+            0xFEDC_BA98_7654_3210,
+            0x8000_0000_0000_0000,
+            0x7FFF_FFFF_FFFF_FFFF,
+        ];
+
+        for len in [1usize, 2, 3, 4, 5, 7, 8, 15, 16, 1024] {
+            let cache = EndGameCache::<Deep>::new(len * size_of::<RawEntry>());
+            let high_len = len >> 2;
+            let low_len = len - high_len;
+
+            for &key in &keys {
+                for empties in [7, 10, 11, 12] {
+                    let slot = cache.slot_for_empties(key, empties, split);
+                    assert!(slot.0 < len, "slot {} out of bounds for len={len}", slot.0);
+                    if high_len > 0 {
+                        if empties <= split {
+                            assert!(
+                                slot.0 < low_len,
+                                "low empties={empties} mapped to {} >= {low_len} (len={len})",
+                                slot.0
+                            );
+                        } else {
+                            assert!(
+                                slot.0 >= low_len,
+                                "high empties={empties} mapped to {} < {low_len} (len={len})",
+                                slot.0
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slot_for_empties_isolates_boundary_entries_from_shallower_writes() {
+        let split = 10;
+        let mut cache = EndGameCache::<Deep>::new(4 * size_of::<RawEntry>());
+        let high_board = make_board(0x0000_0008_1000_0000, 0x0000_0010_0800_0000);
+        let high_slot = cache.slot_for_empties(high_board.hash(), 12, split);
+        cache.store(high_slot, &high_board, DiscScore::new(5), DiscScore::new(6));
+
+        for i in 1u64..=64 {
+            let low_board = make_board(i, i << 32);
+            let low_slot = cache.slot_for_empties(low_board.hash(), 7, split);
+            cache.store(low_slot, &low_board, DiscScore::new(-4), DiscScore::new(-4));
+        }
+
+        assert_eq!(
+            cache.probe(high_slot, &high_board, DiscScore::new(5)),
+            Some(DiscScore::new(6))
         );
     }
 }
