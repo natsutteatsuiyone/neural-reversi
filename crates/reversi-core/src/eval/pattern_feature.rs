@@ -104,6 +104,312 @@ impl PatternFeature {
         Self { data }
     }
 
+    /// Computes the current player's pattern feature directly from `board`.
+    #[inline(always)]
+    pub fn from_board(board: &Board) -> Self {
+        cfg_select! {
+            all(target_arch = "x86_64", target_feature = "avx512bw") => unsafe {
+                Self::from_board_avx512(board)
+            },
+            all(target_arch = "x86_64", target_feature = "avx2") => unsafe {
+                Self::from_board_avx2(board)
+            },
+            all(target_arch = "aarch64", target_feature = "neon") => unsafe {
+                Self::from_board_neon(board)
+            },
+            _ => Self::from_board_scalar(board),
+        }
+    }
+
+    /// Computes both perspectives' pattern features (`player`, `opponent`)
+    /// from `board`, sharing the bitboard chunk-sum lookups across both sides.
+    #[inline(always)]
+    fn pair_from_board(board: &Board) -> (Self, Self) {
+        cfg_select! {
+            all(target_arch = "x86_64", target_feature = "avx512bw") => unsafe {
+                Self::pair_from_board_avx512(board)
+            },
+            all(target_arch = "x86_64", target_feature = "avx2") => unsafe {
+                Self::pair_from_board_avx2(board)
+            },
+            all(target_arch = "aarch64", target_feature = "neon") => unsafe {
+                Self::pair_from_board_neon(board)
+            },
+            _ => Self::pair_from_board_scalar(board),
+        }
+    }
+
+    /// Computes the current player's pattern feature using the scalar fallback.
+    #[allow(dead_code)]
+    fn from_board_scalar(board: &Board) -> Self {
+        let mut feature = Self::new();
+        for (i, f2x) in EVAL_F2X.iter().enumerate() {
+            for &sq in &f2x.squares[..f2x.n_square] {
+                feature.data[i] = feature.data[i] * 3 + get_square_color(board, sq);
+            }
+        }
+        feature
+    }
+
+    /// Computes both perspectives' pattern features using the scalar fallback.
+    #[allow(dead_code)]
+    fn pair_from_board_scalar(board: &Board) -> (Self, Self) {
+        let o_board = board.switch_players();
+        let mut p_feature = Self::new();
+        let mut o_feature = Self::new();
+        for (i, f2x) in EVAL_F2X.iter().enumerate() {
+            for &sq in &f2x.squares[..f2x.n_square] {
+                p_feature.data[i] = p_feature.data[i] * 3 + get_square_color(board, sq);
+                o_feature.data[i] = o_feature.data[i] * 3 + get_square_color(&o_board, sq);
+            }
+        }
+        (p_feature, o_feature)
+    }
+
+    /// Sums the base-3 place values of all set squares in `bits` using AVX-512BW.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[target_feature(enable = "avx512bw")]
+    #[inline]
+    fn sum_u16_avx512(bits: u64) -> std::arch::x86_64::__m512i {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let sum_table = EVAL_FEATURE_U16_SUM.as_ptr().cast::<PatternFeature>();
+            let load = |i: usize| {
+                let mask = ((bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize;
+                _mm512_load_si512((&*sum_table.add(i * FLIP_U16_VALUES + mask)).as_m512_ptr())
+            };
+            let s0 = load(0);
+            let s1 = load(1);
+            let s2 = load(2);
+            let s3 = load(3);
+            _mm512_add_epi16(_mm512_add_epi16(s0, s1), _mm512_add_epi16(s2, s3))
+        }
+    }
+
+    /// Computes the current player's pattern feature using AVX-512BW.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[target_feature(enable = "avx512bw")]
+    fn from_board_avx512(board: &Board) -> Self {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let all_empty = _mm512_load_si512(ALL_EMPTY_FEATURE.as_m512_ptr());
+            let sum_p = Self::sum_u16_avx512(board.player().bits());
+            let sum_o = Self::sum_u16_avx512(board.opponent().bits());
+            let two_p_plus_o = _mm512_add_epi16(_mm512_add_epi16(sum_p, sum_p), sum_o);
+
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            _mm512_store_si512(
+                out.as_mut_ptr().cast::<__m512i>(),
+                _mm512_sub_epi16(all_empty, two_p_plus_o),
+            );
+            out.assume_init()
+        }
+    }
+
+    /// Computes both perspectives' pattern features using AVX-512BW.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[target_feature(enable = "avx512bw")]
+    fn pair_from_board_avx512(board: &Board) -> (Self, Self) {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let all_empty = _mm512_load_si512(ALL_EMPTY_FEATURE.as_m512_ptr());
+            let sum_p = Self::sum_u16_avx512(board.player().bits());
+            let sum_o = Self::sum_u16_avx512(board.opponent().bits());
+            let common = _mm512_sub_epi16(all_empty, _mm512_add_epi16(sum_p, sum_o));
+
+            let mut p_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let mut o_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            _mm512_store_si512(
+                p_out.as_mut_ptr().cast::<__m512i>(),
+                _mm512_sub_epi16(common, sum_p),
+            );
+            _mm512_store_si512(
+                o_out.as_mut_ptr().cast::<__m512i>(),
+                _mm512_sub_epi16(common, sum_o),
+            );
+            (p_out.assume_init(), o_out.assume_init())
+        }
+    }
+
+    /// Sums the base-3 place values of all set squares in `bits` using AVX2.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[target_feature(enable = "avx2")]
+    #[allow(dead_code)]
+    #[inline]
+    fn sum_u16_avx2(bits: u64) -> (std::arch::x86_64::__m256i, std::arch::x86_64::__m256i) {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let sum_table = EVAL_FEATURE_U16_SUM.as_ptr().cast::<PatternFeature>();
+            let load = |i: usize| {
+                let mask = ((bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize;
+                (&*sum_table.add(i * FLIP_U16_VALUES + mask)).as_m256_ptr()
+            };
+            let s0 = load(0);
+            let s1 = load(1);
+            let s2 = load(2);
+            let s3 = load(3);
+
+            let sum0 = _mm256_add_epi16(
+                _mm256_add_epi16(_mm256_load_si256(s0), _mm256_load_si256(s1)),
+                _mm256_add_epi16(_mm256_load_si256(s2), _mm256_load_si256(s3)),
+            );
+            let sum1 = _mm256_add_epi16(
+                _mm256_add_epi16(_mm256_load_si256(s0.add(1)), _mm256_load_si256(s1.add(1))),
+                _mm256_add_epi16(_mm256_load_si256(s2.add(1)), _mm256_load_si256(s3.add(1))),
+            );
+            (sum0, sum1)
+        }
+    }
+
+    /// Computes the current player's pattern feature using AVX2.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[target_feature(enable = "avx2")]
+    #[allow(dead_code)]
+    fn from_board_avx2(board: &Board) -> Self {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let all_empty_ptr = ALL_EMPTY_FEATURE.as_m256_ptr();
+            let all_empty0 = _mm256_load_si256(all_empty_ptr);
+            let all_empty1 = _mm256_load_si256(all_empty_ptr.add(1));
+
+            let (sum_p0, sum_p1) = Self::sum_u16_avx2(board.player().bits());
+            let (sum_o0, sum_o1) = Self::sum_u16_avx2(board.opponent().bits());
+
+            let delta0 = _mm256_add_epi16(_mm256_add_epi16(sum_p0, sum_p0), sum_o0);
+            let delta1 = _mm256_add_epi16(_mm256_add_epi16(sum_p1, sum_p1), sum_o1);
+
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let out_ptr = out.as_mut_ptr().cast::<__m256i>();
+            _mm256_store_si256(out_ptr, _mm256_sub_epi16(all_empty0, delta0));
+            _mm256_store_si256(out_ptr.add(1), _mm256_sub_epi16(all_empty1, delta1));
+            out.assume_init()
+        }
+    }
+
+    /// Computes both perspectives' pattern features using AVX2.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[target_feature(enable = "avx2")]
+    #[allow(dead_code)]
+    fn pair_from_board_avx2(board: &Board) -> (Self, Self) {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let all_empty_ptr = ALL_EMPTY_FEATURE.as_m256_ptr();
+            let all_empty0 = _mm256_load_si256(all_empty_ptr);
+            let all_empty1 = _mm256_load_si256(all_empty_ptr.add(1));
+
+            let (sum_p0, sum_p1) = Self::sum_u16_avx2(board.player().bits());
+            let (sum_o0, sum_o1) = Self::sum_u16_avx2(board.opponent().bits());
+
+            let common0 = _mm256_sub_epi16(all_empty0, _mm256_add_epi16(sum_p0, sum_o0));
+            let common1 = _mm256_sub_epi16(all_empty1, _mm256_add_epi16(sum_p1, sum_o1));
+
+            let mut p_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let mut o_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let p_ptr = p_out.as_mut_ptr().cast::<__m256i>();
+            let o_ptr = o_out.as_mut_ptr().cast::<__m256i>();
+            _mm256_store_si256(p_ptr, _mm256_sub_epi16(common0, sum_p0));
+            _mm256_store_si256(p_ptr.add(1), _mm256_sub_epi16(common1, sum_p1));
+            _mm256_store_si256(o_ptr, _mm256_sub_epi16(common0, sum_o0));
+            _mm256_store_si256(o_ptr.add(1), _mm256_sub_epi16(common1, sum_o1));
+            (p_out.assume_init(), o_out.assume_init())
+        }
+    }
+
+    /// Sums the base-3 place values of all set squares in `bits` using ARM NEON.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn sum_u16_neon(bits: u64) -> [std::arch::aarch64::int16x8_t; 4] {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let load = |i: usize| {
+                EVAL_FEATURE_U16_SUM
+                    .get_unchecked(i)
+                    .get_unchecked(((bits >> (i * FLIP_U16_BITS)) & FLIP_U16_MASK) as usize)
+                    .as_neon_ptr()
+            };
+            let s0 = load(0);
+            let s1 = load(1);
+            let s2 = load(2);
+            let s3 = load(3);
+
+            [
+                vaddq_s16(
+                    vaddq_s16(vld1q_s16(s0), vld1q_s16(s1)),
+                    vaddq_s16(vld1q_s16(s2), vld1q_s16(s3)),
+                ),
+                vaddq_s16(
+                    vaddq_s16(vld1q_s16(s0.add(8)), vld1q_s16(s1.add(8))),
+                    vaddq_s16(vld1q_s16(s2.add(8)), vld1q_s16(s3.add(8))),
+                ),
+                vaddq_s16(
+                    vaddq_s16(vld1q_s16(s0.add(16)), vld1q_s16(s1.add(16))),
+                    vaddq_s16(vld1q_s16(s2.add(16)), vld1q_s16(s3.add(16))),
+                ),
+                vaddq_s16(
+                    vaddq_s16(vld1q_s16(s0.add(24)), vld1q_s16(s1.add(24))),
+                    vaddq_s16(vld1q_s16(s2.add(24)), vld1q_s16(s3.add(24))),
+                ),
+            ]
+        }
+    }
+
+    /// Computes the current player's pattern feature using ARM NEON.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon")]
+    fn from_board_neon(board: &Board) -> Self {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let all_empty_ptr = ALL_EMPTY_FEATURE.as_neon_ptr();
+            let sum_p = Self::sum_u16_neon(board.player().bits());
+            let sum_o = Self::sum_u16_neon(board.opponent().bits());
+
+            let mut out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let out_ptr = out.as_mut_ptr().cast::<i16>();
+            for k in 0..4 {
+                let offset = k * 8;
+                let all_empty = vld1q_s16(all_empty_ptr.add(offset));
+                let delta = vaddq_s16(vaddq_s16(sum_p[k], sum_p[k]), sum_o[k]);
+                vst1q_s16(out_ptr.add(offset), vsubq_s16(all_empty, delta));
+            }
+            out.assume_init()
+        }
+    }
+
+    /// Computes both perspectives' pattern features using ARM NEON.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon")]
+    fn pair_from_board_neon(board: &Board) -> (Self, Self) {
+        use std::arch::aarch64::*;
+
+        unsafe {
+            let all_empty_ptr = ALL_EMPTY_FEATURE.as_neon_ptr();
+            let sum_p = Self::sum_u16_neon(board.player().bits());
+            let sum_o = Self::sum_u16_neon(board.opponent().bits());
+
+            let mut p_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let mut o_out = std::mem::MaybeUninit::<PatternFeature>::uninit();
+            let p_ptr = p_out.as_mut_ptr().cast::<i16>();
+            let o_ptr = o_out.as_mut_ptr().cast::<i16>();
+            for k in 0..4 {
+                let offset = k * 8;
+                let all_empty = vld1q_s16(all_empty_ptr.add(offset));
+                let common = vsubq_s16(all_empty, vaddq_s16(sum_p[k], sum_o[k]));
+                vst1q_s16(p_ptr.add(offset), vsubq_s16(common, sum_p[k]));
+                vst1q_s16(o_ptr.add(offset), vsubq_s16(common, sum_o[k]));
+            }
+            (p_out.assume_init(), o_out.assume_init())
+        }
+    }
+
     #[cfg(test)]
     #[inline(always)]
     pub(super) fn row(&self, index: usize) -> usize {
@@ -238,6 +544,18 @@ const PATTERN_FEATURE_SIZES: [u16; NUM_PATTERN_FEATURES] = {
         i += 1;
     }
     sizes
+};
+
+/// Pattern feature values for an all-empty board (`3^n - 1` per pattern).
+#[allow(dead_code)]
+const ALL_EMPTY_FEATURE: PatternFeature = {
+    let mut data = [0u16; FEATURE_VECTOR_SIZE];
+    let mut i = 0;
+    while i < NUM_PATTERN_FEATURES {
+        data[i] = PATTERN_FEATURE_SIZES[i] - 1;
+        i += 1;
+    }
+    PatternFeature::from_array(data)
 };
 
 /// Computes the total number of input features across all patterns.
@@ -473,16 +791,9 @@ impl PatternFeatures {
     /// Creates new pattern features from the given board position.
     pub fn new(board: &Board, ply: usize) -> Self {
         let mut pattern_features = Self::zeroed();
-
-        let o_board = board.switch_players();
-        let p_feature = &mut pattern_features.p_features[ply].data;
-        let o_feature = &mut pattern_features.o_features[ply].data;
-        for (i, f2x) in EVAL_F2X.iter().enumerate() {
-            for &sq in &f2x.squares[..f2x.n_square] {
-                p_feature[i] = p_feature[i] * 3 + get_square_color(board, sq);
-                o_feature[i] = o_feature[i] * 3 + get_square_color(&o_board, sq);
-            }
-        }
+        let (p_feature, o_feature) = PatternFeature::pair_from_board(board);
+        pattern_features.p_features[ply] = p_feature;
+        pattern_features.o_features[ply] = o_feature;
         pattern_features
     }
 
@@ -1022,6 +1333,7 @@ impl PatternFeatures {
 }
 
 /// Returns the ternary color of a square: 0 = player, 1 = opponent, 2 = empty.
+#[allow(dead_code)]
 #[inline]
 fn get_square_color(board: &Board, sq: Square) -> u16 {
     if board.player().contains(sq) {
@@ -1512,6 +1824,80 @@ mod tests {
                 "active child_feature mismatch for {}",
                 case.label
             );
+        }
+    }
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn sample_boards() -> Vec<Board> {
+        let mut boards = vec![
+            Board::from_bitboards(0, 0),
+            Board::new(),
+            Board::from_bitboards(u64::MAX, 0),
+            Board::from_bitboards(0, u64::MAX),
+            Board::from_bitboards(0xAAAA_AAAA_AAAA_AAAA, 0x5555_5555_5555_5555),
+            Board::from_bitboards(0x5555_5555_5555_5555, 0xAAAA_AAAA_AAAA_AAAA),
+        ];
+        for case in update_cases() {
+            boards.push(case.board);
+            boards.push(rebuilt_board_after(case));
+        }
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..100 {
+            let a = next_u64(&mut state);
+            let b = next_u64(&mut state);
+            let player = a & b;
+            let opponent = a & !b;
+            boards.push(Board::from_bitboards(player, opponent));
+        }
+        boards
+    }
+
+    #[test]
+    fn from_board_and_new_match_scalar_reference_across_positions() {
+        for (i, board) in sample_boards().into_iter().enumerate() {
+            let label = format!("sample board {i}");
+            let expected_p = PatternFeature::from_board_scalar(&board);
+            let (pair_scalar_p, pair_scalar_o) = PatternFeature::pair_from_board_scalar(&board);
+            assert_pattern_feature_eq(&label, "scalar p", &expected_p, &pair_scalar_p);
+
+            let active_p = PatternFeature::from_board(&board);
+            assert_pattern_feature_eq(&label, "from_board", &expected_p, &active_p);
+
+            let ply = i % MAX_PLY;
+            let active_pair = PatternFeatures::new(&board, ply);
+            assert_pattern_feature_eq(&label, "new p", &pair_scalar_p, active_pair.p_feature(ply));
+            assert_pattern_feature_eq(&label, "new o", &pair_scalar_o, active_pair.o_feature(ply));
+
+            for (idx, feature) in EVAL_F2X.iter().enumerate() {
+                assert_eq!(
+                    active_p[idx],
+                    reference_pattern_value(&board, feature),
+                    "{label} ref[{idx}]"
+                );
+            }
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[test]
+    fn avx2_from_board_and_pair_match_scalar() {
+        for (i, board) in sample_boards().into_iter().enumerate() {
+            let label = format!("avx2 sample board {i}");
+            let (expected_p, expected_o) = PatternFeature::pair_from_board_scalar(&board);
+
+            let actual_single = unsafe { PatternFeature::from_board_avx2(&board) };
+            let (actual_p, actual_o) = unsafe { PatternFeature::pair_from_board_avx2(&board) };
+
+            assert_pattern_feature_eq(&label, "from_board_avx2", &expected_p, &actual_single);
+            assert_pattern_feature_eq(&label, "pair_avx2 p", &expected_p, &actual_p);
+            assert_pattern_feature_eq(&label, "pair_avx2 o", &expected_o, &actual_o);
         }
     }
 }

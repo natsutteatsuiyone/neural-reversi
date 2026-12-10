@@ -31,15 +31,15 @@ const PRESORTED: [Square; 64] = [
     Square::D4, Square::E4, Square::D5, Square::E5,
 ];
 
-/// Position of each square in [`PRESORTED`].
-const PRESORTED_INDEX: [u8; 64] = {
-    let mut index = [0; 64];
+/// Bit mask of each square's position in [`PRESORTED`].
+const PRESORTED_BIT: [u64; 64] = {
+    let mut bits = [0; 64];
     let mut i = 0;
     while i < 64 {
-        index[PRESORTED[i] as usize] = i as u8;
+        bits[PRESORTED[i] as usize] = 1 << i;
         i += 1;
     }
-    index
+    bits
 };
 
 /// Empty squares of a position, passed by value down the endgame search.
@@ -56,7 +56,7 @@ impl Empties {
         let empties = board.empty_squares();
         let mut presorted = 0;
         for sq in empties.iter() {
-            presorted |= 1 << PRESORTED_INDEX[sq.index()];
+            presorted |= PRESORTED_BIT[sq.index()];
         }
         Self {
             presorted,
@@ -75,7 +75,7 @@ impl Empties {
     /// `sq` must be empty.
     #[inline(always)]
     pub fn without(self, sq: Square) -> Self {
-        let bit = 1 << PRESORTED_INDEX[sq.index()];
+        let bit = PRESORTED_BIT[sq.index()];
         debug_assert!(self.presorted & bit != 0, "Square {sq:?} is not empty");
         Self {
             presorted: self.presorted ^ bit,
@@ -137,9 +137,10 @@ mod tests {
     #[test]
     fn presorted_lists_every_square_once() {
         let mut seen = [false; 64];
-        for sq in PRESORTED {
+        for (i, sq) in PRESORTED.into_iter().enumerate() {
             assert!(!seen[sq.index()], "Duplicate square in PRESORTED: {sq:?}");
             seen[sq.index()] = true;
+            assert_eq!(PRESORTED_BIT[sq.index()], 1u64 << i, "{sq:?}");
         }
     }
 

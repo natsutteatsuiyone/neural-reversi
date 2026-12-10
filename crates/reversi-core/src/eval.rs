@@ -23,7 +23,7 @@ use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::eval::eval_cache::EvalCache;
 use crate::eval::network_small::ENDGAME_START_PLY;
-use crate::eval::pattern_feature::{PatternFeature, PatternFeatures};
+use crate::eval::pattern_feature::PatternFeature;
 use crate::score::Score;
 
 /// Filename for the main neural network weights (NRW1 format).
@@ -139,13 +139,12 @@ impl Eval {
         }
 
         let ply = INITIAL_EMPTY_COUNT - n_empties;
-        let pattern_features = PatternFeatures::new(board, ply);
-        let feature = pattern_features.p_feature(ply);
+        let feature = PatternFeature::from_board(board);
 
         if eval_mode.uses_main_network(ply) {
-            self.network.evaluate(feature, ply)
+            self.network.evaluate(&feature, ply)
         } else {
-            self.network_sm.evaluate(feature, ply)
+            self.network_sm.evaluate(&feature, ply)
         }
     }
 
@@ -207,6 +206,7 @@ fn load_weights<T>(path: &Path, load: fn(&Path) -> io::Result<T>) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::pattern_feature::PatternFeatures;
     use crate::square::Square;
 
     #[test]
