@@ -53,7 +53,12 @@ pub const ENDGAME_LEVELS: [Selectivity; 4] = {
 };
 
 /// Base tail multipliers at 20 empties for Level1 (`73%`) through Level4 (`99%`).
-const TAIL_LEVELS: [f64; 4] = [1.25, 1.96, 2.96, 4.45];
+///
+/// Level4 is set above its 99% calibration point (4.45). The exact solve
+/// reuses nearly all of Level4's work, so a stricter Level4 costs the exact
+/// solve almost nothing; 5.0 minimizes the expected error of the returned
+/// result over log-uniform time budgets.
+const TAIL_LEVELS: [f64; 4] = [1.25, 1.96, 2.96, 5.0];
 
 /// Relative increase of the tail multiplier per additional empty square.
 const TAIL_EMPTY_SLOPE: f64 = 0.045;

@@ -219,8 +219,9 @@ models are refitted.
 
 `TAIL_LEVELS`, `TAIL_EMPTY_SLOPE`, and `TAIL_PARITY_BUMP` in `endgame.rs` are
 calibrated so that each level's root score is exact with its stated probability
-(73%, 86%, 95%, 99%). A refit changes the scale of `sigma0`, so recheck the
-schedule after each refit. To check a schedule:
+(73%, 86%, 95%, 99%). Level4 is the exception: it is deliberately stricter than
+its 99% point (see `TAIL_LEVELS`). A refit changes the scale of `sigma0`, so
+recheck the schedule after each refit. To check a schedule:
 
 1. Export positions with `endgame-holdout`.
 2. Label them once with a full `search-test --solve-reference` run. Its `Score`
