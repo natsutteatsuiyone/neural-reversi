@@ -9,7 +9,6 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
-use crate::eval::Eval;
 use crate::flip;
 use crate::move_list::MoveList;
 use crate::probcut;
@@ -524,15 +523,17 @@ pub fn evaluate_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, bet
 
 /// Evaluates a leaf node position using the neural network.
 ///
-/// Selects the network via [`Eval::should_use_main_network`]; only main-network
-/// evaluations go through the eval cache and the search's corrections.
+/// Selects the network via
+/// [`EvalMode::uses_main_network`](crate::eval::EvalMode::uses_main_network);
+/// only main-network evaluations go through the eval cache and the search's
+/// corrections.
 #[inline(always)]
 pub fn evaluate(ctx: &SearchContext, board: &Board) -> Score {
     if ctx.ply() == INITIAL_EMPTY_COUNT {
         return board.final_score();
     }
 
-    if Eval::should_use_main_network(ctx.eval_mode, ctx.ply()) {
+    if ctx.eval_mode.uses_main_network(ctx.ply()) {
         ctx.evaluate_main_with_key(board, board.hash())
     } else {
         ctx.eval.evaluate_small(ctx.pattern_feature(), ctx.ply())
@@ -544,6 +545,7 @@ mod schedule_tests {
     use super::*;
     use std::sync::Arc;
 
+    use crate::eval::Eval;
     use crate::player_color::PlayerColor;
     use crate::score::DiscScore;
     use crate::search::RootPhase;

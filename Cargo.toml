@@ -28,7 +28,6 @@ num-format = "0.4"
 rand = "0.10"
 reversi-core = { path = "crates/reversi-core" }
 windows-sys = "0.61"
-zstd = "0.14"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -56,15 +55,6 @@ lto = "thin"
 
 [profile.dev]
 debug = "line-tables-only"
-
-[profile.dev.package.zstd-sys]
-opt-level = 3
-
-[profile.dev.package.zstd-safe]
-opt-level = 3
-
-[profile.dev.package.zstd]
-opt-level = 3
 
 [profile.dev.package.rapidhash]
 opt-level = 3

@@ -4,26 +4,33 @@
 //! - Main network: General-purpose network for all positions
 //! - Small network: Optimized for endgame (ply >= 30 only)
 
+pub(crate) mod eval_cache;
+mod feature_transformer;
+mod network;
+mod network_small;
+mod nrw1;
+pub mod pattern_feature;
+mod util;
+
+pub use network::Network;
+pub use network_small::NetworkSmall;
+
 use std::env;
 use std::io;
 use std::path::Path;
 
-use eval_cache::EvalCache;
-pub use network::Network;
-pub use network_small::NetworkSmall;
-
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
+use crate::eval::eval_cache::EvalCache;
+use crate::eval::network_small::ENDGAME_START_PLY;
+use crate::eval::pattern_feature::{PatternFeature, PatternFeatures};
 use crate::score::Score;
 
-use self::network_small::ENDGAME_START_PLY;
-use self::pattern_feature::PatternFeature;
+/// Filename for the main neural network weights (NRW1 format).
+pub const EVAL_FILE_NAME: &str = eval_weights::MAIN_FILE_NAME;
 
-pub(crate) mod eval_cache;
-mod network;
-mod network_small;
-pub mod pattern_feature;
-mod util;
+/// Filename for the small neural network weights (NRW1 format).
+pub const EVAL_SM_FILE_NAME: &str = eval_weights::SMALL_FILE_NAME;
 
 /// Log2 of the number of evaluation cache entries.
 const EVAL_CACHE_SIZE_LOG2: u32 = 18;
@@ -37,11 +44,14 @@ pub enum EvalMode {
     Small,
 }
 
-/// Filename for the main neural network weights (zstd compressed).
-pub const EVAL_FILE_NAME: &str = eval_weights::MAIN_FILE_NAME;
-
-/// Filename for the small neural network weights (zstd compressed).
-pub const EVAL_SM_FILE_NAME: &str = eval_weights::SMALL_FILE_NAME;
+impl EvalMode {
+    /// Returns whether the main network (and thus the eval cache) evaluates
+    /// positions at `ply` in this mode.
+    #[inline(always)]
+    pub(crate) fn uses_main_network(self, ply: usize) -> bool {
+        self == EvalMode::Main || ply < ENDGAME_START_PLY
+    }
+}
 
 /// A position evaluator backed by dual neural networks.
 pub struct Eval {
@@ -51,31 +61,6 @@ pub struct Eval {
     network_sm: NetworkSmall,
     /// Evaluation cache to avoid redundant neural network computation.
     cache: EvalCache,
-}
-
-fn missing_weights_error(path: &Path) -> io::Error {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("weights file");
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        format!(
-            "Missing weights \"{name}\".\nExpected to find the file at: {path}.",
-            path = path.display(),
-        ),
-    )
-}
-
-/// Loads weights from `path`, naming the file in any error.
-fn load_weights<T>(path: &Path, load: fn(&Path) -> io::Result<T>) -> io::Result<T> {
-    load(path).map_err(|err| match err.kind() {
-        io::ErrorKind::NotFound => missing_weights_error(path),
-        kind => io::Error::new(
-            kind,
-            format!("Cannot load weights \"{}\": {err}", path.display()),
-        ),
-    })
 }
 
 impl Eval {
@@ -121,35 +106,22 @@ impl Eval {
         })
     }
 
-    /// Returns whether the main network (and thus the eval cache) is used
-    /// for the given `(eval_mode, ply)` pair.
-    #[inline(always)]
-    pub(crate) fn should_use_main_network(eval_mode: EvalMode, ply: usize) -> bool {
-        eval_mode == EvalMode::Main || ply < ENDGAME_START_PLY
-    }
-
     /// Evaluates the position with the main network and cache.
     ///
-    /// `feature` must be the side to move's pattern feature for `board` at `ply`,
-    /// and `key` must be `board.hash()` — precomputed so callers can
+    /// `feature` must be the side to move's pattern feature at `ply`, and
+    /// `key` the hash of the same board — precomputed so callers can
     /// [`prefetch`](Self::prefetch) the cache line first.
-    /// Intended for the main-network path — see [`should_use_main_network`](Self::should_use_main_network).
+    /// Intended for the main-network path — see [`EvalMode::uses_main_network`].
     #[inline(always)]
-    pub(crate) fn evaluate_main(
-        &self,
-        feature: &PatternFeature,
-        board: &Board,
-        ply: usize,
-        key: u64,
-    ) -> Score {
+    pub(crate) fn evaluate_main(&self, feature: &PatternFeature, ply: usize, key: u64) -> Score {
         self.cache
-            .get_or_insert_with(key, || self.network.evaluate(board, feature, ply))
+            .get_or_insert_with(key, || self.network.evaluate(feature, ply))
     }
 
     /// Evaluates the position with the small network (no cache).
     ///
     /// `feature` must be the side to move's pattern feature at `ply`.
-    /// Intended for the small-network path — see [`should_use_main_network`](Self::should_use_main_network).
+    /// Intended for the small-network path — see [`EvalMode::uses_main_network`].
     #[inline(always)]
     pub(crate) fn evaluate_small(&self, feature: &PatternFeature, ply: usize) -> Score {
         self.network_sm.evaluate(feature, ply)
@@ -167,11 +139,11 @@ impl Eval {
         }
 
         let ply = INITIAL_EMPTY_COUNT - n_empties;
-        let pattern_features = pattern_feature::PatternFeatures::new(board, ply);
+        let pattern_features = PatternFeatures::new(board, ply);
         let feature = pattern_features.p_feature(ply);
 
-        if Self::should_use_main_network(eval_mode, ply) {
-            self.network.evaluate(board, feature, ply)
+        if eval_mode.uses_main_network(ply) {
+            self.network.evaluate(feature, ply)
         } else {
             self.network_sm.evaluate(feature, ply)
         }
@@ -182,7 +154,7 @@ impl Eval {
     /// Issue this between `make_move` and `evaluate` so the load overlaps
     /// with intervening SIMD work (e.g. pattern-feature updates). Only
     /// useful when the next eval call will probe the cache — see
-    /// [`should_use_main_network`](Self::should_use_main_network).
+    /// [`EvalMode::uses_main_network`].
     #[inline(always)]
     pub(crate) fn prefetch(&self, key: u64) {
         self.cache.prefetch(key);
@@ -192,6 +164,7 @@ impl Eval {
     pub fn clear_cache(&self) {
         self.cache.clear();
     }
+
     #[cfg(test)]
     pub(crate) fn shared_for_tests() -> std::sync::Arc<Self> {
         use std::sync::{Arc, OnceLock};
@@ -206,11 +179,35 @@ impl Eval {
     }
 }
 
+fn missing_weights_error(path: &Path) -> io::Error {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("weights file");
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!(
+            "Missing weights \"{name}\".\nExpected to find the file at: {path}.",
+            path = path.display(),
+        ),
+    )
+}
+
+/// Loads weights from `path`, naming the file in any error.
+fn load_weights<T>(path: &Path, load: fn(&Path) -> io::Result<T>) -> io::Result<T> {
+    load(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => missing_weights_error(path),
+        kind => io::Error::new(
+            kind,
+            format!("Cannot load weights \"{}\": {err}", path.display()),
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Board;
-    use std::path::Path;
+    use crate::square::Square;
 
     #[test]
     fn main_mode_uses_the_main_network_at_every_ply() {
@@ -223,7 +220,7 @@ mod tests {
             59,
         ] {
             assert!(
-                Eval::should_use_main_network(EvalMode::Main, ply),
+                EvalMode::Main.uses_main_network(ply),
                 "Main mode must use the main network at ply {ply}"
             );
         }
@@ -231,20 +228,11 @@ mod tests {
 
     #[test]
     fn small_mode_switches_networks_at_the_endgame_boundary() {
-        assert!(Eval::should_use_main_network(EvalMode::Small, 0));
-        assert!(Eval::should_use_main_network(
-            EvalMode::Small,
-            ENDGAME_START_PLY - 1
-        ));
-        assert!(!Eval::should_use_main_network(
-            EvalMode::Small,
-            ENDGAME_START_PLY
-        ));
-        assert!(!Eval::should_use_main_network(
-            EvalMode::Small,
-            ENDGAME_START_PLY + 1
-        ));
-        assert!(!Eval::should_use_main_network(EvalMode::Small, 59));
+        assert!(EvalMode::Small.uses_main_network(0));
+        assert!(EvalMode::Small.uses_main_network(ENDGAME_START_PLY - 1));
+        assert!(!EvalMode::Small.uses_main_network(ENDGAME_START_PLY));
+        assert!(!EvalMode::Small.uses_main_network(ENDGAME_START_PLY + 1));
+        assert!(!EvalMode::Small.uses_main_network(59));
     }
 
     #[test]
@@ -292,8 +280,6 @@ mod tests {
 
     #[test]
     fn evaluate_main_agrees_with_the_uncached_path() {
-        use crate::eval::pattern_feature::PatternFeatures;
-
         let eval = Eval::shared_for_tests();
         let board = Board::new();
         let ply = INITIAL_EMPTY_COUNT - board.empty_count() as usize;
@@ -304,19 +290,17 @@ mod tests {
         let expected = eval.evaluate_simple(&board, EvalMode::Main);
         let key = board.hash();
         assert_eq!(
-            eval.evaluate_main(feature.p_feature(ply), &board, ply, key),
+            eval.evaluate_main(feature.p_feature(ply), ply, key),
             expected
         );
         assert_eq!(
-            eval.evaluate_main(feature.p_feature(ply), &board, ply, key),
+            eval.evaluate_main(feature.p_feature(ply), ply, key),
             expected
         );
     }
 
     #[test]
     fn evaluate_simple_is_stable_across_interleaved_positions() {
-        use crate::square::Square;
-
         // The main network reuses a per-thread scratch buffer, so a
         // read-before-write would leak one position's leftover state into the
         // next. Interleaving two positions and re-checking each guards that.

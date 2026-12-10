@@ -47,7 +47,7 @@ assert_sq_matches_square!(
 );
 
 /// Maximum number of features that any single square can participate in.
-const MAX_FEATURES_PER_SQUARE: usize = 5;
+const MAX_FEATURES_PER_SQUARE: usize = 7;
 
 #[cfg(any(
     all(
@@ -104,6 +104,7 @@ impl PatternFeature {
         Self { data }
     }
 
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn row(&self, index: usize) -> usize {
         debug_assert!(
@@ -1047,7 +1048,13 @@ mod tests {
         let mut max_feature = PatternFeature::new();
         let zero_feature = PatternFeature::new();
         let mut start = 0;
-        for (i, squares) in [8; 20].into_iter().chain([9; 8]).chain([7; 4]).enumerate() {
+        for (i, squares) in [10; 12]
+            .into_iter()
+            .chain([9; 8])
+            .chain([8; 8])
+            .chain([7; 4])
+            .enumerate()
+        {
             let size = 3usize.pow(squares);
             assert_eq!(calc_pattern_size(i), size);
             assert_eq!(zero_feature.row(i), start);
@@ -1056,7 +1063,7 @@ mod tests {
             start += size;
         }
         assert_eq!(start, INPUT_FEATURE_DIMS);
-        assert_eq!(start, 297_432);
+        assert_eq!(start, 927_288);
     }
     use crate::flip;
 
@@ -1321,13 +1328,14 @@ mod tests {
         let features = PatternFeatures::new(&board, ply);
         let switched = board.switch_players();
 
+        // Pattern 0 is row 1 + X squares (B2, G2, both empty = 2 here).
         assert_eq!(
-            features.p_feature(ply)[8],
-            729 + 2 * 243 + 2 * 27 + 2 * 9 + 2 * 3 + 1
+            features.p_feature(ply)[0],
+            9 * (729 + 2 * 243 + 2 * 27 + 2 * 9 + 2 * 3 + 1) + 2 * 3 + 2
         );
         assert_eq!(
-            features.o_feature(ply)[8],
-            2187 + 2 * 243 + 81 + 2 * 27 + 2 * 9 + 2 * 3
+            features.o_feature(ply)[0],
+            9 * (2187 + 2 * 243 + 81 + 2 * 27 + 2 * 9 + 2 * 3) + 2 * 3 + 2
         );
 
         for (idx, feature) in EVAL_F2X.iter().enumerate() {

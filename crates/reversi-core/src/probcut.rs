@@ -8,11 +8,11 @@ mod midgame;
 #[cfg(feature = "probcut-trace")]
 pub use endgame::trace;
 pub use endgame::{
-    ENDGAME_LEVELS, ENDGAME_PROBCUT_SMALL_WEIGHTS, ENDGAME_PROBCUT_WEIGHTS, EndgameNodeFeatures,
-    EndgameWindow, NUM_MEAN_FEATURES, NUM_VOLATILITY_FEATURES, SCREEN_RATES,
-    SMALL_NETWORK_MAX_EMPTIES, VERIFY_DEPTH, VERIFY_FIT_T_MAX, VOLATILITY, VerifyModel,
-    endgame_fast_screen_floor, endgame_probcut_window, endgame_probcut_window_with_features,
-    endgame_tail_multiplier, uses_small_network, volatility,
+    ENDGAME_LEVELS, ENDGAME_PROBCUT_SMALL_WEIGHTS, EndgameNodeFeatures, EndgameWindow,
+    NUM_MEAN_FEATURES, NUM_VOLATILITY_FEATURES, SCREEN_RATES, SMALL_NETWORK_MAX_EMPTIES,
+    VERIFY_DEPTH, VERIFY_FIT_T_MAX, VOLATILITY, VerifyModel, endgame_fast_screen_floor,
+    endgame_probcut_window, endgame_probcut_window_with_features, endgame_tail_multiplier,
+    uses_small_network, volatility,
 };
 #[cfg(feature = "probcut-trace")]
 pub use midgame::trace as midgame_trace;

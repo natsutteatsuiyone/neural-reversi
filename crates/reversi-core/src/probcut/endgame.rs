@@ -367,22 +367,19 @@ pub mod trace {
     }
 }
 
-/// Main-network weights the endgame model was fitted against.
-pub const ENDGAME_PROBCUT_WEIGHTS: &str = "eval-e6bbc4f6.zst";
-
 /// Small-network weights the endgame model was fitted against.
-pub const ENDGAME_PROBCUT_SMALL_WEIGHTS: &str = "eval_sm-e6bbc4f6.zst";
+pub const ENDGAME_PROBCUT_SMALL_WEIGHTS: &str = "eval_sm-9c7b9796.nrw";
 
 /// Main-network depth-2 verification model (`empties > SMALL_NETWORK_MAX_EMPTIES`).
 const ENDGAME_VERIFY_MODEL: VerifyModel = VerifyModel {
-    mean: [-0.282390, 0.753321, 2.095497],
-    sigma0: 3.627704,
+    mean: [-0.963485, 0.563031, 2.333241],
+    sigma0: 3.407453,
 };
 
 /// Small-network depth-2 verification model (`empties <= SMALL_NETWORK_MAX_EMPTIES`).
 const ENDGAME_VERIFY_MODEL_SMALL: VerifyModel = VerifyModel {
-    mean: [-0.540768, 0.519558, 2.249948],
-    sigma0: 4.201199,
+    mean: [-0.619561, 0.800731, 2.900332],
+    sigma0: 4.203233,
 };
 
 /// Screen margins (`s2 − s0`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.
@@ -394,11 +391,6 @@ mod tests {
     use crate::board::Board;
     use crate::score::DiscScore;
     use crate::square::Square;
-
-    #[test]
-    fn model_was_fitted_for_the_engine_main_network() {
-        assert_eq!(ENDGAME_PROBCUT_WEIGHTS, crate::eval::EVAL_FILE_NAME);
-    }
 
     #[test]
     fn small_model_was_fitted_for_the_engine_small_network() {

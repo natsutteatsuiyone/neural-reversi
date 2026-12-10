@@ -1,49 +1,69 @@
-//! Main neural network for position evaluation.
+//! Main neural network for position evaluation (v7.0.0 NRW1).
+//!
+//! Architecture:
+//! - `input_tables`: 6 ten-ply `CompactD4PairTable` phase tables (64 B/row interleaved `shared` + `phased`)
+//! - `layer_stacks`: 60 per-ply stacks (`L1 64->16`, `L2 32->32`, `Out 160->1` with input skip)
 
-use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io;
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 use std::mem::MaybeUninit;
 use std::path::Path;
 
-use crate::board::Board;
-use crate::eval::network::input_layer::{
-    BASE_OUTPUT_DIMS, BaseInput, PA_OUTPUT_DIMS, PhaseAdaptiveInput,
-};
-use crate::eval::network::layer_stack::{
-    LayerStack, NUM_LAYER_STACKS, OUTPUT_WEIGHT_SCALE_BITS, load_layer_stacks,
-};
+use crate::eval::feature_transformer::CompactD4PairTable;
+use crate::eval::network::layer_stack::{LayerStack, NUM_LAYER_STACKS, load_layer_stacks};
+use crate::eval::nrw1::{D4OrbitCanon, NrwReader, d4_orbit_canon};
 use crate::eval::pattern_feature::PatternFeature;
-use crate::eval::util::{ceil_to_multiple, expect_end_of_weights};
+use crate::eval::util::ceil_to_multiple;
 use crate::score::Score;
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 use crate::util::align::Align64;
 
 mod activations;
-mod input_layer;
 mod layer_stack;
 mod linear_layer;
 mod output_layer;
 
-const L1_FEATURE_DIMS: usize = BASE_OUTPUT_DIMS + PA_OUTPUT_DIMS;
-const L1_INPUT_DIMS: usize = L1_FEATURE_DIMS + 1;
+const SHARED_OUTPUT_DIMS: usize = 32;
+const PHASED_OUTPUT_DIMS: usize = 32;
+const NUM_PHASED_INPUTS: usize = 6;
+const PHASED_INPUT_BUCKET_SIZE: usize = NUM_LAYER_STACKS / NUM_PHASED_INPUTS;
+
+const L1_INPUT_DIMS: usize = SHARED_OUTPUT_DIMS + PHASED_OUTPUT_DIMS;
 const L1_PADDED_INPUT_DIMS: usize = ceil_to_multiple(L1_INPUT_DIMS, 32);
 const L1_OUTPUT_DIMS: usize = 16;
+const L1_PADDED_OUTPUT_DIMS: usize = ceil_to_multiple(L1_OUTPUT_DIMS, 16);
 
 const L2_INPUT_DIMS: usize = L1_OUTPUT_DIMS * 2;
 const L2_PADDED_INPUT_DIMS: usize = ceil_to_multiple(L2_INPUT_DIMS, 32);
-const L2_OUTPUT_DIMS: usize = 64;
+const L2_OUTPUT_DIMS: usize = 32;
 const L2_PADDED_OUTPUT_DIMS: usize = ceil_to_multiple(L2_OUTPUT_DIMS, 32);
+const L2_ACT_DIMS: usize = L2_OUTPUT_DIMS * 2;
 
-const LO_INPUT_DIMS: usize = L2_OUTPUT_DIMS + L1_FEATURE_DIMS;
-const LO_PADDED_INPUT_DIMS: usize = ceil_to_multiple(LO_INPUT_DIMS, 32);
+const LO_INPUT_DIMS: usize = L2_INPUT_DIMS + L2_ACT_DIMS + L1_INPUT_DIMS;
 
-const PA_INPUT_START: usize = BASE_OUTPUT_DIMS;
-const MOBILITY_SCALE: u8 = 7;
+const _: () = assert!(SHARED_OUTPUT_DIMS == CompactD4PairTable::UNITS);
+const _: () = assert!(PHASED_OUTPUT_DIMS == CompactD4PairTable::UNITS);
+const _: () = assert!(L1_INPUT_DIMS == 64);
+const _: () = assert!(L1_INPUT_DIMS == L1_PADDED_INPUT_DIMS);
+const _: () = assert!(LO_INPUT_DIMS == 160);
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    not(target_feature = "dotprod")
+))]
+#[derive(Clone, Copy)]
+enum NeonTier {
+    I8mm,
+    DotProd,
+    Base,
+}
 
 /// Main neural network structure for position evaluation.
 pub struct Network {
-    base_input: BaseInput,
-    pa_input: PhaseAdaptiveInput,
+    input_tables: Box<[CompactD4PairTable; NUM_PHASED_INPUTS]>,
     layer_stacks: Box<[LayerStack; NUM_LAYER_STACKS]>,
+    d4_canon: &'static D4OrbitCanon,
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx512bw",
@@ -51,40 +71,47 @@ pub struct Network {
         not(target_feature = "avx512vnni")
     ))]
     use_avx512_vnni: bool,
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "dotprod",
+        not(target_feature = "i8mm")
+    ))]
+    use_neon_i8mm: bool,
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        not(target_feature = "dotprod")
+    ))]
+    neon_tier: NeonTier,
 }
 
 impl Network {
-    /// Creates a new network by loading weights from a compressed file.
+    /// Creates a new network by loading weights from an NRW1 file.
     ///
     /// # Errors
     ///
     /// Returns [`io::Error`] if the file cannot be opened or the weights are malformed.
     pub fn new(file_path: &Path) -> io::Result<Self> {
-        let file = File::open(file_path)?;
-        let reader = BufReader::new(file);
-        Self::from_reader(reader)
+        let bytes = std::fs::read(file_path)?;
+        Self::from_bytes(&bytes)
     }
 
-    /// Creates a new network by loading weights from an in-memory blob.
+    /// Creates a new network by loading weights from an NRW1 in-memory blob.
     ///
     /// # Errors
     ///
     /// Returns [`io::Error`] if the weights are malformed.
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        let cursor = io::Cursor::new(bytes);
-        Self::from_reader(cursor)
-    }
+        let mut reader = NrwReader::new(bytes)?;
+        let input_tables = CompactD4PairTable::load_phases::<NUM_PHASED_INPUTS>(&mut reader)?;
+        let layer_stacks = load_layer_stacks(&mut reader)?;
+        reader.expect_eof()?;
 
-    fn from_reader<R: Read>(reader: R) -> io::Result<Self> {
-        let mut decoder = zstd::stream::read::Decoder::new(reader)?;
-        let base_input = BaseInput::load(&mut decoder)?;
-        let pa_input = PhaseAdaptiveInput::load(&mut decoder)?;
-        let layer_stacks = load_layer_stacks(&mut decoder)?;
-        expect_end_of_weights(&mut decoder)?;
         Ok(Network {
-            base_input,
-            pa_input,
+            input_tables,
             layer_stacks,
+            d4_canon: d4_orbit_canon(),
             #[cfg(all(
                 target_arch = "x86_64",
                 target_feature = "avx512bw",
@@ -92,12 +119,33 @@ impl Network {
                 not(target_feature = "avx512vnni")
             ))]
             use_avx512_vnni: std::arch::is_x86_feature_detected!("avx512vnni"),
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_feature = "dotprod",
+                not(target_feature = "i8mm")
+            ))]
+            use_neon_i8mm: std::arch::is_aarch64_feature_detected!("i8mm"),
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                not(target_feature = "dotprod")
+            ))]
+            neon_tier: if std::arch::is_aarch64_feature_detected!("i8mm")
+                && std::arch::is_aarch64_feature_detected!("dotprod")
+            {
+                NeonTier::I8mm
+            } else if std::arch::is_aarch64_feature_detected!("dotprod") {
+                NeonTier::DotProd
+            } else {
+                NeonTier::Base
+            },
         })
     }
 
     /// Evaluates a board position using the neural network.
     #[inline(always)]
-    pub fn evaluate(&self, board: &Board, pattern_feature: &PatternFeature, ply: usize) -> Score {
+    pub fn evaluate(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         cfg_select! {
             all(
                 target_arch = "x86_64",
@@ -106,7 +154,7 @@ impl Network {
                 target_feature = "avx512vnni"
             ) => {
                 // SAFETY: `avx512bw`, `avx512vl`, and `avx512vnni` are statically enabled.
-                unsafe { self.evaluate_avx512_vnni(board, pattern_feature, ply) }
+                unsafe { self.evaluate_avx512_vnni(pattern_feature, ply) }
             }
             all(
                 target_arch = "x86_64",
@@ -115,12 +163,44 @@ impl Network {
             ) => {
                 if self.use_avx512_vnni {
                     // SAFETY: `use_avx512_vnni` is set only when `avx512vnni` is detected.
-                    unsafe { self.evaluate_avx512_vnni(board, pattern_feature, ply) }
+                    unsafe { self.evaluate_avx512_vnni(pattern_feature, ply) }
                 } else {
-                    self.evaluate_default(board, pattern_feature, ply)
+                    self.evaluate_default(pattern_feature, ply)
                 }
             }
-            _ => self.evaluate_default(board, pattern_feature, ply),
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_feature = "dotprod",
+                target_feature = "i8mm"
+            ) => {
+                // SAFETY: `neon`, `dotprod`, and `i8mm` are statically enabled.
+                unsafe { self.evaluate_neon_i8mm(pattern_feature, ply) }
+            }
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_feature = "dotprod"
+            ) => {
+                if self.use_neon_i8mm {
+                    // SAFETY: `dotprod` is statically enabled and `i8mm` was detected.
+                    unsafe { self.evaluate_neon_i8mm(pattern_feature, ply) }
+                } else {
+                    // SAFETY: `neon` and `dotprod` are statically enabled.
+                    unsafe { self.evaluate_neon_dotprod(pattern_feature, ply) }
+                }
+            }
+            all(target_arch = "aarch64", target_feature = "neon") => {
+                match self.neon_tier {
+                    // SAFETY: `neon_tier` records features detected at construction time.
+                    NeonTier::I8mm => unsafe { self.evaluate_neon_i8mm(pattern_feature, ply) },
+                    NeonTier::DotProd => unsafe {
+                        self.evaluate_neon_dotprod(pattern_feature, ply)
+                    },
+                    NeonTier::Base => unsafe { self.evaluate_neon_base(pattern_feature, ply) },
+                }
+            }
+            _ => self.evaluate_default(pattern_feature, ply),
         }
     }
 
@@ -131,177 +211,210 @@ impl Network {
     ))]
     #[target_feature(enable = "avx512bw,avx512vl,avx512vnni")]
     #[inline(never)]
-    fn evaluate_avx512_vnni(
-        &self,
-        board: &Board,
-        pattern_feature: &PatternFeature,
-        ply: usize,
-    ) -> Score {
+    fn evaluate_avx512_vnni(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         let stack = &self.layer_stacks[ply];
-        let mobility = board.legal_moves().count() as u8;
-        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_FEATURE_DIMS]>::uninit();
-        // SAFETY: `avx512bw` is enabled by this function's `target_feature` attribute.
+        let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
+
+        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_PADDED_INPUT_DIMS]>::uninit();
+        // SAFETY: `avx512bw` is enabled by this function's `target_feature` attribute
+        // and `pattern_feature` holds valid in-range pattern feature values.
         unsafe {
-            self.base_input.forward_avx512_inline(
-                pattern_feature,
-                l1_input.sub_array_mut::<0, BASE_OUTPUT_DIMS>(),
-            );
-            // Prevent LLVM from CSE-ing all 32 `u16` feature loads across `BaseInput`
-            // and `PA`, which otherwise spills ~26 live indices onto the stack instead
-            // of re-reading the single L1-hot `PatternFeature` cache line.
-            let pa_feature = std::hint::black_box(pattern_feature);
-            self.pa_input.forward_avx512_inline(
-                pa_feature,
-                ply,
-                l1_input.sub_array_mut::<PA_INPUT_START, PA_OUTPUT_DIMS>(),
-            );
+            input.forward_avx512_inline(self.d4_canon, pattern_feature, &mut l1_input);
         }
-        // SAFETY: `base_input` initialized `[0..128]` and `pa_input` initialized `[128..256]`.
+        // SAFETY: `forward_avx512_inline` initializes all 64 bytes of `l1_input`.
         let l1_input = unsafe { l1_input.assume_init_ref() };
-        let raw = stack.forward_avx512::<true, false, false>(l1_input, mobility);
-        Score::from_raw(
-            (raw >> OUTPUT_WEIGHT_SCALE_BITS).clamp(Score::MIN.value() + 1, Score::MAX.value() - 1),
-        )
+        stack.forward_avx512::<true, false, false>(l1_input)
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon,dotprod,i8mm")]
+    #[inline(never)]
+    fn evaluate_neon_i8mm(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        let stack = &self.layer_stacks[ply];
+        let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
+        // SAFETY: `neon` is enabled and `pattern_feature` holds valid in-range values.
+        let l1_input = unsafe { input.forward_neon_regs(self.d4_canon, pattern_feature) };
+        stack.forward_neon_i8mm_regs(l1_input)
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        any(test, not(target_feature = "i8mm"))
+    ))]
+    #[target_feature(enable = "neon,dotprod")]
+    #[inline(never)]
+    fn evaluate_neon_dotprod(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        let stack = &self.layer_stacks[ply];
+        let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
+        // SAFETY: `neon` is enabled and `pattern_feature` holds valid in-range values.
+        let l1_input = unsafe { input.forward_neon_regs(self.d4_canon, pattern_feature) };
+        stack.forward_neon_dotprod_regs(l1_input)
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        any(test, not(target_feature = "dotprod"))
+    ))]
+    #[target_feature(enable = "neon")]
+    #[inline(never)]
+    fn evaluate_neon_base(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        let stack = &self.layer_stacks[ply];
+        let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
+        // SAFETY: `neon` is enabled and `pattern_feature` holds valid in-range values.
+        let l1_input = unsafe { input.forward_neon_regs(self.d4_canon, pattern_feature) };
+        stack.forward_neon_base_regs(l1_input)
     }
 
     #[cfg(any(
         test,
-        not(all(
-            target_arch = "x86_64",
-            target_feature = "avx512bw",
-            target_feature = "avx512vl",
-            target_feature = "avx512vnni"
+        not(any(
+            all(
+                target_arch = "x86_64",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl",
+                target_feature = "avx512vnni"
+            ),
+            all(target_arch = "aarch64", target_feature = "neon")
         ))
     ))]
     #[inline(always)]
-    fn evaluate_default(
-        &self,
-        board: &Board,
-        pattern_feature: &PatternFeature,
-        ply: usize,
-    ) -> Score {
-        let mobility = board.legal_moves().count() as u8;
-        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_FEATURE_DIMS]>::uninit();
-        self.base_input.forward(
-            pattern_feature,
-            l1_input.sub_array_mut::<0, BASE_OUTPUT_DIMS>(),
-        );
-        self.pa_input.forward(
-            pattern_feature,
-            ply,
-            l1_input.sub_array_mut::<PA_INPUT_START, PA_OUTPUT_DIMS>(),
-        );
-        // SAFETY: `base_input` initialized `[0..128]` and `pa_input` initialized `[128..256]`.
+    fn evaluate_default(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
+
+        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_PADDED_INPUT_DIMS]>::uninit();
+        input.forward(self.d4_canon, pattern_feature, &mut l1_input);
+        // SAFETY: `forward` initializes all 64 bytes of `l1_input`.
         let l1_input = unsafe { l1_input.assume_init_ref() };
-        let raw = self.layer_stacks[ply].forward_raw(l1_input, mobility);
-        Score::from_raw(
-            (raw >> OUTPUT_WEIGHT_SCALE_BITS).clamp(Score::MIN.value() + 1, Score::MAX.value() - 1),
-        )
+        self.layer_stacks[ply].forward(l1_input)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::eval::nrw1::test_util::NrwWriter;
+    use crate::eval::pattern_feature::INPUT_FEATURE_DIMS;
 
     #[test]
-    fn compressed_main_weights_produce_the_expected_score_for_every_ply() {
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-        encoder.include_checksum(true).unwrap();
-        let mut position = 0;
-        let mut write_at = |offset, bytes: &[u8]| {
-            static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
-            let mut remaining = usize::try_from(offset - position).unwrap();
-            while remaining > 0 {
-                let chunk = remaining.min(ZEROS.len());
-                encoder.write_all(&ZEROS[..chunk]).unwrap();
-                remaining -= chunk;
-            }
-            encoder.write_all(bytes).unwrap();
-            position = offset + bytes.len() as u64;
-        };
+    fn nrw1_main_weights_produce_the_expected_score_for_every_ply() {
+        let mut w = NrwWriter::new();
 
-        let rows = 297_432;
-        let base_size = 512 * (rows + 1);
-        let phase_size = 256 * (rows + 1);
-        write_at(0, &256i16.to_le_bytes());
-        write_at(2 * 128, &256i16.to_le_bytes());
-        write_at(512 + 512, &256i16.to_le_bytes());
-        for phase in 0..6 {
-            let bias = 256 + 32 * phase as i16;
-            write_at(base_size + phase * phase_size, &bias.to_le_bytes());
+        // Shared input: constant bias 200 on unit 0, zero weights ->
+        // c = 200, ((200^2 + 4) >> 3) = 5000, sum 8 views = 40000,
+        // min((40000 + 64) >> 7, 255) = min(313, 255) = 255 (POOL_GAIN = 2).
+        let mut shared_bias = [0i16; SHARED_OUTPUT_DIMS];
+        shared_bias[0] = 200;
+        let shared_weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
+        w.write_i16(&shared_bias);
+        w.write_i8(&shared_weights);
+
+        // Phased inputs: constant bias 96 + 16 * phase on unit 0, zero weights.
+        for phase in 0..NUM_PHASED_INPUTS {
+            let mut phased_bias = [0i16; PHASED_OUTPUT_DIMS];
+            phased_bias[0] = 96 + 16 * phase as i16;
+            let phased_weights = vec![0i8; INPUT_FEATURE_DIMS * PHASED_OUTPUT_DIMS];
+            w.write_i16(&phased_bias);
+            w.write_i8(&phased_weights);
         }
 
-        let stacks_start = base_size + 6 * phase_size;
-        for ply in 0..60 {
-            let l1 = stacks_start + 7_620 * ply;
-            let l2 = l1 + 16 * (4 + 288);
-            let output = l2 + 64 * (4 + 32);
-            let l1_bias = -256 + 24 * ply as i32;
-            let l2_bias = 3_456 + 113 * ply as i32;
-            let output_bias = 64 * ply as i32 - 513;
-            write_at(l1, &l1_bias.to_le_bytes());
-            write_at(l1 + 16 * 4, &[3]);
-            write_at(l1 + 16 * 4 + 128, &[(-2i8) as u8]);
-            write_at(l1 + 16 * 4 + 256, &[36, 127]);
-            write_at(l2 + 37 * 4, &l2_bias.to_le_bytes());
-            write_at(l2 + 64 * 4 + 37 * 32, &[7]);
-            write_at(l2 + 64 * 4 + 37 * 32 + 16, &[23]);
-            write_at(output, &output_bias.to_le_bytes());
-            write_at(output + 4 + 2 * 37, &(-61i16).to_le_bytes());
-            write_at(output + 4 + 2 * 64, &32i16.to_le_bytes());
-            write_at(output + 4 + 2 * 192, &(-16i16).to_le_bytes());
-        }
-        write_at(609_599_984, &[]);
+        for ply in 0..NUM_LAYER_STACKS {
+            let ply_i32 = ply as i32;
+            let mut l1_biases = [0i32; L1_OUTPUT_DIMS];
+            l1_biases[0] = -256 + 24 * ply_i32;
+            let mut l1_weights = vec![0i8; L1_OUTPUT_DIMS * L1_INPUT_DIMS];
+            l1_weights[0] = 15; // row 0, shared[0]
+            l1_weights[SHARED_OUTPUT_DIMS] = -2; // row 0, phased[0]
+            w.write_i32(&l1_biases);
+            w.write_i8(&l1_weights);
 
-        let bytes = encoder.finish().unwrap();
+            let mut l2_biases = [0i32; L2_OUTPUT_DIMS];
+            l2_biases[17] = 3_456 + 113 * ply_i32;
+            let mut l2_weights = vec![0i8; L2_OUTPUT_DIMS * L2_INPUT_DIMS];
+            l2_weights[17 * L2_INPUT_DIMS] = 7; // a1_sqr[0]
+            l2_weights[17 * L2_INPUT_DIMS + L1_OUTPUT_DIMS] = 23; // a1_relu[0]
+            w.write_i32(&l2_biases);
+            w.write_i8(&l2_weights);
+
+            let lo_bias = [64 * ply_i32 - 513];
+            let mut lo_weights = [0i16; LO_INPUT_DIMS];
+            lo_weights[0] = 19; // a1_sqr[0]
+            lo_weights[L1_OUTPUT_DIMS] = -13; // a1_relu[0]
+            lo_weights[L2_INPUT_DIMS + 17] = -61; // a2_sqr[17]
+            lo_weights[L2_INPUT_DIMS + L2_OUTPUT_DIMS + 17] = 41; // a2_relu[17]
+            lo_weights[L2_INPUT_DIMS + L2_ACT_DIMS] = 11; // shared[0] skip
+            lo_weights[L2_INPUT_DIMS + L2_ACT_DIMS + SHARED_OUTPUT_DIMS] = -7; // phased[0] skip
+            w.write_i32(&lo_bias);
+            w.write_i16(&lo_weights);
+        }
+
+        let bytes = w.finish();
         let network = Network::from_bytes(&bytes).unwrap();
-        let feature = PatternFeature::new();
-        let mut different_feature = feature;
-        different_feature.set(0, 1);
-        let initial = Board::new();
-        let single_move = Board::from_bitboards(1u64, 2u64);
-        for ply in 0..60 {
-            let phase_bias = 256 + 32 * i32::try_from(ply / 10).unwrap();
-            let phase = phase_bias.pow(2) / 1_024;
-            for (board, feature, mobility, base) in [
-                (&initial, &feature, 4, 64),
-                (&single_move, &different_feature, 1, 127),
-            ] {
-                let ply_i32 = i32::try_from(ply).unwrap();
-                let l1 = -256 + 24 * ply_i32 + 3 * base - 2 * phase + 36 * 7 * mobility;
-                let square = (l1.pow(2) / 1_048_576).min(255);
-                let relu = (l1 / 64).clamp(0, 255);
-                let l2 = 3_456 + 113 * ply_i32 + 7 * square + 23 * relu;
-                let activation = l2.clamp(0, 255 * 64).pow(2) / 1_048_576;
-                let raw = 64 * ply_i32 - 513 - 61 * activation + 32 * base - 16 * phase;
-                let expected = raw.div_euclid(64);
+        let pf = PatternFeature::new();
+
+        let shared = 255; // min((((200^2 + 4) >> 3) * 8 + 64) >> 7, 255) = min(313, 255)
+        for ply in 0..NUM_LAYER_STACKS {
+            let phase = (ply / PHASED_INPUT_BUCKET_SIZE) as u32;
+            let pb = 96 + 16 * phase;
+            let phased = ((((pb * pb + 4) >> 3) * 8 + 64) >> 7).min(255) as i32;
+            let ply_i32 = ply as i32;
+            let l1_0 = -256 + 24 * ply_i32 + 15 * shared - 2 * phased;
+            let a1_sqr = (((i64::from(l1_0).pow(2) as u64 + (1 << 19)) >> 20).min(255)) as i32;
+            let a1_relu = ((l1_0 + 32) >> 6).clamp(0, 255);
+            let l2_17 = 3_456 + 113 * ply_i32 + 7 * a1_sqr + 23 * a1_relu;
+            let a2_sqr = (((i64::from(l2_17).pow(2) as u64 + (1 << 19)) >> 20).min(255)) as i32;
+            let a2_relu = ((l2_17 + 32) >> 6).clamp(0, 255);
+            let raw = 64 * ply_i32 - 513 + 19 * a1_sqr - 13 * a1_relu - 61 * a2_sqr
+                + 41 * a2_relu
+                + 11 * shared
+                - 7 * phased;
+            let expected = raw.div_euclid(64);
+
+            assert_eq!(network.evaluate(&pf, ply).value(), expected, "ply {ply}");
+            assert_eq!(
+                network.evaluate_default(&pf, ply).value(),
+                expected,
+                "default ply {ply}"
+            );
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl"
+            ))]
+            if std::arch::is_x86_feature_detected!("avx512vnni") {
                 assert_eq!(
-                    network.evaluate(board, feature, ply).value(),
+                    unsafe { network.evaluate_avx512_vnni(&pf, ply) }.value(),
                     expected,
-                    "ply {ply}, mobility {mobility}"
+                    "avx512_vnni ply {ply}"
                 );
+            }
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            {
                 assert_eq!(
-                    network.evaluate_default(board, feature, ply).value(),
+                    unsafe { network.evaluate_neon_base(&pf, ply) }.value(),
                     expected,
-                    "default ply {ply}, mobility {mobility}"
+                    "neon_base ply {ply}"
                 );
-                #[cfg(all(
-                    target_arch = "x86_64",
-                    target_feature = "avx512bw",
-                    target_feature = "avx512vl"
-                ))]
-                if std::arch::is_x86_feature_detected!("avx512vnni") {
+                if std::arch::is_aarch64_feature_detected!("dotprod") {
                     assert_eq!(
-                        unsafe { network.evaluate_avx512_vnni(board, feature, ply) }.value(),
+                        unsafe { network.evaluate_neon_dotprod(&pf, ply) }.value(),
                         expected,
-                        "avx512_vnni ply {ply}, mobility {mobility}"
+                        "neon_dotprod ply {ply}"
+                    );
+                }
+                if std::arch::is_aarch64_feature_detected!("i8mm")
+                    && std::arch::is_aarch64_feature_detected!("dotprod")
+                {
+                    assert_eq!(
+                        unsafe { network.evaluate_neon_i8mm(&pf, ply) }.value(),
+                        expected,
+                        "neon_i8mm ply {ply}"
                     );
                 }
             }
         }
-        drop(network);
+
         assert_eq!(
             Network::from_bytes(&bytes[..bytes.len() - 1])
                 .err()
@@ -314,5 +427,9 @@ mod tests {
     #[test]
     fn layer_stack_is_64_byte_aligned_and_inline() {
         assert_eq!(std::mem::align_of::<LayerStack>(), 64);
+        assert!(
+            std::mem::size_of::<LayerStack>()
+                >= L1_PADDED_INPUT_DIMS * L1_OUTPUT_DIMS + L2_PADDED_INPUT_DIMS * L2_OUTPUT_DIMS
+        );
     }
 }

@@ -299,13 +299,13 @@ pub mod trace {
 }
 
 /// Main-network weights the midgame model was fitted against.
-pub const MIDGAME_PROBCUT_WEIGHTS: &str = "eval-e6bbc4f6.zst";
+pub const MIDGAME_PROBCUT_WEIGHTS: &str = "eval-9c7b9796.nrw";
 
 /// Midgame verification model fitted on visited nodes (`0 <= verify - beta <= 32`)
 /// at `probcut_depth(depth) = 2 * (depth / 6)`.
 const MIDGAME_VERIFY_MODEL: MidgameVerifyModel = MidgameVerifyModel {
-    mean: [-2.3243, 1.5183, 2.1963],
-    ln_sigma: [0.7601, -0.1903, 0.5924, 0.3274],
+    mean: [-2.1327, 1.2856, 2.2713],
+    ln_sigma: [0.6928, -0.1843, 0.6315, 0.3982],
 };
 
 /// Screen margins (`verify − static_eval`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.

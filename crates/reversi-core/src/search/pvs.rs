@@ -11,7 +11,6 @@ use std::mem::MaybeUninit;
 use std::ops::ControlFlow;
 
 use crate::board::Board;
-use crate::eval::Eval;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::move_list::{Move, MoveList};
@@ -242,9 +241,9 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         && ctx.selectivity.is_enabled()
         && frame.depth >= SS::MIN_PROBCUT_DEPTH)
         .then(|| {
-            debug_assert!(Eval::should_use_main_network(ctx.eval_mode, ctx.ply()));
+            debug_assert!(ctx.eval_mode.uses_main_network(ctx.ply()));
             ctx.eval
-                .evaluate_main(ctx.pattern_feature(), board, ctx.ply(), board.hash())
+                .evaluate_main(ctx.pattern_feature(), ctx.ply(), board.hash())
         });
     let static_eval = raw_eval.map(|eval| ctx.correct_eval(board, eval));
 
@@ -1021,6 +1020,7 @@ fn lmr_max_reduction(depth: Depth) -> Depth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::Eval;
     use crate::probcut::Selectivity;
     use crate::search::node_type::{NonPV, PV};
     use crate::search::strategy::MidGameStrategy;
@@ -1511,7 +1511,6 @@ mod tests {
     #[test]
     fn root_search_resets_unsearched_sibling_scores_on_wipeout() {
         use crate::constants::MAX_PLY;
-        use crate::eval::Eval;
         use crate::search::node_type::Root;
         use crate::search::root_move::RootMoves;
         use crate::search::threading::ThreadPool;

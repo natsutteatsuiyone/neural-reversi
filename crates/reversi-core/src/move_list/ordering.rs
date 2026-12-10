@@ -2,7 +2,6 @@
 
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
-use crate::eval::Eval;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::score::{DiscScore, Score};
@@ -150,8 +149,7 @@ impl MoveList {
         // caller orders moves only with at least two remaining candidates,
         // so the child ply still has an entry in the main network.
         let child_ply = ctx.ply() + 1;
-        let use_cached_child_eval =
-            sort_depth == 0 && Eval::should_use_main_network(ctx.eval_mode, child_ply);
+        let use_cached_child_eval = sort_depth == 0 && ctx.eval_mode.uses_main_network(child_ply);
         let use_small_child_eval = sort_depth == 0
             && !use_cached_child_eval
             && child_ply < crate::constants::INITIAL_EMPTY_COUNT;
@@ -240,9 +238,7 @@ fn shallow_search_score(ctx: &mut SearchContext, next: &Board, sort_depth: i32) 
         0 => -midgame::evaluate(ctx, next),
         1 => {
             let leaf_ply = ctx.ply() + 1;
-            if leaf_ply < INITIAL_EMPTY_COUNT
-                && !Eval::should_use_main_network(ctx.eval_mode, leaf_ply)
-            {
+            if leaf_ply < INITIAL_EMPTY_COUNT && !ctx.eval_mode.uses_main_network(leaf_ply) {
                 -evaluate_depth1_small(ctx, next)
             } else {
                 -midgame::evaluate_depth1(ctx, next, -Score::INF, Score::INF)

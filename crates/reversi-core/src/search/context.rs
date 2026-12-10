@@ -247,7 +247,7 @@ impl<'a> SearchContext<'a> {
     pub fn evaluate_main_with_key(&self, board: &Board, key: u64) -> Score {
         let eval = self
             .eval
-            .evaluate_main(self.pattern_feature(), board, self.ply(), key);
+            .evaluate_main(self.pattern_feature(), self.ply(), key);
         self.correct_eval(board, eval)
     }
 

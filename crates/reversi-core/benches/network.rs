@@ -9,7 +9,6 @@ use reversi_core::eval::{EVAL_FILE_NAME, EVAL_SM_FILE_NAME, Network, NetworkSmal
 use reversi_core::player_color::PlayerColor;
 
 struct BenchInput {
-    board: Board,
     ply: usize,
     pattern_features: PatternFeatures,
 }
@@ -19,7 +18,6 @@ impl BenchInput {
         let ply = board_ply(&board);
         let pattern_features = PatternFeatures::new(&board, ply);
         Self {
-            board,
             ply,
             pattern_features,
         }
@@ -78,11 +76,8 @@ fn endgame_input() -> BenchInput {
 fn bench_main_network(c: &mut Criterion, network: &Network, input: &BenchInput) {
     c.bench_function("network::evaluate", |b| {
         b.iter(|| {
-            let score = black_box(network).evaluate(
-                black_box(&input.board),
-                black_box(input.pattern_feature()),
-                black_box(input.ply),
-            );
+            let score = black_box(network)
+                .evaluate(black_box(input.pattern_feature()), black_box(input.ply));
             black_box(score.value())
         })
     });
@@ -104,7 +99,7 @@ fn bench_small_network(c: &mut Criterion, network: &NetworkSmall, input: &BenchI
 }
 
 fn criterion_benchmark(c: &mut Criterion) {
-    // Keep zstd decoding and weight layout setup outside the timed loops.
+    // Keep NRW1 decoding and weight layout setup outside the timed loops.
     let network = load_main_network();
     let network_small = load_small_network();
 

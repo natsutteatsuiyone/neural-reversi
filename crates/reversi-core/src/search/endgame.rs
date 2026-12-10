@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
-use crate::eval::{Eval, EvalMode};
+use crate::eval::EvalMode;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::move_list::MoveList;
@@ -447,8 +447,7 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
     }
 
     let child_ply = ctx.ply() + 1;
-    let use_small =
-        child_ply < INITIAL_EMPTY_COUNT && !Eval::should_use_main_network(ctx.eval_mode, child_ply);
+    let use_small = child_ply < INITIAL_EMPTY_COUNT && !ctx.eval_mode.uses_main_network(child_ply);
     let mut best_score = -Score::INF;
 
     for &mask in &midgame::DEPTH1_MOVE_ORDER_MASKS {

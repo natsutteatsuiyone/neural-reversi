@@ -1,6 +1,6 @@
 [package]
 name = "eval-weights"
-description = "Embedded zstd-compressed neural network weights for reversi-core"
+description = "Embedded NRW1 neural network weights for reversi-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

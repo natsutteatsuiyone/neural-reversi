@@ -38,45 +38,52 @@ pub mod sq {
 }
 use sq::*;
 
-/// Board squares that make up each pattern. Each entry is
-/// `(n_square, squares)`; unused slots use `SQ_NONE`.
+/// Board squares that make up each pattern (coldest-first: 10-sq -> 9-sq -> 8-sq -> 7-sq,
+/// matching `neural-reversi-training/src/neural_reversi/data/csrc/patterns.h`).
+/// Each entry is `(n_square, squares)`; unused slots use `SQ_NONE`.
 #[rustfmt::skip]
 pub const EVAL_F2X_RAW: [(usize, [u8; 10]); NUM_PATTERN_FEATURES] = [
-    (8, [C2, D2, E2, F2, C3, D3, E3, F3, SQ_NONE, SQ_NONE]),  // 0: inner top
-    (8, [C7, D7, E7, F7, C6, D6, E6, F6, SQ_NONE, SQ_NONE]),  // 1: inner bottom
-    (8, [B3, B4, B5, B6, C3, C4, C5, C6, SQ_NONE, SQ_NONE]),  // 2: inner left
-    (8, [G3, G4, G5, G6, F3, F4, F5, F6, SQ_NONE, SQ_NONE]),  // 3: inner right
+    // 10-square patterns (0-3): edge + 2X
+    (10, [A1, B1, C1, D1, E1, F1, G1, H1, B2, G2]),  // 0: row 1 + X
+    (10, [A8, B8, C8, D8, E8, F8, G8, H8, B7, G7]),  // 1: row 8 + X
+    (10, [A1, A2, A3, A4, A5, A6, A7, A8, B2, B7]),  // 2: column A + X
+    (10, [H1, H2, H3, H4, H5, H6, H7, H8, G2, G7]),  // 3: column H + X
 
-    (8, [A1, B2, C3, D4, E5, F6, G7, H8, SQ_NONE, SQ_NONE]),  // 4: diagonal A1-H8
-    (8, [H1, G2, F3, E4, D5, C6, B7, A8, SQ_NONE, SQ_NONE]),  // 5: diagonal H1-A8
+    // 10-square patterns (4-11): edge 2x5 with corner
+    (10, [A1, B1, C1, D1, E1, A2, B2, C2, D2, E2]),  // 4: top-left edge 2x5
+    (10, [H1, G1, F1, E1, D1, H2, G2, F2, E2, D2]),  // 5: top-right edge 2x5
+    (10, [A8, B8, C8, D8, E8, A7, B7, C7, D7, E7]),  // 6: bottom-left edge 2x5
+    (10, [H8, G8, F8, E8, D8, H7, G7, F7, E7, D7]),  // 7: bottom-right edge 2x5
+    (10, [A1, A2, A3, A4, A5, B1, B2, B3, B4, B5]),  // 8: left-top edge 2x5
+    (10, [A8, A7, A6, A5, A4, B8, B7, B6, B5, B4]),  // 9: left-bottom edge 2x5
+    (10, [H1, H2, H3, H4, H5, G1, G2, G3, G4, G5]),  // 10: right-top edge 2x5
+    (10, [H8, H7, H6, H5, H4, G8, G7, G6, G5, G4]),  // 11: right-bottom edge 2x5
 
-    (8, [C4, D4, E4, F4, C5, D5, E5, F5, SQ_NONE, SQ_NONE]),  // 6: center 2x4 horizontal
-    (8, [D3, E3, D4, E4, D5, E5, D6, E6, SQ_NONE, SQ_NONE]),  // 7: center 2x4 vertical
+    // 9-square patterns (12-15): corners 3x3
+    (9, [A1, B1, C1, A2, B2, C2, A3, B3, C3, SQ_NONE]),  // 12: corner A1 3x3
+    (9, [H1, G1, F1, H2, G2, F2, H3, G3, F3, SQ_NONE]),  // 13: corner H1 3x3
+    (9, [A8, B8, C8, A7, B7, C7, A6, B6, C6, SQ_NONE]),  // 14: corner A8 3x3
+    (9, [H8, G8, F8, H7, G7, F7, H6, G6, F6, SQ_NONE]),  // 15: corner H8 3x3
 
-    (8, [A1, B1, C1, D1, E1, F1, G1, H1, SQ_NONE, SQ_NONE]),  // 8: row 1
-    (8, [A8, B8, C8, D8, E8, F8, G8, H8, SQ_NONE, SQ_NONE]),  // 9: row 8
-    (8, [A1, A2, A3, A4, A5, A6, A7, A8, SQ_NONE, SQ_NONE]),  // 10: column A
-    (8, [H1, H2, H3, H4, H5, H6, H7, H8, SQ_NONE, SQ_NONE]),  // 11: column H
+    // 9-square patterns (16-19): inner 3x3
+    (9, [B2, C2, D2, B3, C3, D3, B4, C4, D4, SQ_NONE]),  // 16: inner 3x3 NW
+    (9, [G2, F2, E2, G3, F3, E3, G4, F4, E4, SQ_NONE]),  // 17: inner 3x3 NE
+    (9, [B7, C7, D7, B6, C6, D6, B5, C5, D5, SQ_NONE]),  // 18: inner 3x3 SW
+    (9, [G7, F7, E7, G6, F6, E6, G5, F5, E5, SQ_NONE]),  // 19: inner 3x3 SE
 
-    (8, [B1, C1, D1, E1, B2, C2, D2, E2, SQ_NONE, SQ_NONE]),  // 12: top edge 2x4
-    (8, [G1, F1, E1, D1, G2, F2, E2, D2, SQ_NONE, SQ_NONE]),  // 13: top edge 2x4 (mirrored)
-    (8, [B8, C8, D8, E8, B7, C7, D7, E7, SQ_NONE, SQ_NONE]),  // 14: bottom edge 2x4
-    (8, [G8, F8, E8, D8, G7, F7, E7, D7, SQ_NONE, SQ_NONE]),  // 15: bottom edge 2x4 (mirrored)
-    (8, [A2, A3, A4, A5, B2, B3, B4, B5, SQ_NONE, SQ_NONE]),  // 16: left edge 2x4
-    (8, [A7, A6, A5, A4, B7, B6, B5, B4, SQ_NONE, SQ_NONE]),  // 17: left edge 2x4 (mirrored)
-    (8, [H2, H3, H4, H5, G2, G3, G4, G5, SQ_NONE, SQ_NONE]),  // 18: right edge 2x4
-    (8, [H7, H6, H5, H4, G7, G6, G5, G4, SQ_NONE, SQ_NONE]),  // 19: right edge 2x4 (mirrored)
+    // 8-square patterns (20-27)
+    (8, [C2, D2, E2, F2, C3, D3, E3, F3, SQ_NONE, SQ_NONE]),  // 20: inner top
+    (8, [C7, D7, E7, F7, C6, D6, E6, F6, SQ_NONE, SQ_NONE]),  // 21: inner bottom
+    (8, [B3, B4, B5, B6, C3, C4, C5, C6, SQ_NONE, SQ_NONE]),  // 22: inner left
+    (8, [G3, G4, G5, G6, F3, F4, F5, F6, SQ_NONE, SQ_NONE]),  // 23: inner right
 
-    (9, [A1, B1, C1, A2, B2, C2, A3, B3, C3, SQ_NONE]),  // 20: corner A1 3x3
-    (9, [H1, G1, F1, H2, G2, F2, H3, G3, F3, SQ_NONE]),  // 21: corner H1 3x3
-    (9, [A8, B8, C8, A7, B7, C7, A6, B6, C6, SQ_NONE]),  // 22: corner A8 3x3
-    (9, [H8, G8, F8, H7, G7, F7, H6, G6, F6, SQ_NONE]),  // 23: corner H8 3x3
+    (8, [A1, B2, C3, D4, E5, F6, G7, H8, SQ_NONE, SQ_NONE]),  // 24: diagonal A1-H8
+    (8, [H1, G2, F3, E4, D5, C6, B7, A8, SQ_NONE, SQ_NONE]),  // 25: diagonal H1-A8
 
-    (9, [B2, C2, D2, B3, C3, D3, B4, C4, D4, SQ_NONE]),  // 24: center 3x3 NW
-    (9, [G2, F2, E2, G3, F3, E3, G4, F4, E4, SQ_NONE]),  // 25: center 3x3 NE
-    (9, [B7, C7, D7, B6, C6, D6, B5, C5, D5, SQ_NONE]),  // 26: center 3x3 SW
-    (9, [G7, F7, E7, G6, F6, E6, G5, F5, E5, SQ_NONE]),  // 27: center 3x3 SE
+    (8, [C4, D4, E4, F4, C5, D5, E5, F5, SQ_NONE, SQ_NONE]),  // 26: center 2x4 horizontal
+    (8, [D3, D4, D5, D6, E3, E4, E5, E6, SQ_NONE, SQ_NONE]),  // 27: center 2x4 vertical
 
+    // 7-square patterns (28-31): adjacent diagonals
     (7, [B1, C2, D3, E4, F5, G6, H7, SQ_NONE, SQ_NONE, SQ_NONE]),  // 28: adjacent diagonal B1-H7
     (7, [A2, B3, C4, D5, E6, F7, G8, SQ_NONE, SQ_NONE, SQ_NONE]),  // 29: adjacent diagonal A2-G8
     (7, [G1, F2, E3, D4, C5, B6, A7, SQ_NONE, SQ_NONE, SQ_NONE]),  // 30: adjacent diagonal G1-A7

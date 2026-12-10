@@ -1,9 +1,6 @@
 //! Utility functions for neural network evaluation.
 
-use std::io::{self, Read};
-
-use crate::eval::pattern_feature::{NUM_PATTERN_FEATURES, PatternFeature};
-#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(test)]
 use crate::util::align::Align64;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -16,7 +13,7 @@ pub const fn ceil_to_multiple(n: usize, base: usize) -> usize {
     n.div_ceil(base) * base
 }
 
-#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(test)]
 #[inline(always)]
 pub fn clone_biases<T: Copy, const SRC: usize, const N: usize>(
     biases: &Align64<[T; SRC]>,
@@ -28,59 +25,20 @@ pub fn clone_biases<T: Copy, const SRC: usize, const N: usize>(
     Align64(*prefix)
 }
 
-#[inline(always)]
-pub(super) fn accumulate_scalar<const DIMS: usize>(
-    pattern_feature: &PatternFeature,
-    weights: &[i16],
-    acc: &mut [i16; DIMS],
-) {
-    let (rows, _) = weights.as_chunks::<DIMS>();
-    for idx in 0..NUM_PATTERN_FEATURES {
-        let row = &rows[pattern_feature.row(idx)];
-        for (sum, &weight) in acc.iter_mut().zip(row) {
-            *sum = sum.wrapping_add(weight);
-        }
-    }
-}
-
-/// Checks that `reader` has no data left after a network's weights.
-///
-/// The weight format has no header. After all expected fields have been read,
-/// this checks for extra decoded bytes and for errors reported at the end.
-///
-/// # Errors
-///
-/// Returns [`io::ErrorKind::InvalidData`] if data is left, or the error of
-/// the read.
-pub fn expect_end_of_weights<R: Read>(reader: &mut R) -> io::Result<()> {
-    loop {
-        match reader.read(&mut [0u8]) {
-            Ok(0) => return Ok(()),
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the weights continue past the end of this network's layout; they are for a different network",
-                ));
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 /// Multiplies signed 16-bit lanes by signed 16-bit lanes and accumulates into 32-bit results.
 ///
 /// Matches the semantics of `VPDPWSSD`, using a portable fallback when VNNI is unavailable.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-#[target_feature(enable = "avx512bw")]
-#[inline]
+#[inline(always)]
 #[allow(dead_code)]
 pub fn mm512_dpwssd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
-    if USE_VNNI {
-        unsafe { _mm512_dpwssd_epi32(src, a, b) }
-    } else {
-        let products = _mm512_madd_epi16(a, b);
-        _mm512_add_epi32(src, products)
+    unsafe {
+        if USE_VNNI {
+            _mm512_dpwssd_epi32(src, a, b)
+        } else {
+            let products = _mm512_madd_epi16(a, b);
+            _mm512_add_epi32(src, products)
+        }
     }
 }
 
@@ -88,15 +46,16 @@ pub fn mm512_dpwssd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m
 ///
 /// Matches the semantics of `VPDPWSSD`, using a portable fallback when VNNI is unavailable.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-#[inline]
+#[inline(always)]
 #[allow(dead_code)]
 pub fn mm256_dpwssd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m256i) -> __m256i {
-    if USE_VNNI {
-        unsafe { _mm256_dpwssd_avx_epi32(src, a, b) }
-    } else {
-        let products = _mm256_madd_epi16(a, b);
-        _mm256_add_epi32(src, products)
+    unsafe {
+        if USE_VNNI {
+            _mm256_dpwssd_avx_epi32(src, a, b)
+        } else {
+            let products = _mm256_madd_epi16(a, b);
+            _mm256_add_epi32(src, products)
+        }
     }
 }
 
@@ -104,22 +63,23 @@ pub fn mm256_dpwssd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m
 ///
 /// Emulates `VPDPBUSD`, expanding to a VNNI-free sequence when the instruction is missing.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-#[target_feature(enable = "avx512bw")]
-#[inline]
+#[inline(always)]
 #[allow(dead_code)]
 pub fn mm512_dpbusd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
-    if USE_VNNI {
-        unsafe { _mm512_dpbusd_epi32(src, a, b) }
-    } else {
-        let highest_bit = _mm512_set1_epi8(0x80u8 as i8);
-        let ones16 = _mm512_set1_epi16(1);
-        let a_low7 = _mm512_andnot_si512(highest_bit, a);
-        let a_msb = _mm512_and_si512(a, highest_bit);
-        let low7_i16 = _mm512_maddubs_epi16(a_low7, b);
-        let msb_i16 = _mm512_maddubs_epi16(a_msb, b);
-        let low7_i32 = _mm512_madd_epi16(low7_i16, ones16);
-        let msb_i32 = _mm512_madd_epi16(msb_i16, ones16);
-        _mm512_add_epi32(src, _mm512_add_epi32(low7_i32, msb_i32))
+    unsafe {
+        if USE_VNNI {
+            _mm512_dpbusd_epi32(src, a, b)
+        } else {
+            let highest_bit = _mm512_set1_epi8(0x80u8 as i8);
+            let ones16 = _mm512_set1_epi16(1);
+            let a_low7 = _mm512_andnot_si512(highest_bit, a);
+            let a_msb = _mm512_and_si512(a, highest_bit);
+            let low7_i16 = _mm512_maddubs_epi16(a_low7, b);
+            let msb_i16 = _mm512_maddubs_epi16(a_msb, b);
+            let low7_i32 = _mm512_madd_epi16(low7_i16, ones16);
+            let msb_i32 = _mm512_madd_epi16(msb_i16, ones16);
+            _mm512_add_epi32(src, _mm512_add_epi32(low7_i32, msb_i32))
+        }
     }
 }
 
@@ -128,11 +88,12 @@ pub fn mm512_dpbusd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m
 /// Matches `VPDPBUSD` only while no adjacent pair of products overflows `i16`:
 /// `VPMADDUBSW` saturates the pair sum.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-#[target_feature(enable = "avx512bw")]
-#[inline]
+#[inline(always)]
 pub fn mm512_dpbusd_epi32_unsaturated(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
-    let ones16 = _mm512_set1_epi16(1);
-    _mm512_add_epi32(src, _mm512_madd_epi16(_mm512_maddubs_epi16(a, b), ones16))
+    unsafe {
+        let ones16 = _mm512_set1_epi16(1);
+        _mm512_add_epi32(src, _mm512_madd_epi16(_mm512_maddubs_epi16(a, b), ones16))
+    }
 }
 
 /// Multiplies unsigned 8-bit lanes by signed 8-bit lanes and accumulates into 32-bit results.
@@ -140,33 +101,35 @@ pub fn mm512_dpbusd_epi32_unsaturated(src: __m512i, a: __m512i, b: __m512i) -> _
 /// Matches `VPDPBUSD` only while no adjacent pair of products overflows `i16`:
 /// `VPMADDUBSW` saturates the pair sum.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-#[inline]
+#[inline(always)]
 pub fn mm256_dpbusd_epi32_unsaturated(src: __m256i, a: __m256i, b: __m256i) -> __m256i {
-    let ones16 = _mm256_set1_epi16(1);
-    _mm256_add_epi32(src, _mm256_madd_epi16(_mm256_maddubs_epi16(a, b), ones16))
+    unsafe {
+        let ones16 = _mm256_set1_epi16(1);
+        _mm256_add_epi32(src, _mm256_madd_epi16(_mm256_maddubs_epi16(a, b), ones16))
+    }
 }
 
 /// Multiplies unsigned 8-bit lanes by signed 8-bit lanes and accumulates into 32-bit results.
 ///
 /// Emulates `VPDPBUSD`, expanding to a VNNI-free sequence when the instruction is missing.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-#[inline]
+#[inline(always)]
 #[allow(dead_code)]
 pub fn mm256_dpbusd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m256i) -> __m256i {
-    if USE_VNNI {
-        unsafe { _mm256_dpbusd_avx_epi32(src, a, b) }
-    } else {
-        let highest_bit = _mm256_set1_epi8(0x80u8 as i8);
-        let ones16 = _mm256_set1_epi16(1);
-        let a_low7 = _mm256_andnot_si256(highest_bit, a);
-        let a_msb = _mm256_and_si256(a, highest_bit);
-        let low7_i16 = _mm256_maddubs_epi16(a_low7, b);
-        let msb_i16 = _mm256_maddubs_epi16(a_msb, b);
-        let low7_i32 = _mm256_madd_epi16(low7_i16, ones16);
-        let msb_i32 = _mm256_madd_epi16(msb_i16, ones16);
-        _mm256_add_epi32(src, _mm256_add_epi32(low7_i32, msb_i32))
+    unsafe {
+        if USE_VNNI {
+            _mm256_dpbusd_avx_epi32(src, a, b)
+        } else {
+            let highest_bit = _mm256_set1_epi8(0x80u8 as i8);
+            let ones16 = _mm256_set1_epi16(1);
+            let a_low7 = _mm256_andnot_si256(highest_bit, a);
+            let a_msb = _mm256_and_si256(a, highest_bit);
+            let low7_i16 = _mm256_maddubs_epi16(a_low7, b);
+            let msb_i16 = _mm256_maddubs_epi16(a_msb, b);
+            let low7_i32 = _mm256_madd_epi16(low7_i16, ones16);
+            let msb_i32 = _mm256_madd_epi16(msb_i16, ones16);
+            _mm256_add_epi32(src, _mm256_add_epi32(low7_i32, msb_i32))
+        }
     }
 }
 
@@ -246,52 +209,23 @@ pub fn neon_dpbusd_s32_dotprod(
 
 /// Horizontally adds all 32-bit lanes in a 256-bit vector.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-#[inline]
+#[inline(always)]
 #[allow(dead_code)]
 pub fn m256_hadd(sum_vec: __m256i) -> i32 {
-    let mut sum128 = _mm_add_epi32(
-        _mm256_castsi256_si128(sum_vec),
-        _mm256_extracti128_si256(sum_vec, 1),
-    );
-    sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b01_00_11_10));
-    sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b10_11_00_01));
-    _mm_cvtsi128_si32(sum128)
+    unsafe {
+        let mut sum128 = _mm_add_epi32(
+            _mm256_castsi256_si128(sum_vec),
+            _mm256_extracti128_si256(sum_vec, 1),
+        );
+        sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b01_00_11_10));
+        sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b10_11_00_01));
+        _mm_cvtsi128_si32(sum128)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn expect_end_of_weights_distinguishes_clean_eof_and_a_truncated_checksum() {
-        let weights = [0x17, 0x30, 0xfe];
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 0).unwrap();
-        encoder.include_checksum(true).unwrap();
-        encoder.write_all(&weights).unwrap();
-        let frame = encoder.finish().unwrap();
-
-        let check_end = |bytes: &[u8]| {
-            let mut decoder = zstd::stream::read::Decoder::new(bytes).unwrap();
-            let mut decoded = [0; 3];
-            decoder.read_exact(&mut decoded).unwrap();
-            assert_eq!(decoded, weights);
-            expect_end_of_weights(&mut decoder)
-        };
-
-        assert!(check_end(&frame).is_ok());
-        let mut followed_by_data = frame.clone();
-        followed_by_data.extend(zstd::stream::encode_all(&b"extra"[..], 0).unwrap());
-        assert_eq!(
-            check_end(&followed_by_data).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            check_end(&frame[..frame.len() - 1]).unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-    }
 
     #[test]
     fn clone_biases_copies_the_prefix_into_a_64_byte_aligned_array() {
@@ -331,7 +265,7 @@ mod tests {
     }
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    fn scalar_dpbusd(src: [i32; 4], a: [u8; 16], b: [i8; 16]) -> [i32; 4] {
+    fn reference_dpbusd(src: [i32; 4], a: [u8; 16], b: [i8; 16]) -> [i32; 4] {
         let mut out = src;
         for (lane, out_lane) in out.iter_mut().enumerate() {
             let base = lane * 4;
@@ -383,7 +317,7 @@ mod tests {
                 std::arch::aarch64::vst1q_s32(actual.as_mut_ptr(), actual_vec);
             }
 
-            assert_eq!(actual, scalar_dpbusd(src, a, b));
+            assert_eq!(actual, reference_dpbusd(src, a, b));
         }};
     }
 

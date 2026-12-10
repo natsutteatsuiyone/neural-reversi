@@ -1,7 +1,6 @@
 /target
 /dist
 .vscode
-eval*.zst
 .profiles/
 .nsh/
 .audit/
@@ -11,6 +10,8 @@ eval*.zst
 /verification/lean/NeuralReversi/AuditModules.lean
 **/__pycache__/
 *.pyc
+eval*.zst
+eval*.nrw
 
 # Ignore AI/LLM instruction files
 /.claude/
@@ -23,5 +24,3 @@ eval*.zst
 AGENTS.md
 CLAUDE.md
 GEMINI.md
-CONTEXT.md
-/llms.txt
