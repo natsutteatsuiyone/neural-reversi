@@ -86,10 +86,6 @@ fn main() {
     let (windows, _) = windows.split_once("#[cfg(target_os = \"linux\")]").unwrap();
     write_out(&out, "windows_large_pages.rs", windows);
 
-    let eval_util = read_core("src/eval/util.rs");
-    let eof = slice_fn(&eval_util, "pub fn expect_end_of_weights<", None);
-    write_out(&out, "weight_eof_source.rs", eof);
-
     let move_list = read_core("src/move_list.rs");
     let (_, move_list) = move_list
         .split_once("mod iterator;\nmod move_array;\nmod ordering;\n")
@@ -118,6 +114,11 @@ fn main() {
         )
         .unwrap();
     write_out(&out, "tt_slot_source.rs", format!("{before}{after}"));
+
+    let placement = read_core("src/search/threading/placement.rs");
+    let cpu = slice_fn(&placement, "#[derive(Clone, Copy)]\nstruct Cpu {", None);
+    let fill_order = slice_fn(&placement, "fn fill_order(", None);
+    write_out(&out, "placement_source.rs", format!("{cpu}\n{fill_order}"));
 
     let stability = read_core("src/stability.rs");
     let first = stability.find("use crate::{").unwrap();

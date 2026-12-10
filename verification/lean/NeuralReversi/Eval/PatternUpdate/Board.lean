@@ -109,9 +109,9 @@ def FeatureBoundsContract : Prop :=
 theorem featureBoundsContract_proven : FeatureBoundsContract := by
   intro b lane
   have length := (patternGeometryContract_proven lane).2.1
-  have naturalBound : (3 : Nat) ^ (pattern lane).length ≤ 19683 :=
+  have naturalBound : (3 : Nat) ^ (pattern lane).length ≤ 59049 :=
     Nat.pow_le_pow_right (by decide) length
-  have powBound : (3 : Int) ^ (pattern lane).length ≤ 19683 := by
+  have powBound : (3 : Int) ^ (pattern lane).length ≤ 59049 := by
     have cast := Int.natCast_pow 3 (pattern lane).length
     change Int.ofNat (3 ^ (pattern lane).length) = (3 : Int) ^ (pattern lane).length at cast
     rw [← cast]

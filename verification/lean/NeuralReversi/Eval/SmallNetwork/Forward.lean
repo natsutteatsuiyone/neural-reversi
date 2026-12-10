@@ -1,7 +1,7 @@
 module
-public import NeuralReversi.Eval.SmallNetwork.Arithmetic
-public import NeuralReversi.Eval.InputLayer.Arithmetic
-public import NeuralReversi.MidgameScoreRange.Domain
+public import NeuralReversi.Eval.SmallNetwork.Layout
+public import NeuralReversi.Eval.OutputLayer.Score
+public import NeuralReversi.Eval.FeatureTransformer.Forward
 
 @[expose] public section
 
@@ -10,125 +10,66 @@ namespace NeuralReversi.Eval.SmallNetwork
 open LinearLayer (sumPrefix)
 
 inductive Kernel where
-  | scalar
-  | avx2
-  | avx512
-  | neon
+  | scalar | x86 | neon
 
-def hiddenWord (kernel : Kernel) (bias : Int) (selected : Nat → Int) : BitVec 16 :=
-  let word := fun i => BitVec.ofInt 16 (selected i)
+/-- The 16-term output dot product: the scalar wrapping loop, one `VPMADDWD` reduced by
+    `m256_hadd`, or two `SMULL`/`SMLAL` accumulators reduced by `ADDV`. -/
+def dot (kernel : Kernel) (term : Nat → Int) : BitVec 32 :=
   match kernel with
-  | .avx2 | .avx512 => InputLayer.addGroups (BitVec.ofInt 16 bias) word 8
-  | .scalar | .neon => InputLayer.addRows (BitVec.ofInt 16 bias) word 32
+  | .scalar => OutputLayer.wrapPrefix term (BitVec.ofInt 32 0) 16
+  | .x86 => BitVec.ofInt 32 (OutputLayer.laneSum term 8 2 1)
+  | .neon => BitVec.ofInt 32 (OutputLayer.laneSum term 8 1 2)
 
-def referenceHidden (bias : Int) (selected : Nat → Int) : Int :=
-  (BitVec.ofInt 16 (InputLayer.sumRows bias selected 32)).toInt
+def DotContract : Prop :=
+  ∀ (kernel : Kernel) (term : Nat → Int), dot kernel term = BitVec.ofInt 32 (sumPrefix term 16)
 
-def HiddenWordContract : Prop :=
-  ∀ kernel bias selected, (hiddenWord kernel bias selected).toInt = referenceHidden bias selected
-
-theorem hiddenWordContract_proven : HiddenWordContract := by
-  intro kernel bias selected
-  have add := InputLayer.wrappingRowsContract_proven bias selected 32
-  have group := InputLayer.groupedAdditionContract_proven.1
-    (BitVec.ofInt 16 bias) (fun i => BitVec.ofInt 16 (selected i)) 8
-  have exactGroup := group.trans add
+theorem dotContract_proven : DotContract := by
+  intro kernel term
   cases kernel
-  · exact congrArg BitVec.toInt add
-  · exact congrArg BitVec.toInt exactGroup
-  · exact congrArg BitVec.toInt exactGroup
-  · exact congrArg BitVec.toInt add
+  · unfold dot
+    rw [OutputLayer.wrappingDotContract_proven, Int.zero_add]
+  · exact congrArg (BitVec.ofInt 32) (OutputLayer.laneReductionContract_proven term 8 2 1)
+  · exact congrArg (BitVec.ofInt 32) (OutputLayer.laneReductionContract_proven term 8 1 2)
 
-def kernelActivation (kernel : Kernel) (n : Int) : Int :=
-  match kernel with
-  | .scalar => activation n
-  | .avx2 | .avx512 => x86Activation n
-  | .neon => neonActivation n
+/-- The hidden units are the pooled `OrbitD4SmallTable` outputs; they fit a non-negative `i16`
+    lane, so each `VPMADDWD` pair sum is exact, and the NEON rounding shift of the pooled `u16`
+    sum cannot wrap. -/
+def HiddenContract : Prop :=
+  ∀ (accs : List Int) (other weight weight' : Int), accs.length = 8 →
+    0 ≤ other → other ≤ 254 → -32768 ≤ weight → weight ≤ 32767 →
+    -32768 ≤ weight' → weight' ≤ 32767 →
+    let hidden : Int := (FeatureTransformer.smallOutput accs : Nat)
+    0 ≤ hidden ∧ hidden ≤ 254 ∧ FeatureTransformer.pooled accs + 128 < 2 ^ 16 ∧
+      (BitVec.ofInt 32 (hidden * weight + other * weight')).toInt =
+        hidden * weight + other * weight'
 
-private theorem kernelActivation_eq (kernel : Kernel) (n : Int) :
-    kernelActivation kernel n = activation n := by
-  have same := activationContract_proven n
-  cases kernel
-  · rfl
-  · exact same.1
-  · exact same.1
-  · exact same.2.1
+theorem hiddenContract_proven : HiddenContract := by
+  intro accs other weight weight' len oLo oHi wLo wHi wLo' wHi'
+  obtain ⟨_, noWrap, _, small⟩ := FeatureTransformer.poolRangeContract_proven accs len
+  refine ⟨by omega, by omega, noWrap, ?_⟩
+  exact (OutputLayer.widePairContract_proven _ other weight weight' ⟨by omega, by omega⟩
+    ⟨oLo, by omega⟩ ⟨wLo, wHi⟩ ⟨wLo', wHi'⟩).2.2
 
-def kernelDot (kernel : Kernel) (term : Nat → Int) : BitVec 32 :=
-  match kernel with
-  | .scalar => OutputLayer.wrapPrefix term 0 128
-  | .avx2 => x86Dot false term
-  | .avx512 => x86Dot true term
-  | .neon => neonDot term
+/-- `NetworkSmall::evaluate` after the table lookup: `finalize_score` of the dot product. -/
+def evaluate (kernel : Kernel) (hidden : Nat → Nat) (weight : Nat → Int) (bias : Int) : Int :=
+  OutputLayer.networkScore
+    (dot kernel (fun i => (hidden i : Int) * weight i) + BitVec.ofInt 32 bias)
 
-private theorem kernelDot_eq (kernel : Kernel) (term : Nat → Int) :
-    kernelDot kernel term = OutputLayer.wrapPrefix term 0 128 := by
-  cases kernel
-  · rfl
-  · exact (dotReductionContract_proven term false).1
-  · exact (dotReductionContract_proven term true).1
-  · exact (dotReductionContract_proven term false).2
+def reference (hidden : Nat → Nat) (weight : Nat → Int) (bias : Int) : Int :=
+  MidgameScoreRange.evalClamp
+    ((BitVec.ofInt 32 (bias + sumPrefix (fun i => (hidden i : Int) * weight i) 16)).toInt / 64)
 
-def rawWord (kernel : Kernel) (hiddenBias : Nat → Int) (weight : Nat → Nat → Int)
-    (selected : Nat → Nat) (outputWeight : Nat → Int) (outputBias : Int) : BitVec 32 :=
-  let term := fun column =>
-    let hidden := hiddenWord kernel (hiddenBias column) (fun i => weight (selected i) column)
-    kernelActivation kernel hidden.toInt * outputWeight column
-  kernelDot kernel term + BitVec.ofInt 32 outputBias
-
-def referenceWord (hiddenBias : Nat → Int) (weight : Nat → Nat → Int)
-    (selected : Nat → Nat) (outputWeight : Nat → Int) (outputBias : Int) : BitVec 32 :=
-  BitVec.ofInt 32 (outputBias + sumPrefix (fun column =>
-    activation (referenceHidden (hiddenBias column) (fun i => weight (selected i) column)) *
-      outputWeight column) 128)
-
+/-- Every backend adds the bias in wrapping `i32`, shifts by `OUTPUT_WEIGHT_SCALE_BITS` and
+    clamps strictly inside the game-score range. -/
 def ForwardContract : Prop :=
-  ∀ kernel hiddenBias weight selected outputWeight outputBias,
-    rawWord kernel hiddenBias weight selected outputWeight outputBias =
-      referenceWord hiddenBias weight selected outputWeight outputBias
+  ∀ (kernel : Kernel) (hidden : Nat → Nat) (weight : Nat → Int) (bias : Int),
+    evaluate kernel hidden weight bias = reference hidden weight bias ∧
+      MidgameAspiration.FiniteScore (evaluate kernel hidden weight bias)
 
 theorem forwardContract_proven : ForwardContract := by
-  intro kernel hiddenBias weight selected outputWeight outputBias
-  unfold rawWord referenceWord
-  dsimp only
-  rw [kernelDot_eq]
-  have each (bias : Int) (selected : Nat → Int) := hiddenWordContract_proven kernel bias selected
-  simp only [each, kernelActivation_eq]
-  have wrapped := OutputLayer.wrappingDotContract_proven
-    (fun column => activation (referenceHidden (hiddenBias column)
-      (fun i => weight (selected i) column)) * outputWeight column) 0 128
-  change OutputLayer.wrapPrefix _ 0 128 = _ at wrapped
-  rw [wrapped, Int.zero_add, BitVec.add_comm, ← BitVec.ofInt_add]
-
-def score (raw : BitVec 32) : Int :=
-  MidgameScoreRange.evalClamp (min (max (raw.sshiftRight 8).toInt (-32767)) 32767)
-
-def ScoreContract : Prop :=
-  ∀ raw,
-    score raw = MidgameScoreRange.evalClamp (raw.toInt / 256) ∧
-    MidgameAspiration.FiniteScore (score raw)
-
-theorem scoreContract_proven : ScoreContract := by
-  intro raw
-  unfold score
-  refine ⟨?_, MidgameScoreRange.eval_clamp_finite _⟩
-  rw [BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow]
-  change MidgameScoreRange.evalClamp (min (max (raw.toInt / 256) (-32767)) 32767) =
-    MidgameScoreRange.evalClamp (raw.toInt / 256)
-  unfold MidgameScoreRange.evalClamp
-  omega
-
-def BackendScoreContract : Prop :=
-  ∀ kernel hiddenBias weight selected outputWeight outputBias,
-    let actual := score (rawWord kernel hiddenBias weight selected outputWeight outputBias)
-    actual = MidgameScoreRange.evalClamp
-      ((referenceWord hiddenBias weight selected outputWeight outputBias).toInt / 256) ∧
-    MidgameAspiration.FiniteScore actual
-
-theorem backendScoreContract_proven : BackendScoreContract := by
-  intro kernel hiddenBias weight selected outputWeight outputBias
-  dsimp only
-  rw [forwardContract_proven kernel hiddenBias weight selected outputWeight outputBias]
-  exact scoreContract_proven _
+  intro kernel hidden weight bias
+  unfold evaluate reference
+  rw [dotContract_proven, ← BitVec.ofInt_add, Int.add_comm]
+  exact OutputLayer.networkScoreContract_proven _
 
 end NeuralReversi.Eval.SmallNetwork

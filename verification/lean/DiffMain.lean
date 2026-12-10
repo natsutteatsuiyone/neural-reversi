@@ -16,8 +16,11 @@ public import NeuralReversi.EndgameProgress
 public import NeuralReversi.EndgameTiming
 public import NeuralReversi.Engine.SourceCases
 public import NeuralReversi.Eval.Activations
+public import NeuralReversi.Eval.FeatureTransformer.Forward
+public import NeuralReversi.Eval.Network
+public import NeuralReversi.Eval.SmallNetwork.Forward
 public import NeuralReversi.Eval.PatternUpdate.Storage
-public import NeuralReversi.Eval.WeightStream
+public import NeuralReversi.Eval.Nrw1
 public import NeuralReversi.EvalCache.Publications
 public import NeuralReversi.Flip.Dispatch.Model
 public import NeuralReversi.Flip.Model
@@ -38,6 +41,7 @@ public import NeuralReversi.PerftModel
 public import NeuralReversi.PrincipalVariation.StackAccessModel
 public import NeuralReversi.SearchCounters
 public import NeuralReversi.Stability.CutoffModel
+public import NeuralReversi.Threading.Placement
 public import NeuralReversi.Threading.StopToken
 public import NeuralReversi.TimeSettings
 public import NeuralReversi.TranspositionTable.Access
@@ -240,45 +244,145 @@ private def activationBackend (name : String) : Except String Backend :=
   | _ => .error s!"unknown activation backend: {name}"
 
 open NeuralReversi.Eval.Activations in
-private def activationHeader (header : String) :
-    Except String ((Backend × Backend) × (Nat → String)) := do
-  let [fusedName, scReluName] := header.splitOn " "
-    | throw "expected fused and SCReLU backend names"
-  let fused ← activationBackend fusedName
-  let scRelu ← activationBackend scReluName
-  pure ((fused, scRelu), fun n => s!"{fusedName}/{scReluName}: {n} activation cases, 0 mismatches")
+private def activationHeader (header : String) : Except String (Backend × (Nat → String)) := do
+  let backend ← activationBackend header
+  pure (backend, fun n => s!"{header}: {n} activation cases, 0 mismatches")
 
 private def parseActivationValues (text : String) : Except String (Array Int) :=
   ((text.splitOn " ").filter (· != "")).toArray.mapM (parseInt "activation value")
 
-private def parseActivationInput (text : String) : Except String (Array Int32) := do
-  let values ← parseActivationValues text
-  values.mapM fun n => do
-    if n < -(2^31) || n ≥ 2^31 then throw s!"input outside i32 domain: {n}"
-    pure (Int32.ofInt n)
-
 open NeuralReversi.Eval.Activations in
-private def checkActivationCase (fused scRelu : Backend) (line : String) : Except String Unit := do
+private def checkActivationCase (backend : Backend) (line : String) : Except String Unit := do
+  let compare (lanes : Nat) (output : (Nat → Int) → Nat → Int) (order : Nat → Nat)
+      (input result indices : String) : Except String Unit := do
+    let xs ← parseActivationValues input
+    let ys ← parseActivationValues result
+    let stored ← parseActivationValues indices
+    unless xs.size == lanes && ys.size == 2 * lanes && stored.size == 2 * lanes do
+      throw s!"wrong paired activation length: {line}"
+    unless xs.all (fun n => -(2^31) ≤ n && n < 2^31) do throw s!"input outside i32 domain: {line}"
+    for i in [:2 * lanes] do
+      let want := output (fun j => xs[j]!) i
+      unless stored[i]! == Int.ofNat (order i) && ys[i]! == want do
+        throw s!"paired activation mismatch at {i}: Rust index {stored[i]!}, value {ys[i]!}; model index {order i}, value {want}: {line}"
   match line.trimAscii.toString.splitOn "|" with
-  | ["fused", input, output] =>
-    let xs ← parseActivationInput input
-    let ys ← parseActivationValues output
-    unless xs.size == 16 && ys.size == 32 do throw "wrong fused activation length"
-    for i in List.finRange 32 do
-      let want := fusedOutput fused (fun j => xs[j.val]!) i
-      unless ys[i.val]! == want do
-        throw s!"fused activation mismatch at {i.val} for [{input}]: Rust {ys[i.val]!}, model {want}"
-  | ["screlu", input, output, order] =>
-    let xs ← parseActivationInput input
-    let ys ← parseActivationValues output
-    let indices ← parseActivationValues order
-    unless ys.size == xs.size && indices.size == xs.size do throw "wrong SCReLU length"
-    for i in [:xs.size] do
-      let wantIdx := Int.ofNat (scReluStoreOrder scRelu xs.size i)
-      let want := scReluOutput scRelu xs.size (fun j => xs[j]!) i
-      unless indices[i]! == wantIdx && ys[i]! == want do
-        throw s!"SCReLU mismatch for size {xs.size} at {i}: Rust index {indices[i]!}, value {ys[i]!}; model index {wantIdx}, value {want}"
+  | ["a16", input, result, indices] =>
+    compare 16 (paired16Output backend) (paired16StoreOrder backend) input result indices
+  | ["a32", input, result, indices] =>
+    compare 32 (paired32Output backend) (paired32StoreOrder backend) input result indices
   | _ => throw s!"invalid activation case: {line}"
+
+private def syntheticMix (row unit salt : Nat) : Nat :=
+  let h := (row * 0x9E3779B1 + unit * 0x85EBCA77 + salt * 0xC2B2AE3D) % 2 ^ 32
+  let h := h ^^^ (h >>> 15)
+  let h := (h * 0x2C1B3C6D) % 2 ^ 32
+  h ^^^ (h >>> 12)
+
+private def syntheticWeight (salt unit row : Nat) : Int :=
+  let h := syntheticMix row unit salt
+  if h % 16 == 0 then
+    let byte := (h >>> 8) % 256
+    if byte < 128 then Int.ofNat byte else Int.ofNat byte - 256
+  else Int.ofNat ((h >>> 8) % 31) - 15
+
+private def syntheticBias (salt unit : Nat) : Int :=
+  if unit % 16 == 5 then 32760 - Int.ofNat unit
+  else if unit % 16 == 11 then -32768 + 3 * Int.ofNat unit
+  else Int.ofNat ((syntheticMix (2 ^ 20) unit salt >>> 4) % 240) - 60
+
+private def backendHeader (label : String) (header : String) :
+    Except String (Unit × (Nat → String)) := do
+  unless ["avx512", "avx2", "neon", "scalar"].contains header do
+    throw s!"invalid {label} backend: {header}"
+  pure ((), fun n => s!"{header}: {n} {label} cases, 0 mismatches")
+
+/-- Plain feature rows of the eight symmetric images of a board. -/
+private def symmetricRows (b : Board) : Array (List Nat) :=
+  let inverses := (Array.range 8).map fun sym => (Array.range 64).map fun image =>
+    ((List.range 64).find? fun q => Eval.FeatureTransformer.symSquare sym q == image).getD 0
+  let images (sym q : Nat) : Nat :=
+    (Eval.PatternUpdate.digit b ((inverses.getD sym #[]).getD q 0)).toNat
+  (Array.range 8).map fun sym => Eval.FeatureTransformer.plainRows (images sym)
+
+/-- `boardViews` of one synthetic unit over precomputed image rows. -/
+private def unitAccumulators (rows : Array (List Nat)) (salt unit : Nat) (view : Nat → Nat) :
+    List Int :=
+  (List.range 8).map fun v =>
+    Eval.FeatureTransformer.accumulate (syntheticWeight salt unit) (syntheticBias salt unit)
+      (rows.getD (view v) [])
+
+open Eval.FeatureTransformer in
+private def checkFeatureTransformerCase (_ : Unit) (line : String) : Except String Unit := do
+  let [player, opponent, main, small] := line.trimAscii.toString.splitOn " "
+    | throw s!"malformed feature transformer case: {line}"
+  let b : Board := ⟨← parseU64 "feature bitboard" player, ← parseU64 "feature bitboard" opponent⟩
+  let rows := symmetricRows b
+  let mainExpected := (List.range 64).map fun u =>
+    mainOutput (unitAccumulators rows (u / 32) (u % 32) id)
+  let smallExpected := (List.range 16).map fun u =>
+    smallOutput (unitAccumulators rows 2 u smallView)
+  let values (text : String) := (text.splitOn ",").mapM (parseNat "feature transformer output")
+  unless (← values main) == mainExpected do
+    throw s!"main feature transformer differs: model {mainExpected} in {line}"
+  unless (← values small) == smallExpected do
+    throw s!"small feature transformer differs: model {smallExpected} in {line}"
+
+private def signedBits (bits n : Nat) : Int :=
+  let value := n % 2 ^ bits
+  if value < 2 ^ (bits - 1) then Int.ofNat value else Int.ofNat value - Int.ofNat (2 ^ bits)
+
+private def denseWeight (full : Bool) (salt stack index : Nat) : Int :=
+  let h := syntheticMix index stack salt
+  if full then signedBits 8 (h >>> 8) else Int.ofNat ((h >>> 8) % 33) - 16
+
+private def denseBias (salt stack row : Nat) : Int :=
+  Int.ofNat ((syntheticMix row stack salt >>> 4) % 8001) - 4000
+
+private def headBias (salt head : Nat) : Int :=
+  let h := syntheticMix 0 head salt
+  if head % 10 == 0 then 2147483647 - Int.ofNat (h % 1000)
+  else if head % 10 == 1 then Int.ofNat (h % 1000) - 2147483648
+  else Int.ofNat ((h >>> 4) % 200001) - 100000
+
+private def headWeight (salt head index : Nat) : Int :=
+  let h := syntheticMix index head salt
+  if head % 6 == 0 then signedBits 16 (h >>> 8) else Int.ofNat ((h >>> 8) % 401) - 200
+
+open Eval in
+private def checkNetworkCase (_ : Unit) (line : String) : Except String Unit := do
+  let [player, opponent, ply, main, small] := line.trimAscii.toString.splitOn " "
+    | throw s!"malformed network case: {line}"
+  let b : Board := ⟨← parseU64 "network bitboard" player, ← parseU64 "network bitboard" opponent⟩
+  let ply ← parseNat "network ply" ply
+  unless ply < 60 do throw s!"network ply out of range: {line}"
+  let rows := symmetricRows b
+  let l1 := (Array.range 1024).map (denseWeight (ply % 2 == 1) 100 ply)
+  let l2 := (Array.range 1024).map (denseWeight (ply / 2 % 2 == 1) 102 ply)
+  let out := (Array.range 160).map (headWeight 105 ply)
+  let stack : LayerStack.Weights :=
+    { l1Bias := denseBias 101 ply
+      l1 := fun i => l1.getD i 0
+      l2Bias := denseBias 103 ply
+      l2 := fun i => l2.getD i 0
+      outBias := headBias 104 ply
+      out := fun i => out.getD i 0 }
+  -- `Network.evaluate` with its `l1Input` bytes computed once per case.
+  let input := (Array.range 64).map (Network.l1Input fun u =>
+    unitAccumulators rows (if u < 32 then 0 else 1 + ply / 10) (u % 32) id)
+  let mainExpected := LayerStack.score stack fun i => input.getD i 0
+  unless (← parseInt "network score" main) == mainExpected do
+    throw s!"main network differs: model {mainExpected} in {line}"
+  if ply < 30 then
+    unless small == "-" do throw s!"unexpected small network score: {line}"
+  else
+    let head := ply - 30
+    let hidden := (Array.range 16).map fun u =>
+      FeatureTransformer.smallOutput
+        (unitAccumulators rows (10 + head / 10) u FeatureTransformer.smallView)
+    let smallExpected := SmallNetwork.reference (fun u => hidden.getD u 0)
+      (headWeight 107 head) (headBias 106 head)
+    unless (← parseInt "small network score" small) == smallExpected do
+      throw s!"small network differs: model {smallExpected} in {line}"
 
 open NeuralReversi.EndgameTiming in
 private def checkEndgameTimingCase (line : String) : Except String Unit := do
@@ -672,46 +776,36 @@ private def checkLargePageCase (line : String) : Except String Unit := do
       requested == (actualBytes.map toString).getD "-" && observed == trace do
     throw s!"Windows large-page outcome differs: Lean {ok}, {actualBytes}, {trace} in {line}"
 
-private def checkWeightStreamCase (line : String) : Except String Unit := do
-  let fields := line.splitOn " "
-  if let ["layout", network, bytes] := fields then
-    let expected ← match network with
-      | "main" => pure Eval.WeightStream.mainFields.sum
-      | "small" => pure Eval.WeightStream.smallFields.sum
-      | _ => throw s!"unknown network: {line}"
-    unless bytes.toNat? == some expected do
-      throw s!"weight layout length differs: Lean {expected} in {line}"
-    return ()
-  let [_, payload, terminal, maximum, interrupts, consumed, observed] := fields |
-    throw s!"malformed weight stream case: {line}"
-  let maxRead ← parseNat "read cap" maximum
-  let retries ← parseNat "interrupt count" interrupts
-  unless 0 < maxRead do throw s!"empty read cap: {line}"
-  let bytes ← (parseCsv payload).mapM fun byte => do
-    let n ← parseNat "byte" byte
-    unless n < 256 do throw s!"out-of-range byte: {line}"
-    pure (BitVec.ofNat 8 n)
-  let terminalErr : Option Eval.WeightStream.ReadError ← match terminal with
-    | "clean" => pure none
-    | "eof" => pure (some .unexpectedEof)
-    | "invalid" => pure (some .invalidData)
-    | "denied" => pure (some .permissionDenied)
-    | "other" => pure (some .other)
-    | _ => throw s!"invalid terminal result: {line}"
-  let widths := [2, 2, 4, 1, 2]
-  let bytesRead := Eval.WeightStream.consumed widths bytes.length
-  let expected ← match Eval.WeightStream.load widths bytes.length retries terminalErr with
-    | .ok () =>
-      let some (decoded, []) := Eval.WeightStream.readSlices widths bytes |
-        throw s!"weight stream model accepted an incomplete read: {line}"
-      pure (String.intercalate "," (decoded.map
-        fun value => toString (Eval.WeightStream.littleWord value).toInt))
-    | .error .unexpectedEof => pure "eof"
-    | .error .invalidData => pure "invalid"
-    | .error .permissionDenied => pure "denied"
-    | .error .other => pure "other"
-  unless bytesRead == consumed.toNat?.getD (bytes.length + 1) && expected == observed do
-    throw s!"weight stream outcome differs: Lean {bytesRead} {expected} in {line}"
+private def parseHexBytes (text : String) : Except String (List Nat) := do
+  let digit (c : Char) : Except String Nat :=
+    if '0' ≤ c ∧ c ≤ '9' then pure (c.toNat - 48)
+    else if 'a' ≤ c ∧ c ≤ 'f' then pure (c.toNat - 87)
+    else throw s!"invalid hex digit: {c}"
+  let rec pairs : List Char → Except String (List Nat)
+    | hi :: lo :: rest => do pure (((← digit hi) * 16 + (← digit lo)) :: (← pairs rest))
+    | [] => pure []
+    | [_] => throw "odd number of hex digits"
+  if text == "-" then pure [] else pairs text.toList
+
+open Eval.Nrw1 in
+private def checkNrw1Case (line : String) : Except String Unit := do
+  let [layout, hex, outcome] := line.trimAscii.toString.splitOn " "
+    | throw s!"malformed NRW1 case: {line}"
+  let fields ← if layout == "-" then pure [] else (layout.splitOn ",").mapM fun item => do
+    let count ← parseNat "NRW1 element count" (String.ofList (item.toList.drop 1))
+    match item.toList.head? with
+    | some 'b' => pure (Field.riceI8 count)
+    | some 'w' => pure (Field.riceI16 count)
+    | some 'd' => pure (Field.rawI32 count)
+    | _ => throw s!"invalid NRW1 field: {item}"
+  let row (values : List Int) : String :=
+    if values.isEmpty then "-" else ",".intercalate (values.map toString)
+  let expected := match load fields (← parseHexBytes hex) with
+    | .ok tensors => "ok:" ++ ";".intercalate (tensors.map row)
+    | .error .eof => "eof"
+    | .error .invalid => "invalid"
+  unless expected == outcome do
+    throw s!"NRW1 load differs: Lean {expected.take 80} in {line.take 400}"
 
 private def checkMoveStorageCase (line : String) : Except String Unit := do
   match line.splitOn " " with
@@ -816,6 +910,16 @@ private def checkTtSaveCase (line : String) : Except String Unit := do
   unless actual == expected do throw s!"TT saved payload differs (Lean {repr expected}): {line}"
 
 private def checkEndgameProbCutCase (line : String) : Except String Unit := do
+  if let ["fast", cutNode, beta, floor, screenBeta] := line.splitOn " " then
+    let cutNode ← parseFlag "ProbCut node kind" cutNode
+    let beta ← parseInt "ProbCut beta" beta
+    let floor ← parseInt "fast screen floor" floor
+    let screenBeta ← parseInt "screen threshold" screenBeta
+    unless EndgameProbCut.fastScreenFloor beta (EndgameProbCut.fastScreenOffset cutNode) == floor do
+      throw s!"fast screen floor disagrees with the model: {line}"
+    unless floor ≤ screenBeta do
+      throw s!"fast screen floor exceeds the screen threshold: {line}"
+    return
   let [beta, verificationBits, screenBits, upperDelta, lowerDelta, pcBeta, screenBeta] :=
     line.splitOn " " | throw s!"malformed ProbCut window case: {line}"
   let beta ← parseInt "ProbCut beta" beta
@@ -1175,9 +1279,21 @@ private def runStabilityCases (path : String) : IO CaseOutput := do
     throw (IO.userError s!"incomplete stability fixture: {tables} entries, {moves} moves, {cases.size} cases")
   return { exitCode := 0, stdout := s!"{cases.size} stability cases, 0 mismatches\n" }
 
+open NeuralReversi.Threading.Placement in
+private def checkPlacementCase (line : String) : Except String Unit := do
+  let [input, output] := line.trimAscii.toString.splitOn "|"
+    | throw s!"malformed placement case: {line}"
+  let cpus ← (if input == "-" then [] else input.splitOn ";").mapM fun record => do
+    let fields ← (record.splitOn ",").mapM (parseNat "CPU field")
+    let [id, group, index, core, llc, l3Size] := fields
+      | throw s!"malformed CPU record: {record}"
+    pure ({ id, group, index, core, llc, l3Size } : Cpu)
+  let expected ← (parseCsv output).mapM (parseNat "CPU identifier")
+  unless fillOrder cpus == expected do
+    throw s!"fill order differs: {line}, Lean returned {fillOrder cpus}"
+
 private def caseCommands : List (String × (String → IO CaseOutput)) := [
-  ("activation-cases", runHeaderCaseFile "activation backend" activationHeader
-    (fun (fused, scRelu) => checkActivationCase fused scRelu)),
+  ("activation-cases", runHeaderCaseFile "activation backend" activationHeader checkActivationCase),
   ("move-cases", runHeaderCaseFile "move generation backend" moveCasesHeader checkMoveCase),
   ("endgame-timing-cases", runCaseFile "endgame timing" checkEndgameTimingCase),
   ("time-settings-cases", runCaseFile "time settings" checkTimeSettingsCase),
@@ -1195,6 +1311,7 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
     (some "TT snapshot, lookup and save cases")),
   ("stability-cases", runStabilityCases),
   ("stop-token-cases", runCaseFile "stop token" checkStopTokenCase),
+  ("placement-cases", runCaseFile "thread placement" checkPlacementCase),
   ("root-epoch-cases", runCaseFile "root epoch" checkRootEpochCase),
   ("engine-shared-table-cases", runEngineSharedTableCases),
   ("in-flight-cases", runCaseFile "in-flight" checkInFlightCase),
@@ -1213,7 +1330,10 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("aligned-buffer-cases", runCaseFile "aligned buffer" checkAlignedBufferCase),
   ("large-page-cases", runCaseFileWith "Windows large-page" checkLargePageCase none
     (some "Windows large-page cases with modeled Win32 replies")),
-  ("weight-stream-cases", runCaseFile "weight stream" checkWeightStreamCase),
+  ("nrw1-cases", runCaseFile "NRW1 container" checkNrw1Case),
+  ("feature-transformer-cases", runHeaderCaseFile "feature transformer backend"
+    (backendHeader "feature transformer") checkFeatureTransformerCase),
+  ("network-cases", runHeaderCaseFile "network backend" (backendHeader "network") checkNetworkCase),
   ("pattern-feature-cases", runCaseFileWith "pattern feature" checkPatternFeatureCase
     (some 2592) none),
   ("flip-scalar-cases", runFlipScalarCases)

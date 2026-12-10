@@ -14,7 +14,7 @@ Steps:
    activation, timing, fixed endgame, game analysis, OBF, empties, board hash, move storage and generation, ProbCut, PV, aspiration,
    Lazy SMP, LMR, stop token, root epoch, in-flight claims, ancestor cutoffs, PV speculation guesses,
    time settings, score range, evaluation cache,
-   TT saves and snapshots, aligned-buffer, Windows large-page calls, weight streams, pattern-feature, and search counter routines,
+   TT saves and snapshots, aligned-buffer, Windows large-page calls, NRW1 containers, pattern-feature, and search counter routines,
    plus generated pattern-table bytes.
    revmodel compares them with the Lean models. The engine turn/shared-table
    source harness also checks control-flow mutations and emits all 128 split
@@ -174,11 +174,11 @@ def differential_case_specs() -> list[tuple[str, tuple[tuple[str, tuple[str, ...
                 "midgame-aspiration-cases", "endgame-aspiration-cases", "lazy-smp-cases",
                 "lmr-cases", "speculation-guess-cases"),
         *_cases("bin", "stop-token-cases", "root-epoch-cases", "in-flight-cases",
-                "ancestor-cases"),
+                "ancestor-cases", "placement-cases"),
         *_cases("default", "finite-score-cases", "eval-cache-cases"),
         *_cases("bin", "aligned-buffer-cases", "large-page-cases"),
-        ("weight-stream-cases", (("weight_stream_cases", ()),)),
-        *_cases("bin", "pattern-feature-cases"),
+        *_cases("bin", "nrw1-cases", "feature-transformer-cases", "network-cases",
+                "pattern-feature-cases"),
         ("search-counter-cases", (
             ("search_counter_cases", ()),
             ("search_counter_stats_cases", ()),
@@ -203,7 +203,7 @@ def build_difftest_bins() -> int:
         str(WORK / "target"),
     ]
     cmds = [
-        cargo_build + ["--features", "weight-stream", "--bins"],
+        cargo_build + ["--bins"],
         cargo_build + ["--features", "search-stats", "--bin", "search_counter_stats_cases"],
     ]
     with ThreadPoolExecutor(max_workers=len(cmds)) as pool:
@@ -295,7 +295,7 @@ def run_differential_checks() -> int:
 def check_fixture_dependencies() -> bool:
     workspace_lock = (REPO / "Cargo.lock").read_text(encoding="utf-8")
     fixture_lock = (LEAN_DIR / "difftest" / "Cargo.lock").read_text(encoding="utf-8")
-    for package in ("rapidhash", "byteorder", "zstd", "zstd-safe", "zstd-sys"):
+    for package in ("rapidhash",):
         pattern = rf'^name = "{re.escape(package)}"\nversion = "([^"]+)"$'
         core = re.findall(pattern, workspace_lock, re.MULTILINE)
         fixture = re.findall(pattern, fixture_lock, re.MULTILINE)
@@ -411,8 +411,8 @@ def check_generated_pattern_table() -> int:
                 if len(table) != 4 * 65536 * 32 * 2:
                     print(f"FAIL: invalid pattern table length for {arch}/{features}/{order}")
                     return 1
-                # Chunk zero, mask 1, diagonal A1-H8. The A1 bit is its leading ternary digit.
-                if int.from_bytes(table[72:74], order) != 3 ** 7:
+                # Chunk zero, mask 1, lane 24 (diagonal A1-H8). The A1 bit is its leading ternary digit.
+                if int.from_bytes(table[112:114], order) != 3 ** 7:
                     print(f"FAIL: wrong A1 diagonal contribution for {arch}/{features}/{order}")
                     return 1
                 if not little:

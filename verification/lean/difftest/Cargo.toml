@@ -7,16 +7,9 @@ default-run = "flip-scalar-difftest"
 
 [features]
 search-stats = []
-weight-stream = ["dep:byteorder", "dep:zstd"]
 
 [dependencies]
-byteorder = { version = "=1.5.0", optional = true }
 rapidhash = { version = "=4.5.1", features = ["unsafe"] }
-zstd = { version = "=0.14.5", optional = true }
-
-[[bin]]
-name = "weight_stream_cases"
-required-features = ["weight-stream"]
 
 [[bin]]
 name = "search_counter_cases"

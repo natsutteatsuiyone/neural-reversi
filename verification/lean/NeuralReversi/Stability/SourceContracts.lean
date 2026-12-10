@@ -83,6 +83,22 @@ def FullLineContract : Prop :=
 
 theorem fullLineContract_proven : FullLineContract := fullLines_correct
 
+def FullLineAvx512Contract : Prop :=
+  ∀ disc, getFullLinesAvx512 disc = getFullLines disc
+
+theorem fullLineAvx512Contract_proven : FullLineAvx512Contract := getFullLinesAvx512_eq
+
+/-- Right-hand sides are the AVX2 fallbacks: `andnot(or(b, c), a)`, `andnot(c, or(a, b))`
+and `or(xor(a, -1), or(b, c))`. -/
+def SingleEmptyTernaryContract : Prop :=
+  ∀ a b c : Word,
+    Simd.X86.ternaryWord a b c 0x10 = ~~~(b ||| c) &&& a ∧
+    Simd.X86.ternaryWord a b c 0x54 = ~~~c &&& (a ||| b) ∧
+    Simd.X86.ternaryWord a b c 0xEF = (a ^^^ BitVec.allOnes 64) ||| (b ||| c)
+
+theorem singleEmptyTernaryContract_proven : SingleEmptyTernaryContract := fun a b c =>
+  ⟨Simd.X86.ternaryWord_10 a b c, Simd.X86.ternaryWord_54 a b c, Simd.X86.ternaryWord_ef a b c⟩
+
 def ContactContract : Prop :=
   ∀ central previous full,
     let seed := previous ||| (full.intersection &&& central)

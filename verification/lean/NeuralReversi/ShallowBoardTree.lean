@@ -235,6 +235,125 @@ theorem twoPlyContract_proven : TwoPlyContract := by
   have accepted := ShallowSearch.reachesThreshold _ _ _ verified
   exact ⟨accepted, accepted.trans (ShallowSearch.reachesThreshold _ _ _ modeled).symm⟩
 
+/-- `verify_depth2` after its root wipeout check: the TT move, when it is a root move, is
+searched first and skipped by the best-first pass. -/
+def verifyDepth2 {Move : Type} [DecidableEq Move] (score : Move → Int → Int) (beta : Int)
+    (ttMove : Option Move) (rootMoves ordered : List Move) (alpha : Int) : Int :=
+  match ttMove.bind fun tt => rootMoves.find? (· == tt) with
+  | some mv =>
+    let first := score mv alpha
+    if beta ≤ first then first
+    else if rootMoves.length = 1 then first
+    else ShallowSearch.scan score (fun _ => false) beta (ordered.filter (· != mv)) (max alpha first) first
+  | none => ShallowSearch.scan score (fun _ => false) beta ordered alpha (-scoreInf)
+
+def ttFirst {Move : Type} [DecidableEq Move] (ttMove : Option Move) (rootMoves ordered : List Move) :
+    List Move :=
+  match ttMove.bind fun tt => rootMoves.find? (· == tt) with
+  | some mv => mv :: ordered.filter (· != mv)
+  | none => ordered
+
+private theorem found_root {Move : Type} [DecidableEq Move] {ttMove : Option Move}
+    {rootMoves : List Move} {mv : Move}
+    (found : (ttMove.bind fun tt => rootMoves.find? (· == tt)) = some mv) : mv ∈ rootMoves := by
+  cases ttMove with
+  | none => cases found
+  | some tt => exact List.mem_of_find?_eq_some found
+
+private theorem ttFirst_mem {Move : Type} [DecidableEq Move] (ttMove : Option Move)
+    (rootMoves ordered : List Move) (same : ∀ m, m ∈ ordered ↔ m ∈ rootMoves) (m : Move) :
+    m ∈ ttFirst ttMove rootMoves ordered ↔ m ∈ rootMoves := by
+  cases found : (ttMove.bind fun tt => rootMoves.find? (· == tt)) with
+  | none => simpa only [ttFirst, found] using same m
+  | some mv =>
+    have inRoot := found_root found
+    simp only [ttFirst, found, List.mem_cons, List.mem_filter, bne_iff_ne, ne_eq, same m]
+    by_cases eq : m = mv
+    · simp [eq, inRoot]
+    · simp [eq]
+
+private theorem verifyDepth2_eq_scan {Move : Type} [DecidableEq Move] (score : Move → Int → Int)
+    (beta : Int) (ttMove : Option Move) (rootMoves ordered : List Move) (alpha : Int)
+    (same : ∀ m, m ∈ ordered ↔ m ∈ rootMoves)
+    (finite : ∀ m ∈ rootMoves, -scoreInf ≤ score m alpha) :
+    verifyDepth2 score beta ttMove rootMoves ordered alpha =
+      ShallowSearch.scan score (fun _ => false) beta (ttFirst ttMove rootMoves ordered) alpha
+        (-scoreInf) := by
+  cases found : (ttMove.bind fun tt => rootMoves.find? (· == tt)) with
+  | none => simp only [verifyDepth2, ttFirst, found]
+  | some mv =>
+    have inRoot := found_root found
+    have keep : max (-scoreInf) (score mv alpha) = score mv alpha :=
+      Int.max_eq_right (finite mv inRoot)
+    simp only [verifyDepth2, ttFirst, found, ShallowSearch.scan, Bool.false_eq_true, ↓reduceIte, keep]
+    split
+    · rfl
+    · split
+      · rename_i single
+        obtain ⟨only, shape⟩ := List.length_eq_one_iff.mp single
+        have empty : ordered.filter (· != mv) = [] := by
+          apply List.filter_eq_nil_iff.mpr
+          intro m member
+          have here := (same m).mp member
+          rw [shape] at here inRoot
+          simp only [List.mem_singleton] at here inRoot
+          simp [here, inRoot]
+        rw [empty]
+        rfl
+      · rfl
+
+private theorem scan_no_wipeout {Move : Type} (score : Move → Int → Int) (wipeout : Move → Bool)
+    (beta : Int) : ∀ (moves : List Move) (alpha best : Int), (∀ m ∈ moves, wipeout m = false) →
+    ShallowSearch.scan score wipeout beta moves alpha best =
+      ShallowSearch.scan score (fun _ => false) beta moves alpha best
+  | [], _, _, _ => rfl
+  | m :: rest, alpha, best, clean => by
+    have head := clean m (by simp)
+    simp only [ShallowSearch.scan, head, Bool.false_eq_true, ↓reduceIte]
+    split
+    · rfl
+    · exact scan_no_wipeout score wipeout beta rest _ _
+        (fun x member => clean x (List.mem_cons_of_mem _ member))
+
+def VerifyDepth2Contract : Prop :=
+  ∀ (mc : X86Config) (fc : FlipConfig) (evaluate : LeafEval) (board : Position)
+    (rootMoves ordered : List (GeneratedSquare mc board.val))
+    (ttMove : Option (GeneratedSquare mc board.val))
+    (child : GeneratedSquare mc board.val → Int → Int → Int) (alpha beta : Int),
+    Window alpha beta → rootMoves ≠ [] →
+    (∀ square, square ∈ rootMoves ↔ square ∈ legalSquares mc board.val) →
+    (∀ square, square ∈ ordered ↔ square ∈ rootMoves) →
+    (∀ square ∈ rootMoves, EndgameCutoffs.wipesOut fc board.val square.val = false) →
+    (∀ square ∈ rootMoves, ∀ a b, Window a b →
+      Completed mc fc evaluate 1 (play mc fc board square).val a b (child square a b)) →
+    Completed mc fc evaluate 2 board alpha beta
+      (verifyDepth2 (fun square a => -(child square (-beta) (-a))) beta ttMove rootMoves ordered alpha)
+
+theorem verifyDepth2Contract_proven : VerifyDepth2Contract := by
+  intro mc fc evaluate board rootMoves ordered ttMove child alpha beta window nonempty legal same clean
+    searched
+  let sequence := ttFirst ttMove rootMoves ordered
+  have member (square : GeneratedSquare mc board.val) : square ∈ sequence ↔ square ∈ rootMoves :=
+    ttFirst_mem ttMove rootMoves ordered same square
+  have finite : ∀ square ∈ rootMoves, -scoreInf ≤ -(child square (-beta) (-alpha)) := by
+    intro square inRoot
+    have sound := replayContract_proven mc fc evaluate 1 _ _ _ _
+      (searched square inRoot (-beta) (-alpha) (PvsMoveLoop.reflectedWindow window))
+      (PvsMoveLoop.reflectedWindow window)
+    have := sound.upper
+    unfold scoreInf
+    omega
+  rw [verifyDepth2_eq_scan _ beta ttMove rootMoves ordered alpha same finite,
+    ← scan_no_wipeout _ (fun square => EndgameCutoffs.wipesOut fc board.val square.val) beta sequence
+      alpha (-scoreInf) (fun square inSequence => clean square ((member square).mp inSequence))]
+  have present : sequence ≠ [] := by
+    obtain ⟨first, rest, shape⟩ := List.exists_cons_of_ne_nil nonempty
+    exact List.ne_nil_of_mem ((member first).mpr (by simp [shape]))
+  exact Completed.turn (childDepth := 1) sequence child present
+    (fun square => (member square).trans (legal square))
+    (.inr fun square inSequence => clean square ((member square).mp inSequence))
+    (fun square inSequence _ a b good => searched square ((member square).mp inSequence) a b good)
+
 example : value ⟨false, false⟩ ⟨false, false, false⟩ (fun _ => ⟨1, by decide⟩) 1
     ⟨⟨0xfffe#64, 0xffffffffffff0000#64⟩, by unfold Board.wellFormed; decide⟩ = 1 := by decide +kernel
 

@@ -6,7 +6,7 @@ public import NeuralReversi.Eval.OutputLayer.Layout
 
 namespace NeuralReversi.Eval.OutputLayer
 
-open LinearLayer (sumPrefix)
+open LinearLayer (sumPrefix sumPrefix_split)
 
 def lowByte (w : Int) : Int := w % 256
 
@@ -106,14 +106,6 @@ theorem wrappingDotContract_proven : WrappingDotContract := by
   | zero => simp [wrapPrefix, sumPrefix]
   | succ n ih => rw [wrapPrefix, ih, ← BitVec.ofInt_add, sumPrefix, Int.add_assoc]
 
-private theorem sumPrefix_split (f : Nat → Int) (offset count : Nat) :
-    sumPrefix f (offset + count) = sumPrefix f offset + sumPrefix (fun i => f (offset + i)) count := by
-  induction count with
-  | zero => simp [sumPrefix]
-  | succ n ih =>
-    rw [Nat.add_succ, sumPrefix, sumPrefix, ih]
-    omega
-
 private theorem sumPrefix_groups (f : Nat → Int) (width count : Nat) :
     sumPrefix (fun chunk => sumPrefix (fun lane => f (chunk * width + lane)) width) count =
       sumPrefix f (count * width) := by
@@ -156,33 +148,110 @@ theorem laneReductionContract_proven : LaneReductionContract := by
       exact sumPrefix_groups (fun j => term (i * (lanes * group) + j)) group lanes
     _ = _ := sumPrefix_groups term (lanes * group) chunks
 
-def segmentTerm (first second weights : Nat → Int) (len₀ i : Nat) : Int :=
-  (if i < len₀ then first i else second (i - len₀)) * weights i
+/-- `lo_input`: `a1`, `a2`, then the skip connection. -/
+def fusedInput (a1 a2 skip : Nat → Int) (i : Nat) : Int :=
+  if i < 32 then a1 i else if i < 96 then a2 (i - 32) else skip (i - 96)
 
-def SegmentedForwardContract : Prop :=
-  ∀ first second weights len₀ len₁ bias lanes group chunks₀ chunks₁,
-    len₀ = chunks₀ * (lanes * group) → len₁ = chunks₁ * (lanes * group) →
+/-- The fused kernels reduce the three register groups lane by lane; the result is the scalar
+    wrapping dot product over the 160 concatenated activations. -/
+def FusedForwardContract : Prop :=
+  ∀ (a1 a2 skip weights : Nat → Int) (bias : Int) (lanes group chunks₁ chunks₂ : Nat),
+    32 = chunks₁ * (lanes * group) → 64 = chunks₂ * (lanes * group) →
     BitVec.ofInt 32 (bias +
-      laneSum (fun i => first i * weights i) lanes group chunks₀ +
-      laneSum (fun i => second i * weights (len₀ + i)) lanes group chunks₁) =
-      wrapPrefix (segmentTerm first second weights len₀) (BitVec.ofInt 32 bias) (len₀ + len₁)
+      laneSum (fun i => a1 i * weights i) lanes group chunks₁ +
+      laneSum (fun i => a2 i * weights (32 + i)) lanes group chunks₂ +
+      laneSum (fun i => skip i * weights (96 + i)) lanes group chunks₂) =
+      wrapPrefix (fun i => fusedInput a1 a2 skip i * weights i) (BitVec.ofInt 32 bias) 160
 
-theorem segmentedForwardContract_proven : SegmentedForwardContract := by
-  intro first second weights len₀ len₁ bias lanes group chunks₀ chunks₁ fits₀ fits₁
-  rw [laneReductionContract_proven, laneReductionContract_proven, ← fits₀, ← fits₁,
-    wrappingDotContract_proven, sumPrefix_split]
+theorem fusedForwardContract_proven : FusedForwardContract := by
+  intro a1 a2 skip weights bias lanes group chunks₁ chunks₂ fits₁ fits₂
+  rw [laneReductionContract_proven, laneReductionContract_proven, laneReductionContract_proven,
+    ← fits₁, ← fits₂, wrappingDotContract_proven, show 160 = 32 + (64 + 64) from rfl,
+    sumPrefix_split, sumPrefix_split]
   congr 1
-  have firstSum : sumPrefix (segmentTerm first second weights len₀) len₀ =
-      sumPrefix (fun i => first i * weights i) len₀ := by
+  have first : sumPrefix (fun i => fusedInput a1 a2 skip i * weights i) 32 =
+      sumPrefix (fun i => a1 i * weights i) 32 := by
     apply sumPrefix_congr
     intro i hi
-    simp [segmentTerm, hi]
-  have secondSum : sumPrefix (fun i => segmentTerm first second weights len₀ (len₀ + i)) len₁ =
-      sumPrefix (fun i => second i * weights (len₀ + i)) len₁ := by
+    simp [fusedInput, hi]
+  have second : sumPrefix (fun i => fusedInput a1 a2 skip (32 + i) * weights (32 + i)) 64 =
+      sumPrefix (fun i => a2 i * weights (32 + i)) 64 := by
+    apply sumPrefix_congr
+    intro i hi
+    have h₁ : ¬ 32 + i < 32 := by omega
+    have h₂ : 32 + i < 96 := by omega
+    simp [fusedInput, h₁, h₂]
+  have third : sumPrefix (fun i => fusedInput a1 a2 skip (32 + (64 + i)) * weights (32 + (64 + i))) 64 =
+      sumPrefix (fun i => skip i * weights (96 + i)) 64 := by
     apply sumPrefix_congr
     intro i _
-    have h : ¬ len₀ + i < len₀ := by omega
-    simp [segmentTerm, h]
-  rw [firstSum, secondSum, Int.add_assoc]
+    rw [show 32 + (64 + i) = 96 + i by omega]
+    unfold fusedInput
+    rw [ite_eq_right (by omega), ite_eq_right (by omega), Nat.add_sub_cancel_left]
+  rw [first, second, third]
+  omega
+
+/-- NEON+DotProd: `UDOT` on the low bytes, `SDOT` of `x ^ 0x80` on the high bytes, with
+    `32768 * Σ w_hi` folded into `bias_sdot` at load time. -/
+def SdotRecombineContract : Prop :=
+  ∀ (input weight : Nat → Int) (bias : Int) n,
+    (∀ i, i < n → -32768 ≤ weight i ∧ weight i ≤ 32767) →
+    BitVec.ofInt 32 (bias + 32768 * sumPrefix (fun i => signedByte (highByte (weight i))) n) +
+      (BitVec.ofInt 32 (sumPrefix (fun i => input i * lowByte (weight i)) n) +
+        (BitVec.ofInt 32
+          (sumPrefix (fun i => (input i - 128) * signedByte (highByte (weight i))) n) <<< 8)) =
+      BitVec.ofInt 32 (bias + sumPrefix (fun i => input i * weight i) n)
+
+theorem sdotRecombineContract_proven : SdotRecombineContract := by
+  intro input weight bias n valid
+  have folded : 32768 * sumPrefix (fun i => signedByte (highByte (weight i))) n +
+      (sumPrefix (fun i => input i * lowByte (weight i)) n +
+        256 * sumPrefix (fun i => (input i - 128) * signedByte (highByte (weight i))) n) =
+      sumPrefix (fun i => input i * weight i) n := by
+    induction n with
+    | zero => simp [sumPrefix]
+    | succ n ih =>
+      have rest := ih (fun i hi => valid i (by omega))
+      obtain ⟨lower, upper⟩ := valid n (by omega)
+      have code := (weightBytesContract_proven (weight n) lower upper).2.2
+      have product : input n * weight n = input n * lowByte (weight n) +
+          256 * (input n * signedByte (highByte (weight n))) := by
+        rw [Int.mul_left_comm 256, ← Int.mul_add, code]
+      rw [sumPrefix, sumPrefix, sumPrefix, sumPrefix, Int.sub_mul, product]
+      omega
+  rw [BitVec.shiftLeft_eq_mul_twoPow]
+  change _ + (_ + BitVec.ofInt 32 _ * BitVec.ofInt 32 256) = _
+  rw [BitVec.mul_comm, ← BitVec.ofInt_mul, ← BitVec.ofInt_add, ← BitVec.ofInt_add]
+  congr 1
+  omega
+
+/-- `permute_weights_range`: index `offset + i` takes the weight previously at
+    `offset + order i`. -/
+def permuteRange (offset len : Nat) (order : Nat → Nat) (weights : Nat → Int) (i : Nat) : Int :=
+  if offset ≤ i ∧ i < offset + len then weights (offset + order (i - offset)) else weights i
+
+/-- The weights as `LayerStack::load` leaves them: both activation blocks follow their store
+    order and the skip block keeps the file order. -/
+def storedWeights (order16 order32 : Nat → Nat) (weights : Nat → Int) : Nat → Int :=
+  permuteRange 32 64 order32 (permuteRange 0 32 order16 weights)
+
+def PermuteRangeContract : Prop :=
+  ∀ (order16 order32 : Nat → Nat) (weights : Nat → Int),
+    (∀ i, i < 32 → storedWeights order16 order32 weights i = weights (order16 i)) ∧
+    (∀ i, i < 64 → storedWeights order16 order32 weights (32 + i) = weights (32 + order32 i)) ∧
+    (∀ i, 96 ≤ i → storedWeights order16 order32 weights i = weights i)
+
+theorem permuteRangeContract_proven : PermuteRangeContract := by
+  intro order16 order32 weights
+  refine ⟨?_, ?_, ?_⟩
+  · intro i hi
+    unfold storedWeights permuteRange
+    rw [ite_eq_right (by omega), ite_eq_left (by omega), Nat.zero_add, Nat.sub_zero]
+  · intro i hi
+    unfold storedWeights permuteRange
+    rw [ite_eq_left (by omega), Nat.add_sub_cancel_left, ite_eq_right (by omega)]
+  · intro i hi
+    unfold storedWeights permuteRange
+    rw [ite_eq_right (by omega), ite_eq_right (by omega)]
 
 end NeuralReversi.Eval.OutputLayer

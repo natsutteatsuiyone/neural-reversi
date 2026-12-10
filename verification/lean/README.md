@@ -34,14 +34,14 @@ cargo make verify-lean                             # wrapper around check.py
 2. Scans every `.lean` file with [`scripts/check_policy.py`](scripts/check_policy.py) for forbidden proof shortcuts and runs its regression checks.
 3. Runs `lake build NeuralReversi revmodel` (with `-DwarningAsError=true -M4096`), including [`Audit.lean`](Audit.lean), [`CSimpAuditRegression.lean`](CSimpAuditRegression.lean), and [`AuditOwnershipRegression.lean`](AuditOwnershipRegression.lean).
 4. Runs [`scripts/check_policy_lean_regression.py`](scripts/check_policy_lean_regression.py) alongside the Rust differential checks.
-5. Unless `--lean-only` is set, builds and runs [`difftest/`](difftest/Cargo.toml) (without `.zst` neural weights) and checks its outputs against [`revmodel`](DiffMain.lean), then runs `crates/reversi-core/build.rs` for little- and big-endian targets to verify generated pattern-table bytes and stale-output cleanup.
+5. Unless `--lean-only` is set, builds and runs [`difftest/`](difftest/Cargo.toml) (without neural weight files; the NRW1, feature-transformer and network fixtures build synthetic tensors) and checks its outputs against [`revmodel`](DiffMain.lean), then runs `crates/reversi-core/build.rs` for little- and big-endian targets to verify generated pattern-table bytes and stale-output cleanup.
    This also runs the [engine source harness](scripts/check_engine_turn.py), rejects its 18 control-flow mutations, and compares all 128 shared-table split cases with the Lean model.
 
 ### CI and platform-specific checks
 
 - [`.github/workflows/verify-lean.yml`](../../.github/workflows/verify-lean.yml) runs `verification/lean/check.py` on Linux x86-64 whenever verification files or `reversi-core` sources change.
 - **AArch64 NEON / SHA3**: on an AArch64 host with SHA3, run `check.py` with `RUSTFLAGS="-Ctarget-feature=+sha3"` (`neon-sha3`) and `RUSTFLAGS="-Ctarget-feature=-sha3"` (`neon`).
-- **Weight-backed engine tests**: run `cargo test --locked -p reversi-core` with the local `.zst` weight files in the repository root.
+- **Weight-backed engine tests**: run `cargo test --locked -p reversi-core` with the local `.nrw` weight files in the repository root.
 
 ## Endgame MIR and replay checks
 
@@ -76,15 +76,6 @@ After a deliberate change, `--write` regenerates the affected proof inputs. The 
     test "$status" -eq 20
   ) &&
   python3 verification/lean/check.py --move-bound-certificate target/verify-lean/mobility-bound-35.lrat
-  ```
-
-- **Local weight-file lengths**: compare decoded lengths of local weight files against the Lean stream model:
-
-  ```bash
-  cargo run --quiet --release --locked --manifest-path verification/lean/difftest/Cargo.toml \
-    --target-dir target/verify-lean/target --features weight-stream --bin weight_stream_cases \
-    -- eval-e6bbc4f6.zst eval_sm-e6bbc4f6.zst > target/verify-lean/weight-files.txt
-  verification/lean/.lake/build/bin/revmodel weight-stream-cases target/verify-lean/weight-files.txt
   ```
 
 ## Engine turn, shared-table and stop-token lifetimes
@@ -171,7 +162,7 @@ requirement visible in the proof model.
 - **Trace and concurrency premises**: PVS, TT, evaluation-cache, PV, and deadline proofs assume matched atomic read-from, publication, and call histories. Relating every compiled Rust execution to these primitive trace events remains open.
 - **Key side conditions**:
   - AArch64 NEON-SHA3 move generation and batch `flip2`–`flip4` proofs require disjoint bitboards (enforced in Rust by `Board::from_bitboards`).
-  - Input-layer and small-network row bounds require every pattern lane to be below its pattern size (checked per evaluation in debug builds only).
+  - Feature-transformer row lookups require every pattern lane to be below its pattern size (the kernels index with `get_unchecked` and do not check it).
   - `EvalCache` key uniqueness requires at least `2^18` entries.
   - ProbCut full-game bounds are conditional on the shallow overestimate fitting the verification margin.
   - `AlignedBuffer` drop proofs cover normal drops and a single unwind, not a double panic or `panic = "abort"`.

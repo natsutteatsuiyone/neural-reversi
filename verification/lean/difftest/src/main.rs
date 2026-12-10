@@ -1,6 +1,8 @@
 #[allow(dead_code, clippy::enum_variant_names)]
 #[path = "../../../../crates/reversi-core/src"]
 mod engine {
+    #[path = "../../../verification/lean/difftest/src/activation_cases.rs"]
+    pub mod activation_cases;
     #[path = "eval/network/activations.rs"]
     pub mod activations;
     #[path = "util/align.rs"]
@@ -19,7 +21,7 @@ mod engine {
     pub mod types;
 }
 use engine::{
-    activations, align, bitboard, constants, level, probcut, score, search_stack, square, types,
+    activation_cases, bitboard, constants, level, probcut, score, search_stack, square, types,
 };
 
 #[allow(dead_code)]
@@ -43,7 +45,6 @@ mod util {
     pub use crate::engine::align;
 }
 
-mod activation_cases;
 #[path = "../../../../crates/reversi-core/src/search/aspiration.rs"]
 #[allow(dead_code)]
 mod aspiration;

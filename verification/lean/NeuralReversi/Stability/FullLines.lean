@@ -1,5 +1,6 @@
 module
 public import NeuralReversi.Stability.Horizontal
+public import NeuralReversi.Simd.TernaryProperties
 
 @[expose] public section
 
@@ -262,5 +263,154 @@ theorem fullLines_bits (disc : Word) (axis : Fin 4) (sq : Fin 64) :
 theorem fullLines_correct (disc : Word) (axis : Fin 4) (sq : Fin 64) :
     (field (getFullLines disc) axis).getLsbD sq.val = true ↔ FullAt disc axis sq := by
   rw [fullLines_bits, lineBits_iff]
+
+/-- `_mm_cmpeq_epi8(d, -1)`, low quadword: a byte is all-ones exactly when it equals `0xff`. -/
+def fullBytes (disc : Word) : List Nat → Word
+  | [] => 0
+  | row :: rest =>
+      (if (disc >>> (8 * row)).setWidth 8 = (255 : BitVec 8) then ((255 : Word) <<< (8 * row))
+        else 0) ||| fullBytes disc rest
+
+/-- One 64-bit lane of the `vpternlogq` diagonal fold; `0xE0` is `a & (b | c)`. -/
+def diagFoldAvx512 (disc : Word) (s1 s2 s4 : Nat) (l1 r1 l2 r2 l4 r4 : Word) : Word :=
+  let l := Simd.X86.ternaryWord disc (disc >>> s1) l1 0xE0
+  let r := Simd.X86.ternaryWord disc (disc <<< s1) r1 0xE0
+  let l := Simd.X86.ternaryWord l (l >>> s2) l2 0xE0
+  let r := Simd.X86.ternaryWord r (r <<< s2) r2 0xE0
+  let l := Simd.X86.ternaryWord l (l >>> s4) l4 0xE0
+  let r := Simd.X86.ternaryWord r (r <<< s4) r4 0xE0
+  l &&& r
+
+/-- `get_full_lines_avx512`: lane 0 folds the shift-7 diagonals, lane 1 the shift-9 ones. -/
+def getFullLinesAvx512 (disc : Word) : FullLines :=
+  let v := disc &&& rotateRight disc 8
+  let v := v &&& rotateRight v 16
+  let v := v &&& rotateLeft v 32
+  ⟨fullBytes disc [0,1,2,3,4,5,6,7], v,
+    diagFoldAvx512 disc 7 14 28 0xff01010101010101 0x80808080808080ff 0xffff030303030303
+      0xc0c0c0c0c0c0ffff 0xffffffff0f0f0f0f 0xf0f0f0f0ffffffff,
+    diagFoldAvx512 disc 9 18 36 0xff80808080808080 0x01010101010101ff 0xffffc0c0c0c0c0c0
+      0x030303030303ffff 0xfffffffff0f0f0f0 0x0f0f0f0fffffffff⟩
+
+private theorem byte255_getLsbD : ∀ j : Fin 8, (255 : BitVec 8).getLsbD j.val = true := by decide
+
+private theorem byte_full_iff (disc : Word) (r : Nat) :
+    (disc >>> (8 * r)).setWidth 8 = (255 : BitVec 8) ↔
+      ∀ j, j < 8 → disc.getLsbD (8 * r + j) = true := by
+  constructor
+  · intro h j hj
+    have bit := congrArg (fun w : BitVec 8 => w.getLsbD j) h
+    simpa only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hj, decide_true,
+      Bool.true_and, byte255_getLsbD ⟨j, hj⟩] using bit
+  · intro h
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hj, decide_true,
+      Bool.true_and, byte255_getLsbD ⟨j, hj⟩, h j hj]
+
+private theorem fullBytes_getLsbD (disc : Word) (i : Nat) (hi : i < 64) :
+    (fullBytes disc [0,1,2,3,4,5,6,7]).getLsbD i =
+      decide ((disc >>> (8 * (i / 8))).setWidth 8 = (255 : BitVec 8)) := by
+  have hrow : ∀ (r : Nat),
+      ((if (disc >>> (8 * r)).setWidth 8 = (255 : BitVec 8) then ((255 : Word) <<< (8 * r))
+        else 0).getLsbD i) =
+        (decide (i / 8 = r) && decide ((disc >>> (8 * r)).setWidth 8 = (255 : BitVec 8))) := by
+    intro r
+    split
+    · rename_i hbit
+      simp only [hbit, decide_true, Bool.and_true, BitVec.getLsbD_shiftLeft, hi, Bool.true_and]
+      by_cases hlt : i < 8 * r
+      · have hne : i / 8 ≠ r := by omega
+        simp [hlt, hne]
+      · have hsub64 : i - 8 * r < 64 := by omega
+        have hlt8 : (i - 8 * r < 8) ↔ (i / 8 = r) := by omega
+        simp only [hlt, decide_false, Bool.not_false, Bool.true_and, word255_getLsbD _ hsub64, hlt8]
+    · rename_i hbit
+      rw [decide_eq_false hbit, Bool.and_false]
+      exact BitVec.getLsbD_zero
+  simp only [fullBytes, BitVec.getLsbD_or, hrow]
+  have hr : i / 8 = 0 ∨ i / 8 = 1 ∨ i / 8 = 2 ∨ i / 8 = 3 ∨
+      i / 8 = 4 ∨ i / 8 = 5 ∨ i / 8 = 6 ∨ i / 8 = 7 := by omega
+  rcases hr with hr | hr | hr | hr | hr | hr | hr | hr <;> simp [hr]
+
+private theorem fullBytes_bits (disc : Word) (sq : Fin 64) :
+    (fullBytes disc [0,1,2,3,4,5,6,7]).getLsbD sq.val = lineBits disc 0 sq.val := by
+  rw [fullBytes_getLsbD disc sq.val sq.isLt]
+  apply Bool.eq_iff_iff.mpr
+  rw [decide_eq_true_eq, byte_full_iff, lineBits_iff]
+  have row : ∀ t : Nat, sameLine 0 sq.val t ↔ sq.val / 8 = t / 8 := fun _ => Iff.rfl
+  constructor
+  · intro h t same
+    have cell := h (t.val % 8) (Nat.mod_lt _ (by decide))
+    rw [show 8 * (sq.val / 8) + t.val % 8 = t.val by have := (row t.val).mp same; omega] at cell
+    exact cell
+  · intro h j hj
+    have inside : 8 * (sq.val / 8) + j < 64 := by have := sq.isLt; omega
+    exact h ⟨8 * (sq.val / 8) + j, inside⟩ ((row _).mpr (by simp only; omega))
+
+private def d9SupportAvx512 : Support :=
+  let s0 : Support := fun i => [i]
+  let l1 := stepAnd s0 (stepMaskShr s0 0xff80808080808080 9)
+  let r1 := stepAnd s0 (stepMaskShl s0 0x01010101010101ff 9)
+  let l2 := stepAnd l1 (stepMaskShr l1 0xffffc0c0c0c0c0c0 18)
+  let r2 := stepAnd r1 (stepMaskShl r1 0x030303030303ffff 18)
+  let l3 := stepAnd l2 (stepMaskShr l2 0xfffffffff0f0f0f0 36)
+  let r3 := stepAnd r2 (stepMaskShl r2 0x0f0f0f0fffffffff 36)
+  stepAnd l3 r3
+
+private theorem avx512_mask_bounds_ok :
+    (∀ i : Fin 64, (0xfffffffff0f0f0f0 : Word).getLsbD i.val = false → i.val + 36 < 64) ∧
+    (∀ i : Fin 64, (0x0f0f0f0fffffffff : Word).getLsbD i.val = false → 36 ≤ i.val) := by
+  decide +kernel
+
+private theorem d9Avx512_matches (disc : Word) :
+    Matches (getFullLinesAvx512 disc).d9 disc d9SupportAvx512 := by
+  have mb := mask_bounds_ok
+  have mb' := avx512_mask_bounds_ok
+  have h0 := matches_self disc
+  simp only [getFullLinesAvx512, diagFoldAvx512, Simd.X86.ternaryWord_e0, d9SupportAvx512]
+  have l1 := matches_and h0 (matches_mask_shr h0 _ 9 (fun i hi h => mb.2.2.2.2.2.2.1 ⟨i, hi⟩ h))
+  have r1 := matches_and h0 (matches_mask_shl h0 _ 9 (fun i hi h => mb.2.2.2.2.2.2.2.1 ⟨i, hi⟩ h))
+  have l2 := matches_and l1 (matches_mask_shr l1 _ 18 (fun i hi h => mb.2.2.2.2.2.2.2.2.1 ⟨i, hi⟩ h))
+  have r2 := matches_and r1 (matches_mask_shl r1 _ 18 (fun i hi h => mb.2.2.2.2.2.2.2.2.2.1 ⟨i, hi⟩ h))
+  have l3 := matches_and l2 (matches_mask_shr l2 _ 36 (fun i hi h => mb'.1 ⟨i, hi⟩ h))
+  have r3 := matches_and r2 (matches_mask_shl r2 _ 36 (fun i hi h => mb'.2 ⟨i, hi⟩ h))
+  exact matches_and l3 r3
+
+private theorem d9SupportAvx512_equiv : ∀ sq : Fin 64,
+    (d9SupportAvx512 sq.val).all (fun t => decide (t ∈ lineCells 3 sq.val)) = true ∧
+    (lineCells 3 sq.val).all (fun t => decide (t ∈ d9SupportAvx512 sq.val)) = true := by
+  decide +kernel
+
+private theorem d9Avx512_bits (disc : Word) (sq : Fin 64) :
+    (getFullLinesAvx512 disc).d9.getLsbD sq.val = lineBits disc 3 sq.val := by
+  rw [d9Avx512_matches disc sq.val sq.isLt]
+  unfold lineBits
+  have heq := d9SupportAvx512_equiv sq
+  apply list_all_eq_of_subset
+  · intro x hx
+    exact of_decide_eq_true (List.all_eq_true.mp heq.1 x hx)
+  · intro y hy
+    exact of_decide_eq_true (List.all_eq_true.mp heq.2 y hy)
+
+/-- The AVX-512VL kernel returns the same four masks as the portable fold. -/
+theorem getFullLinesAvx512_eq (disc : Word) : getFullLinesAvx512 disc = getFullLines disc := by
+  have hh : (getFullLinesAvx512 disc).h = (getFullLines disc).h := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    exact (fullBytes_bits disc ⟨i, hi⟩).trans (fullLines_bits disc 0 ⟨i, hi⟩).symm
+  have hv : (getFullLinesAvx512 disc).v = (getFullLines disc).v := rfl
+  have hd7 : (getFullLinesAvx512 disc).d7 = (getFullLines disc).d7 := by
+    simp only [getFullLinesAvx512, diagFoldAvx512, Simd.X86.ternaryWord_e0, getFullLines, Id.run,
+      pure]
+  have hd9 : (getFullLinesAvx512 disc).d9 = (getFullLines disc).d9 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    exact (d9Avx512_bits disc ⟨i, hi⟩).trans (fullLines_bits disc 3 ⟨i, hi⟩).symm
+  generalize getFullLinesAvx512 disc = a at *
+  generalize getFullLines disc = b at *
+  cases a
+  cases b
+  simp_all
 
 end NeuralReversi.Stability

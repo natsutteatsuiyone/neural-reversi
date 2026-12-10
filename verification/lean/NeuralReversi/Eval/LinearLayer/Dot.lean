@@ -111,4 +111,59 @@ theorem mixedDotContract_proven : MixedDotContract := by
     unfold byteDot
     omega
 
+/-- `VPMADDUBSW` then `VPMADDWD` by ones on the whole byte: each pair sum saturates to `i16`. -/
+def x86UnsaturatedDot (a b : Nat → Int) : Int :=
+  satPair (a 0) (a 1) (b 0) (b 1) + satPair (a 2) (a 3) (b 2) (b 3)
+
+/-- `pair_sums_fit_i16` on one pair of adjacent packed weights. -/
+def pairFits (w₀ w₁ : Int) : Bool :=
+  decide (max w₀ 0 + max w₁ 0 ≤ 128) && decide (-128 ≤ min w₀ 0 + min w₁ 0)
+
+private theorem partBound {a w : Int} (aLo : 0 ≤ a) (aHi : a ≤ 255) :
+    255 * min w 0 ≤ a * w ∧ a * w ≤ 255 * max w 0 := by
+  by_cases sign : 0 ≤ w
+  · have upper := Int.mul_le_mul_of_nonneg_right aHi sign
+    have lower := Int.mul_nonneg aLo sign
+    omega
+  · have lower := Int.mul_le_mul_of_nonpos_right aHi (show w ≤ 0 by omega)
+    have upper := Int.mul_nonpos_of_nonneg_of_nonpos aLo (show w ≤ 0 by omega)
+    omega
+
+def UnsaturatedDotContract : Prop :=
+  ∀ (a b : Nat → Int),
+    (∀ lane, lane < 4 → 0 ≤ a lane ∧ a lane ≤ 255) →
+    pairFits (b 0) (b 1) = true → pairFits (b 2) (b 3) = true →
+    x86UnsaturatedDot a b = byteDot a b
+
+theorem unsaturatedDotContract_proven : UnsaturatedDotContract := by
+  intro a b ha low high
+  unfold pairFits at low high
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at low high
+  have p₀ := partBound (w := b 0) (ha 0 (by decide)).1 (ha 0 (by decide)).2
+  have p₁ := partBound (w := b 1) (ha 1 (by decide)).1 (ha 1 (by decide)).2
+  have p₂ := partBound (w := b 2) (ha 2 (by decide)).1 (ha 2 (by decide)).2
+  have p₃ := partBound (w := b 3) (ha 3 (by decide)).1 (ha 3 (by decide)).2
+  unfold x86UnsaturatedDot satPair byteDot
+  omega
+
+/-- `(x ^ 0x80) as i8` of an unsigned byte. -/
+def signFlip (a : Nat) : Int :=
+  if a ^^^ 128 < 128 then ((a ^^^ 128 : Nat) : Int) else ((a ^^^ 128 : Nat) : Int) - 256
+
+private theorem signFlip_byte : ∀ a : Fin 256, signFlip a.val = (a.val : Int) - 128 := by
+  decide +kernel
+
+/-- Flipping the sign bit recentres the byte, and the signed products of `SMULL` fit `i16`. -/
+def SignFlipContract : Prop :=
+  (∀ a, a < 256 → signFlip a = (a : Int) - 128) ∧
+  ∀ a w : Int, 0 ≤ a → a ≤ 255 → -128 ≤ w → w ≤ 127 →
+    -16384 ≤ (a - 128) * w ∧ (a - 128) * w ≤ 16384
+
+theorem signFlipContract_proven : SignFlipContract := by
+  refine ⟨fun a small => signFlip_byte ⟨a, small⟩, ?_⟩
+  intro a w aLo aHi wLo wHi
+  have abs := Int.natAbs_mul (a - 128) w
+  have bound := Nat.mul_le_mul (show (a - 128).natAbs ≤ 128 by omega) (show w.natAbs ≤ 128 by omega)
+  omega
+
 end NeuralReversi.Eval.LinearLayer

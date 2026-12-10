@@ -1,6 +1,9 @@
 use std::io::{self, Write};
 
-use crate::probcut::{ENDGAME_LEVELS, EndgameWindow};
+use crate::probcut::{
+    ENDGAME_LEVELS, EndgameNodeFeatures, EndgameWindow, endgame_fast_screen_floor,
+    endgame_probcut_window_with_features,
+};
 use crate::score::Score;
 
 fn write_window(out: &mut impl Write, beta: Score, margins: (f64, f64)) -> io::Result<()> {
@@ -49,6 +52,34 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                                 empties, level, cut_node, beta, evaluation,
                             ),
                         )?;
+                    }
+                }
+            }
+        }
+    }
+
+    for empties in [0, 12, 13, 20, 21, 30, 64] {
+        for level in ENDGAME_LEVELS {
+            for cut_node in [false, true] {
+                for beta in betas {
+                    for evaluation in evaluations {
+                        for (total_mobility, empty_corners) in [(0, 0), (3, 4), (11, 1), (40, 2)] {
+                            let features = EndgameNodeFeatures {
+                                total_mobility,
+                                empty_corners,
+                            };
+                            let window = endgame_probcut_window_with_features(
+                                empties, level, cut_node, beta, evaluation, features,
+                            );
+                            writeln!(
+                                out,
+                                "fast {} {} {} {}",
+                                u8::from(cut_node),
+                                beta.value(),
+                                endgame_fast_screen_floor(cut_node, beta).value(),
+                                window.screen_beta.value(),
+                            )?;
+                        }
                     }
                 }
             }
