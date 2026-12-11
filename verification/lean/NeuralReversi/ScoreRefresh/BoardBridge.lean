@@ -13,7 +13,7 @@ def discScore (b : Board) : DiscScore :=
 
 def finalDiscDiff (checked : Bool) (b : Board) : Except String DiscScore :=
   if checked && NeuralReversi.Board.emptySquares b != 0 then
-    .error "final_disc_diff requires no empty squares; use solve_disc_diff() for boards with empties"
+    .error "full_board_disc_diff requires no empty squares; use terminal_disc_diff() for boards with empties"
   else .ok (discScore b)
 
 def finalScore (checked : Bool) (b : Board) : Except String Score :=
@@ -49,7 +49,7 @@ theorem solveDiscDiff_wrap (checked : Bool) (b : Board) (empties : Word) :
 theorem finalDiscDiff_raw (checked : Bool) (b : Board) :
     (finalDiscDiff checked b).map DiscScore.value =
       if checked && NeuralReversi.Board.emptySquares b != 0 then
-        .error "final_disc_diff requires no empty squares; use solve_disc_diff() for boards with empties"
+        .error "full_board_disc_diff requires no empty squares; use terminal_disc_diff() for boards with empties"
       else .ok (NeuralReversi.Board.discScore b) := by
   unfold finalDiscDiff
   split <;> rfl
@@ -99,7 +99,7 @@ theorem solve_scaled_awarded (b : Board) (wf : NeuralReversi.Board.wellFormed b)
 theorem finalScore_scaled (checked : Bool) (b : Board) :
     (finalScore checked b).map (fun s => s.raw.toInt) =
       if checked && NeuralReversi.Board.emptySquares b != 0 then
-        .error "final_disc_diff requires no empty squares; use solve_disc_diff() for boards with empties"
+        .error "full_board_disc_diff requires no empty squares; use terminal_disc_diff() for boards with empties"
       else .ok (256 * (2 * ((NeuralReversi.Board.playerCount b).toNat : Int) - 64)) := by
   have hb := NeuralReversi.Board.discScoreContract_proven b
   have valid : ¬ ((NeuralReversi.Board.discScore b).toInt < -127 ∨

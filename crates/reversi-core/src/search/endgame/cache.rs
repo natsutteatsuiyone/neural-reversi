@@ -200,7 +200,7 @@ mod tests {
                 return if next.has_legal_moves() {
                     -alphabeta(next, -beta, -alpha)
                 } else {
-                    board.solve_disc_diff(board.empty_count()).value()
+                    board.terminal_disc_diff(board.empty_count()).value()
                 };
             }
             let mut best = -65;

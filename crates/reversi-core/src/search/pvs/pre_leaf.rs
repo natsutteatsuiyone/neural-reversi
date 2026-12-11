@@ -485,7 +485,7 @@ mod tests {
                 return if opponent.has_legal_moves() {
                     -alphabeta(opponent, -beta, -alpha)
                 } else {
-                    board.solve(board.empty_count())
+                    board.terminal_score(board.empty_count())
                 };
             }
             let mut best = -Score::INF;

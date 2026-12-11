@@ -506,7 +506,7 @@ mod tests {
         let third = engine.open_sharing(Some(first));
         assert!(!Arc::ptr_eq(&table(&engine, first), &table(&engine, third)));
 
-        play(&engine, first, board());
+        let _ = play(&engine, first, board());
         engine.resize_tt(second, 2);
         let resized = table(&engine, second);
         assert_eq!(resized.mb_size(), 2);

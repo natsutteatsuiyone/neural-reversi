@@ -45,7 +45,7 @@ def BoardScoreContract : Prop :=
   (∀ checked (b : BoardBridge.Board),
     (BoardBridge.finalScore checked b).map (fun s => s.raw.toInt) =
       if checked && Board.emptySquares b != 0 then
-        .error "final_disc_diff requires no empty squares; use solve_disc_diff() for boards with empties"
+        .error "full_board_disc_diff requires no empty squares; use terminal_disc_diff() for boards with empties"
       else .ok (256 * (2 * ((Board.playerCount b).toNat : Int) - 64))) ∧
   ∀ (b : BoardBridge.Board), Board.wellFormed b →
     (BoardBridge.solve true b (Board.emptyCount b)).map (fun s => s.raw.toInt) =

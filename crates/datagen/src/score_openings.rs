@@ -132,7 +132,7 @@ fn enumerate_positions(
     visited: &mut HashSet<Board>,
     positions: &mut Vec<(Board, PlayerColor)>,
 ) {
-    let canonical = board.unique();
+    let canonical = board.canonical();
     if !visited.insert(canonical) {
         return;
     }

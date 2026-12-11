@@ -471,7 +471,7 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
             ctx.undo_pass();
             return score;
         }
-        return board.solve(ctx.n_empties);
+        return board.terminal_score(ctx.n_empties);
     }
 
     let child_ply = ctx.ply() + 1;
@@ -489,7 +489,7 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
             } else {
                 let next = board.make_move_with_flipped(flipped, sq);
                 if child_ply == INITIAL_EMPTY_COUNT {
-                    -next.final_score()
+                    -next.full_board_score()
                 } else {
                     let cache_key = ctx.prefetch_eval_cache(&next);
                     ctx.update(sq, flipped);
@@ -635,7 +635,7 @@ fn evaluate_very_shallow(
     empties: Empties,
 ) -> DiscScore {
     match empties.count() {
-        0 => board.final_disc_diff(),
+        0 => board.full_board_disc_diff(),
         1 => {
             let [sq] = empties.first();
             solve1(ctx, board.player(), alpha, sq)
@@ -836,7 +836,7 @@ fn null_window_search<C: StopCheck>(
         let next = board.switch_players();
         let next_moves = next.legal_moves();
         if next_moves.is_empty() {
-            return board.solve_disc_diff(n_empties);
+            return board.terminal_disc_diff(n_empties);
         }
         ctx.increment_nodes();
         return -null_window_search(ctx, &next, -beta, caches, stop, next_moves, empties);
@@ -967,7 +967,7 @@ fn shallow_search<const EMPTIES: u32>(
         let next = board.switch_players();
         let next_moves = next.legal_moves();
         if next_moves.is_empty() {
-            return board.solve_disc_diff(EMPTIES);
+            return board.terminal_disc_diff(EMPTIES);
         }
         ctx.increment_nodes();
         return -shallow_search::<EMPTIES>(ctx, &next, -beta, sc, next_moves, empties);
@@ -1196,7 +1196,7 @@ mod tests {
         let player = 0xffff_fffe_u64;
         let board = Board::from_bitboards(player, !(player | 1));
         let after_pass = board.switch_players().make_move(Square::A1);
-        let exact = after_pass.final_score();
+        let exact = after_pass.full_board_score();
         assert_eq!(exact.to_disc_diff().value(), -14);
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();

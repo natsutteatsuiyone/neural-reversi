@@ -741,7 +741,7 @@ impl Model {
             false,
         );
         let inner = block.inner(area);
-        let board = state.board.to_string_as_board(state.side_to_move);
+        let board = state.board.to_grid_string(state.side_to_move);
         let label = Style::default().fg(Color::DarkGray);
         let mut lines = vec![Line::from(vec![
             Span::raw("  "),

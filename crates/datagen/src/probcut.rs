@@ -248,7 +248,7 @@ pub(crate) fn execute(input: &Path, output: &Path) -> anyhow::Result<()> {
 
     read_game_lines(reader, input, |game, moves| {
         let mut samples: Vec<(ProbCutSample, Score)> = Vec::new();
-        replay(moves, |board, _, _| {
+        let _ = replay(moves, |board, _, _| {
             if !insert_midgame_position(&mut visited, board) {
                 return;
             }
@@ -501,7 +501,7 @@ mod tests {
         let rotated_board = replay(&rotated_moves, |_, _, _| {}).unwrap().0;
 
         assert_eq!(rotated_board, board.rotate_180_clockwise());
-        assert_eq!(board.unique(), rotated_board.unique());
+        assert_eq!(board.canonical(), rotated_board.canonical());
 
         let mut visited = HashSet::new();
         assert!(insert_midgame_position(&mut visited, &board));

@@ -1,7 +1,7 @@
 //! Canonical-board score patching across binary record files.
 //!
 //! Reads a source binary record file, maps each canonical board
-//! ([`Board::unique`]) to `(score, game_score, is_random)`, and overwrites
+//! ([`Board::canonical`]) to `(score, game_score, is_random)`, and overwrites
 //! those three fields in matching target records while preserving original
 //! bitboards and untouched metadata.
 
@@ -37,7 +37,7 @@ pub(crate) fn execute(source: &Path, target_dir: &Path, pattern: &str) -> anyhow
             game_score: r.game_score,
             is_random: r.is_random,
         };
-        if score_map.insert(r.board.unique(), patch).is_some() {
+        if score_map.insert(r.board.canonical(), patch).is_some() {
             duplicates += 1;
         }
     }
@@ -72,7 +72,7 @@ pub(crate) fn execute(source: &Path, target_dir: &Path, pattern: &str) -> anyhow
 
     for path in &target_files {
         let stats = record::rewrite_raw_records(path, |raw| {
-            let Some(&patch) = score_map.get(&raw.board().unique()) else {
+            let Some(&patch) = score_map.get(&raw.board().canonical()) else {
                 return false;
             };
             raw.set_scores(patch.score, patch.game_score, patch.is_random);
@@ -162,7 +162,7 @@ mod tests {
 
         let after_d3 = *GameState::from_moves(&[Square::D3]).unwrap().board();
         let after_f5 = *GameState::from_moves(&[Square::F5]).unwrap().board();
-        assert_eq!(after_d3.unique(), after_f5.unique());
+        assert_eq!(after_d3.canonical(), after_f5.canonical());
         assert_ne!(after_d3, after_f5);
 
         let unmatched = *GameState::from_moves(&[Square::D3, Square::C3])
@@ -183,7 +183,7 @@ mod tests {
             GameRecord {
                 game_id: 2,
                 ply: 1,
-                board: after_d3.unique(),
+                board: after_d3.canonical(),
                 score: -3.5,
                 game_score: Some(-4),
                 side_to_move: PlayerColor::Black,

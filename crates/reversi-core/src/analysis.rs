@@ -134,7 +134,7 @@ pub fn analyze_game(
             }
             -analysis.checked_score()?
         }
-        SeedPosition::Terminal => final_board.solve(final_board.empty_count()),
+        SeedPosition::Terminal => final_board.terminal_score(final_board.empty_count()),
     };
 
     for (move_index, step) in steps.iter().enumerate().rev() {

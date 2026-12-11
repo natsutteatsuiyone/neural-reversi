@@ -310,7 +310,7 @@ fn play_game(
         let final_side_to_move = game.side_to_move();
         let final_board = *game.board();
         let final_score = final_board
-            .solve_disc_diff(final_board.empty_count())
+            .terminal_disc_diff(final_board.empty_count())
             .value() as i8;
 
         for record in &mut game_records {

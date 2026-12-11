@@ -299,7 +299,7 @@ Same binary record format as `selfplay`. The `game_score` field stores the round
 
 ### overwrite-scores
 
-Overwrites the `score`, `game_score`, and `is_random` fields of records inside binary data files based on a source binary file. Matching is performed via `Board::unique()`, so symmetric variants of the same position are treated as equal. All other fields (`game_id`, `ply`, `side_to_move`, `sq`, the player/opponent bitboards) are preserved.
+Overwrites the `score`, `game_score`, and `is_random` fields of records inside binary data files based on a source binary file. Matching is performed via `Board::canonical()`, so symmetric variants of the same position are treated as equal. All other fields (`game_id`, `ply`, `side_to_move`, `sq`, the player/opponent bitboards) are preserved.
 
 ```bash
 datagen overwrite-scores --source ./rescored.bin --target-dir ./data --pattern "*.bin"
@@ -307,7 +307,7 @@ datagen overwrite-scores --source ./rescored.bin --target-dir ./data --pattern "
 
 #### Options
 
-- `--source`: Source binary file (same format as `selfplay`). Each record contributes a `(Board::unique(), patch)` entry to the lookup table.
+- `--source`: Source binary file (same format as `selfplay`). Each record contributes a `(Board::canonical(), patch)` entry to the lookup table.
 - `--target-dir`: Directory containing files to be updated in place.
 - `--pattern`: Glob pattern relative to `--target-dir` (default: `*.bin`).
 

@@ -28,7 +28,7 @@ NAMES = {"Board::legal_moves":"moves","<LegalMoves as PartialEq>::eq":"same","Em
          "shallow_search::<EMPTIES>":"shallow","shallow_search::<5>":"shallow",
          "shallow_search_move::<EMPTIES>":"child","shallow_search_moves::<EMPTIES>":"group",
          "<DiscScore as Add<i32>>::add":"add","<DiscScore as Sub<i32>>::sub":"sub","<DiscScore as Neg>::neg":"neg",
-         "LegalMoves::is_empty":"empty","Board::switch_players":"pass","Board::solve_disc_diff":"terminal",
+         "LegalMoves::is_empty":"empty","Board::switch_players":"pass","Board::terminal_disc_diff":"terminal",
          "SearchContext::<'_>::increment_nodes":"nodes","Board::hash":"hash",
          "EndGameCache::<Shallow>::slot":"slot","EndGameCache::<Shallow>::probe":"probe","EndGameCache::<Shallow>::store":"write",
          "stability_cutoff":"stable","SearchStats::increment_stability_cut":"stable-stat","LegalMoves::only_move":"only",

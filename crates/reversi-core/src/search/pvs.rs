@@ -120,7 +120,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
             ctx.undo_pass();
             return score;
         } else {
-            return board.solve(ctx.n_empties);
+            return board.terminal_score(ctx.n_empties);
         }
     }
 
@@ -1720,11 +1720,11 @@ mod tests {
         let a1_score = board
             .make_move(Square::A1)
             .make_move(Square::H1)
-            .final_score();
+            .full_board_score();
         let h1_score = board
             .make_move(Square::H1)
             .make_move(Square::A1)
-            .final_score();
+            .full_board_score();
         assert!(a1_score < h1_score);
 
         let tt = TranspositionTable::new(0);
@@ -1770,7 +1770,7 @@ mod tests {
                 return if opponent.has_legal_moves() {
                     -alphabeta(opponent, -beta, -alpha)
                 } else {
-                    board.solve(board.empty_count())
+                    board.terminal_score(board.empty_count())
                 };
             }
             let mut best = -Score::INF;
@@ -1955,7 +1955,7 @@ mod tests {
         let child = board.switch_players();
         assert!(!board.has_legal_moves());
         assert!(child.is_legal_move(Square::A1));
-        let exact = child.make_move(Square::A1).final_score();
+        let exact = child.make_move(Square::A1).full_board_score();
         let eval = Eval::shared_for_tests();
         let pool = ThreadPool::new(1);
 

@@ -360,7 +360,7 @@ pub(in crate::search) fn evaluate_shallow_with_tt(
             ctx.undo_pass();
             return score;
         } else {
-            return board.solve(ctx.n_empties);
+            return board.terminal_score(ctx.n_empties);
         }
     };
 
@@ -451,7 +451,7 @@ pub fn evaluate_depth2(
             ctx.undo_pass();
             return score;
         } else {
-            return board.solve(ctx.n_empties);
+            return board.terminal_score(ctx.n_empties);
         }
     };
 
@@ -493,7 +493,7 @@ pub fn evaluate_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, bet
             ctx.undo_pass();
             return score;
         } else {
-            return board.solve(ctx.n_empties);
+            return board.terminal_score(ctx.n_empties);
         }
     }
 
@@ -530,7 +530,7 @@ pub fn evaluate_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, bet
 #[inline(always)]
 pub fn evaluate(ctx: &SearchContext, board: &Board) -> Score {
     if ctx.ply() == INITIAL_EMPTY_COUNT {
-        return board.final_score();
+        return board.full_board_score();
     }
 
     if ctx.eval_mode.uses_main_network(ctx.ply()) {
@@ -706,7 +706,7 @@ mod schedule_tests {
             if moves.is_empty() {
                 let next = board.switch_players();
                 if !next.has_legal_moves() {
-                    return board.solve(ctx.n_empties);
+                    return board.terminal_score(ctx.n_empties);
                 }
                 ctx.update_pass();
                 let score = -exhaustive(ctx, &next, depth);

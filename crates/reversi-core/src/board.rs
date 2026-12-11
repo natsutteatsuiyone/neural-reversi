@@ -18,6 +18,7 @@ use crate::square::Square;
 /// The two bitboards never overlap, in release builds too: every constructor
 /// and every method that returns a [`Board`] keeps them disjoint. The bound
 /// of [`LegalMoves`] depends on it.
+#[must_use]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Board {
     /// Bitboard representing the player's discs.
@@ -186,27 +187,27 @@ impl Board {
     ///
     /// In debug builds only, panics if the board has empty squares.
     /// In release builds, empty squares produce an incorrect score without panicking.
-    /// Use [`solve_disc_diff`](Self::solve_disc_diff) if the board may have empty squares.
+    /// Use [`terminal_disc_diff`](Self::terminal_disc_diff) if the board may have empty squares.
     #[inline(always)]
-    pub fn final_disc_diff(&self) -> DiscScore {
+    pub fn full_board_disc_diff(&self) -> DiscScore {
         debug_assert!(
             self.empty_squares().is_empty(),
-            "final_disc_diff requires no empty squares; use solve_disc_diff() for boards with empties"
+            "full_board_disc_diff requires no empty squares; use terminal_disc_diff() for boards with empties"
         );
         self.disc_score()
     }
 
     /// Returns the final score as a [`Score`].
     ///
-    /// This is equivalent to `Score::from_disc_diff(self.final_disc_diff())`.
+    /// This is equivalent to `Score::from_disc_diff(self.full_board_disc_diff())`.
     #[inline(always)]
-    pub fn final_score(&self) -> Score {
-        Score::from_disc_diff(self.final_disc_diff())
+    pub fn full_board_score(&self) -> Score {
+        Score::from_disc_diff(self.full_board_disc_diff())
     }
 
     /// Calculates the final score when both players have passed.
     ///
-    /// Unlike [`final_disc_diff`](Self::final_disc_diff), handles positions with remaining
+    /// Unlike [`full_board_disc_diff`](Self::full_board_disc_diff), handles positions with remaining
     /// empties by awarding them to the player with more discs.
     ///
     /// # Panics
@@ -214,7 +215,7 @@ impl Board {
     /// In debug builds only, panics if `n_empties` is not the actual empty count.
     /// In release builds, a wrong count produces an incorrect score without panicking.
     #[inline(always)]
-    pub fn solve_disc_diff(&self, n_empties: u32) -> DiscScore {
+    pub fn terminal_disc_diff(&self, n_empties: u32) -> DiscScore {
         debug_assert!(
             n_empties == self.empty_count(),
             "n_empties ({n_empties}) does not match actual empty count ({})",
@@ -232,10 +233,10 @@ impl Board {
 
     /// Calculates the final score as a [`Score`] when both players have passed.
     ///
-    /// This is equivalent to `Score::from_disc_diff(self.solve_disc_diff(n_empties))`.
+    /// This is equivalent to `Score::from_disc_diff(self.terminal_disc_diff(n_empties))`.
     #[inline(always)]
-    pub fn solve(&self, n_empties: u32) -> Score {
-        Score::from_disc_diff(self.solve_disc_diff(n_empties))
+    pub fn terminal_score(&self, n_empties: u32) -> Score {
+        Score::from_disc_diff(self.terminal_disc_diff(n_empties))
     }
 
     /// Returns a new [`Board`] with the player and opponent swapped.
@@ -385,13 +386,13 @@ impl Board {
         self.transform(Bitboard::flip_diag_a8h1)
     }
 
-    /// Returns the canonical (unique) form of this board.
+    /// Returns the canonical form of this board.
     ///
     /// The canonical form is the [`Board`] with the lexicographically smallest
     /// `(player.bits(), opponent.bits())` tuple among all 8 symmetric variants
     /// (original, 3 rotations, and 4 reflections).
     #[inline]
-    pub fn unique(&self) -> Board {
+    pub fn canonical(&self) -> Board {
         let candidates = [
             self.rotate_90_clockwise(),
             self.rotate_180_clockwise(),
@@ -415,7 +416,7 @@ impl Board {
     }
 
     /// Converts the board to an 8x8 string representation (`'X'`/`'O'`/`'-'`).
-    pub fn to_string_as_board(&self, current_player: PlayerColor) -> String {
+    pub fn to_grid_string(&self, current_player: PlayerColor) -> String {
         let mut s = String::with_capacity(64 + 8);
         for (i, sq) in Square::iter().enumerate() {
             if i > 0 && i % 8 == 0 {
@@ -430,7 +431,7 @@ impl Board {
 impl fmt::Display for Board {
     /// Formats the board for display, showing Black as the current player.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_string_as_board(PlayerColor::Black))
+        write!(f, "{}", self.to_grid_string(PlayerColor::Black))
     }
 }
 
@@ -557,7 +558,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "player and opponent bitboards must not overlap")]
     fn test_from_bitboards_rejects_overlap() {
-        Board::from_bitboards(Square::A1.bitboard(), Square::A1.bitboard());
+        let _ = Board::from_bitboards(Square::A1.bitboard(), Square::A1.bitboard());
     }
 
     #[test]
@@ -708,22 +709,22 @@ mod tests {
     }
 
     #[test]
-    fn test_final_disc_diff() {
+    fn test_full_board_disc_diff() {
         // Player wins 64-0
         let board = Board::from_bitboards(u64::MAX, 0);
-        assert_eq!(board.final_disc_diff().value(), 64);
+        assert_eq!(board.full_board_disc_diff().value(), 64);
 
         // Opponent wins 0-64
         let board = Board::from_bitboards(0, u64::MAX);
-        assert_eq!(board.final_disc_diff().value(), -64);
+        assert_eq!(board.full_board_disc_diff().value(), -64);
 
         // Draw 32-32
         let board = Board::from_bitboards(0x00000000FFFFFFFF, 0xFFFFFFFF00000000);
-        assert_eq!(board.final_disc_diff().value(), 0);
+        assert_eq!(board.full_board_disc_diff().value(), 0);
     }
 
     #[test]
-    fn test_solve_player_ahead() {
+    fn test_terminal_disc_diff_player_ahead() {
         // Player has 40 discs (bits 0-39), opponent has 20 discs (bits 40-59), 4 empties (bits 60-63)
         // Score = 40 * 2 - 64 = 16
         // diff = 16 + 4 = 20 > 0, so player gets all empties
@@ -732,13 +733,13 @@ mod tests {
         let player_count = board.player_count();
         let opponent_count = board.opponent_count();
         let n_empties = 64 - player_count - opponent_count;
-        let score = board.solve_disc_diff(n_empties);
+        let score = board.terminal_disc_diff(n_empties);
         // Player ahead: gets all empty squares (diff 20 + 4 empties).
         assert_eq!(score.value(), 24);
     }
 
     #[test]
-    fn test_solve_opponent_ahead() {
+    fn test_terminal_disc_diff_opponent_ahead() {
         // Player has 20 discs (bits 0-19), opponent has 40 discs (bits 20-59), 4 empties (bits 60-63)
         // Score = 20 * 2 - 64 = -24
         // diff = -24 + 4 = -20 < 0, so player gets no empties
@@ -747,13 +748,13 @@ mod tests {
         let player_count = board.player_count();
         let opponent_count = board.opponent_count();
         let n_empties = 64 - player_count - opponent_count;
-        let score = board.solve_disc_diff(n_empties);
+        let score = board.terminal_disc_diff(n_empties);
         // Opponent ahead: player gets no empty squares.
         assert_eq!(score.value(), -24);
     }
 
     #[test]
-    fn test_solve_tied() {
+    fn test_terminal_disc_diff_tied() {
         // For diff == 0, we need: score + n_empties == 0
         // score = player_count * 2 - 64
         // So: player_count * 2 - 64 + n_empties == 0
@@ -770,7 +771,7 @@ mod tests {
         let n_empties = 64 - 30 - 30;
 
         // When diff == 0, empties are split, score is 0
-        let score = board.solve_disc_diff(n_empties);
+        let score = board.terminal_disc_diff(n_empties);
         assert_eq!(score.value(), 0);
     }
 
@@ -817,39 +818,11 @@ mod tests {
     }
 
     #[test]
-    fn test_unique_symmetric_boards_same_result() {
-        // All symmetric variants should produce the same unique board
-        let board = Board::from_bitboards(Square::A1.bitboard(), Square::H8.bitboard());
+    fn test_canonical_symmetric_boards_same_result() {
+        let board = Board::from_bitboards(Square::A2, Square::H8);
+        let expected = Board::from_bitboards(Square::B1, Square::H8);
 
-        let unique_original = board.unique();
-        let unique_rot90 = board.rotate_90_clockwise().unique();
-        let unique_rot180 = board.rotate_180_clockwise().unique();
-        let unique_rot270 = board.rotate_270_clockwise().unique();
-        let unique_flip_h = board.flip_horizontal().unique();
-        let unique_flip_v = board.flip_vertical().unique();
-        let unique_diag1 = board.flip_diag_a1h8().unique();
-        let unique_diag2 = board.flip_diag_a8h1().unique();
-
-        assert_eq!(unique_original.player.count(), board.player.count());
-        assert_eq!(unique_original.opponent.count(), board.opponent.count());
-        assert_eq!(unique_original, unique_rot90);
-        assert_eq!(unique_original, unique_rot180);
-        assert_eq!(unique_original, unique_rot270);
-        assert_eq!(unique_original, unique_flip_h);
-        assert_eq!(unique_original, unique_flip_v);
-        assert_eq!(unique_original, unique_diag1);
-        assert_eq!(unique_original, unique_diag2);
-    }
-
-    #[test]
-    fn test_unique_selects_smallest() {
-        // Create a board where we can verify the smallest is selected
-        let board = Board::from_bitboards(Square::A1.bitboard(), Square::B2.bitboard());
-
-        let unique = board.unique();
-
-        // Verify that unique has the smallest (player, opponent) tuple
-        let candidates = [
+        for variant in [
             board,
             board.rotate_90_clockwise(),
             board.rotate_180_clockwise(),
@@ -858,13 +831,18 @@ mod tests {
             board.flip_vertical(),
             board.flip_diag_a1h8(),
             board.flip_diag_a8h1(),
-        ];
+        ] {
+            assert_eq!(variant.canonical(), expected, "{variant:?}");
+        }
+    }
 
-        let expected = candidates
-            .into_iter()
-            .min_by_key(|b| (b.player.bits(), b.opponent.bits()))
-            .unwrap();
-        assert_eq!(unique, expected);
+    #[test]
+    fn canonical_breaks_player_ties_by_opponent_bits() {
+        let board = Board::from_bitboards(Square::A1, Square::A2);
+        assert_eq!(
+            board.canonical(),
+            Board::from_bitboards(Square::A1, Square::B1)
+        );
     }
 
     #[test]

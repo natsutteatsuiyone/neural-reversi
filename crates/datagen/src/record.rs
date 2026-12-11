@@ -152,7 +152,6 @@ impl RawRecord {
     }
 
     #[inline]
-    #[must_use]
     pub(crate) fn board(&self) -> Board {
         let player = u64::from_le_bytes(
             self.0[PLAYER_OFFSET..PLAYER_OFFSET + 8]

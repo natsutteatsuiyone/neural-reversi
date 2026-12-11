@@ -267,7 +267,7 @@ fn pick_midgame_roots(
         }
         let target_ply = plies.start() + game % span;
         let mut picked = None;
-        replay(moves, |board, _side, _sq| {
+        let _ = replay(moves, |board, _side, _sq| {
             let ply = INITIAL_EMPTY_COUNT - board.empty_count() as usize;
             if picked.is_none()
                 && ply == target_ply

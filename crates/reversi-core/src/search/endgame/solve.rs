@@ -274,7 +274,7 @@ cfg_select! {
             }
 
             if best_score == DISC_SCORE_INF {
-                return board.solve_disc_diff(4);
+                return board.terminal_disc_diff(4);
             }
 
             best_score
@@ -371,7 +371,7 @@ cfg_select! {
                 return best_score;
             }
 
-            board.solve_disc_diff(3)
+            board.terminal_disc_diff(3)
         }
     }
     _ => {
@@ -463,7 +463,7 @@ cfg_select! {
                 }
 
                 if best_score == DISC_SCORE_INF {
-                    return board.solve_disc_diff(4);
+                    return board.terminal_disc_diff(4);
                 }
             }
 
@@ -538,7 +538,7 @@ cfg_select! {
                 return best_score;
             }
 
-            board.solve_disc_diff(3)
+            board.terminal_disc_diff(3)
         }
     }
 }
@@ -611,7 +611,7 @@ cfg_select! {
             }
 
             // both players pass
-            board.solve_disc_diff(2)
+            board.terminal_disc_diff(2)
         }
     }
     _ => {
@@ -692,7 +692,7 @@ cfg_select! {
             }
 
             // both players pass
-            board.solve_disc_diff(2)
+            board.terminal_disc_diff(2)
         }
     }
 }

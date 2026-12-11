@@ -278,7 +278,7 @@ fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> Score {
             ctx.undo_pass();
             return score;
         }
-        return board.solve(ctx.n_empties);
+        return board.terminal_score(ctx.n_empties);
     }
 
     let mut best_score = -Score::INF;

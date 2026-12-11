@@ -85,7 +85,7 @@ def positive(body, traits, cut, mobile, opponent, wipes, to_owner=None):
                      "Board::switch_players": "switch", "Board::has_legal_moves": "mobile",
                      "SearchContext::<'_>::update_pass": "beginPass", "SearchContext::<'_>::undo_pass": "endPass",
                      "<Score as Neg>::neg": "neg", "search::<NT, SS>": "child", "MoveList::wipeout_move": "wipe",
-                     "Board::solve": "terminal", "SearchContext::<'_>::update_pv": "updatePv"}
+                     "Board::terminal_score": "terminal", "SearchContext::<'_>::update_pv": "updatePv"}
             checked(c[2] in names, f"unexpected PV call {c[2]}")
             call = (names[c[2]], *(operand(arg) for arg in c[3].split(", ")))
             calls.append(call)

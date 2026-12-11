@@ -173,7 +173,7 @@ fn read_games(input: &Path, empties: RangeInclusive<u32>) -> anyhow::Result<Vec<
         })?;
         let result = final_board.is_game_over().then(|| {
             let score = final_board
-                .solve_disc_diff(final_board.empty_count())
+                .terminal_disc_diff(final_board.empty_count())
                 .value();
             match final_side {
                 PlayerColor::Black => score,

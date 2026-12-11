@@ -920,7 +920,7 @@ fn print_verbose_iterations(iterations: &[IterationData], result: &TestResult) {
 
 /// Format a board with coordinates for verbose display.
 fn format_board_with_coords(board: &Board, current_player: PlayerColor) -> String {
-    let board_str = board.to_string_as_board(current_player);
+    let board_str = board.to_grid_string(current_player);
     let mut out = String::new();
     out.push_str("    A B C D E F G H\n");
     for (i, line) in board_str.lines().enumerate() {
@@ -1161,7 +1161,7 @@ fn exact_move_values(
                         .expect("position has a legal move");
                     if position == child { -score } else { score }
                 }
-                None => -child.solve(child.empty_count()),
+                None => -child.terminal_score(child.empty_count()),
             }
         };
         values.insert(iter.best_move, value);

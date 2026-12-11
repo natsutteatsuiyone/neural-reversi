@@ -136,7 +136,7 @@ impl SearchStrategy for EndGameStrategy {
 
     #[inline(always)]
     fn evaluate(_ctx: &SearchContext, board: &Board) -> Score {
-        board.final_score()
+        board.full_board_score()
     }
 
     #[inline(always)]

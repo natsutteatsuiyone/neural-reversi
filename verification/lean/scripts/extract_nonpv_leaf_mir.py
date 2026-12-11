@@ -141,9 +141,9 @@ def forwarding_body(repo, dump, module, decl, method, args):
 def final_evaluation(repo, dump):
     evaluate = forwarding_body(repo, dump, "search::strategy", "impl SearchStrategy for EndGameStrategy {",
                                "evaluate", "(_1: &SearchContext<'_>, _2: &Board) -> Score {")
-    final = forwarding_body(repo, dump, "board", "impl Board {", "final_score", "(_1: &Board) -> Score {")
-    checked(evaluate == {0: Block(["_3 = &(*_2);"], "_0 = Board::final_score(move _3) -> [return: bb1, unwind: bb2];", False),
+    final = forwarding_body(repo, dump, "board", "impl Board {", "full_board_score", "(_1: &Board) -> Score {")
+    checked(evaluate == {0: Block(["_3 = &(*_2);"], "_0 = Board::full_board_score(move _3) -> [return: bb1, unwind: bb2];", False),
                          1: Block([], "return;", False), 2: Block([], "resume;", True)}, "unknown evaluate return")
-    checked(final == {0: Block(["_3 = &(*_1);"], "_2 = Board::final_disc_diff(move _3) -> [return: bb1, unwind: bb3];", False),
+    checked(final == {0: Block(["_3 = &(*_1);"], "_2 = Board::full_board_disc_diff(move _3) -> [return: bb1, unwind: bb3];", False),
                       1: Block([], "_0 = Score::from_disc_diff(move _2) -> [return: bb2, unwind: bb3];", False),
-                      2: Block([], "return;", False), 3: Block([], "resume;", True)}, "unknown final_score return")
+                      2: Block([], "return;", False), 3: Block([], "resume;", True)}, "unknown full_board_score return")
