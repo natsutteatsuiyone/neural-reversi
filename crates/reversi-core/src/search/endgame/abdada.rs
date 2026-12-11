@@ -24,7 +24,7 @@ use crate::search::{SearchTask, search};
 use crate::transposition_table::TranspositionTable;
 use crate::types::Depth;
 
-use super::DEPTH_TO_NWS;
+use super::{DEPTH_TO_NWS, MAX_NWS_EMPTIES};
 
 /// Fewest empties of a root the helpers join: the first depth above the
 /// null-window leaves.
@@ -58,13 +58,12 @@ fn spin_or_yield(spins: &mut u32) {
     }
 }
 
-/// Returns the depth at and below which nodes go to the null-window solver.
+/// Returns the initial depth at and below which nodes go to the null-window solver.
 ///
 /// A null-window subtree is the smallest unit of work the threads share.
 /// Under a small root that unit is too coarse for many threads, which then
-/// starve, so the boundary moves down. Under a larger root it stays at
-/// [`DEPTH_TO_NWS`]: the general search is slower per node than the solver
-/// at those depths.
+/// starve, so the boundary moves down. Larger roots start at [`DEPTH_TO_NWS`].
+/// The exact search can widen the boundary once it no longer needs ProbCut.
 ///
 /// The thresholds were measured for roots of 20 to 25 empties on up to 32
 /// threads.
@@ -176,6 +175,28 @@ enum EpochSearchOutcome {
     Stopped,
 }
 
+fn search_root_with_leaf(
+    ctx: &mut SearchContext,
+    board: &Board,
+    alpha: Score,
+    beta: Score,
+    thread: &Thread,
+) -> Score {
+    // Selective searches still need ProbCut at 13 empties.
+    let wide_leaf = ctx.n_empties >= 26 && ctx.selectivity == Selectivity::None;
+    let (leaf, defer) = (ctx.abdada.leaf_depth, ctx.abdada.defer_depth);
+    if wide_leaf {
+        ctx.abdada
+            .configure_depths(MAX_NWS_EMPTIES, defer.max(MAX_NWS_EMPTIES + 1));
+    }
+    let score =
+        search::<Root, EndGameStrategy>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
+    if wide_leaf {
+        ctx.abdada.configure_depths(leaf, defer);
+    }
+    score
+}
+
 /// Searches the root bound to `epoch` and reports whether the search ran to
 /// completion.
 fn search_root_in_epoch(
@@ -188,8 +209,7 @@ fn search_root_in_epoch(
 ) -> EpochSearchOutcome {
     ctx.abdada.reset_for_epoch(ctx.n_nodes);
     let _guard = thread.bind_root_epoch(epoch);
-    let score =
-        search::<Root, EndGameStrategy>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
+    let score = search_root_with_leaf(ctx, board, alpha, beta, thread);
     if thread.should_stop() {
         EpochSearchOutcome::Stopped
     } else {
@@ -389,15 +409,7 @@ impl<'a> Workers<'a> {
         thread: &Thread,
     ) -> Score {
         let Some(active) = &self.0 else {
-            return search::<Root, EndGameStrategy>(
-                ctx,
-                board,
-                ctx.n_empties,
-                alpha,
-                beta,
-                thread,
-                false,
-            );
+            return search_root_with_leaf(ctx, board, alpha, beta, thread);
         };
         let shared = &active.shared;
         let root_epoch = thread.root_epoch();
@@ -561,6 +573,48 @@ mod tests {
             &root_epoch,
         );
         assert!(matches!(job, JobState::Idle));
+    }
+
+    #[test]
+    fn wide_leaf_depths_are_restored_after_stale_and_completed_epochs() {
+        let board = Board::from_bitboards((1_u64 << 37) - 1, 1_u64 << 37);
+        assert_eq!(board.empty_count(), 26);
+        let pool = ThreadPool::new(8);
+        let thread = pool.main();
+        let epochs = thread.root_epoch();
+        let tt = TranspositionTable::new(0);
+        let eval = Eval::shared_for_tests();
+        let mut ctx = SearchContext::new(
+            &board,
+            Selectivity::None,
+            RootMoves::new(&board),
+            &tt,
+            &eval,
+        );
+        let leaf = leaf_depth(board.empty_count(), pool.size());
+        let defer = defer_depth(board.empty_count(), leaf);
+        ctx.abdada.configure_depths(leaf, defer);
+
+        let stale = epochs.publish_next(|_| {});
+        epochs.finish(stale);
+        let active = epochs.publish_next(|_| {});
+        for (epoch, completed) in [(stale, false), (active, true)] {
+            let result =
+                search_root_in_epoch(&mut ctx, &board, -Score::INF, Score::INF, epoch, thread);
+            match result {
+                EpochSearchOutcome::Stopped => assert!(!completed),
+                EpochSearchOutcome::Completed(score) => {
+                    assert!(completed);
+                    assert_eq!(score, Score::MAX);
+                }
+            }
+            assert_eq!(
+                (ctx.abdada.leaf_depth, ctx.abdada.defer_depth),
+                (leaf, defer)
+            );
+            assert!(thread.bound_root_epoch().is_none());
+        }
+        epochs.finish(active);
     }
 
     #[test]

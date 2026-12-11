@@ -59,7 +59,7 @@ pub(super) struct SmallMoveList {
 
 impl SmallMoveList {
     /// One legal move at most per empty square.
-    const CAPACITY: usize = super::DEPTH_TO_NWS as usize;
+    const CAPACITY: usize = super::MAX_NWS_EMPTIES as usize;
 
     #[inline(always)]
     pub(super) fn new() -> Self {
@@ -223,8 +223,12 @@ mod tests {
 
     #[test]
     fn generate_initializes_every_legal_child_at_capacity_and_with_an_odd_tail() {
-        let opponent = 0x0000_2222_2222_2222_u64;
-        for empties in [0x0000_1111_1111_1111_u64, 0x0000_1111_1111_1110] {
+        let opponent = 0x0002_2222_2222_2222_u64;
+        for empties in [
+            0x0001_1111_1111_1111_u64,
+            0x0000_1111_1111_1111,
+            0x0000_1111_1111_1110,
+        ] {
             let board = Board::from_bitboards(!(empties | opponent), opponent);
             let moves = board.legal_moves();
             assert_eq!(moves.bits(), empties);

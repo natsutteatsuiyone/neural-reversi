@@ -16,6 +16,7 @@ def mobilityWeight : Int := 16384
 def searchStabilityWeight : Int := 256
 def searchMobilityWeightSelective : Int := 320
 def searchMobilityWeightExact : Int := 640
+def searchMobilityWeightExactStatic : Int := 800
 def searchPotentialWeight : Int := 256
 def belowAlphaShortfallMultiplier : Int := 2
 

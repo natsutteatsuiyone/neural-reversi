@@ -2,7 +2,43 @@ use std::io::{self, Write};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
+use crate::legal_moves::LegalMoves;
 use crate::move_list::MoveList;
+use crate::types::Depth;
+
+include!(concat!(env!("OUT_DIR"), "/nws_depth_source.rs"));
+
+#[allow(dead_code)]
+mod small_move_list {
+    use std::mem::MaybeUninit;
+    use std::slice;
+
+    use crate::bitboard::Bitboard;
+    use crate::board::Board;
+    use crate::flip;
+    use crate::legal_moves::LegalMoves;
+    use crate::square::Square;
+
+    include!(concat!(env!("OUT_DIR"), "/small_move_generation_source.rs"));
+}
+
+fn check_small_moves(board: &Board, selected: LegalMoves, expected: &MoveList) {
+    if selected.count() > MAX_NWS_EMPTIES {
+        return;
+    }
+    let mut small = small_move_list::SmallMoveList::new();
+    let outcome = small.generate(board, selected);
+    if expected.wipeout_move().is_some() {
+        assert_eq!(outcome, small_move_list::GenerateOutcome::Wipeout);
+        return;
+    }
+    assert_eq!(outcome, small_move_list::GenerateOutcome::Moves);
+    assert_eq!(small.iter().len(), expected.count());
+    for (child, mv) in small.iter().zip(expected.iter()) {
+        assert_eq!(child.sq, mv.sq);
+        assert_eq!(child.next, board.make_move_with_flipped(mv.flipped, mv.sq));
+    }
+}
 
 fn write_case(
     out: &mut impl Write,
@@ -40,7 +76,14 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
     };
     writeln!(out, "backend {backend}")?;
 
+    // Two horizontal bands give every empty square an opponent and a bracketing disc to its south.
+    let empties: u64 = 0xff | (0x1f << 24);
+    let opponent: u64 = 0xff00 | (0xff << 32);
+    let full_leaf = Board::from_bitboards(!(empties | opponent), opponent);
+    assert_eq!(full_leaf.empty_count(), 13);
+    assert_eq!(full_leaf.legal_moves().count(), 13);
     let boards = [
+        full_leaf,
         Board::from_bitboards(0, 0),
         Board::from_bitboards(2, 1),
         Board::from_bitboards(1, 2),
@@ -63,13 +106,9 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
             legal.bits().wrapping_neg() & legal.bits(),
         ] {
             let selected = legal & Bitboard::new(mask);
-            write_case(
-                out,
-                &board,
-                mask,
-                "subset",
-                MoveList::with_moves(&board, selected),
-            )?;
+            let moves = MoveList::with_moves(&board, selected);
+            check_small_moves(&board, selected, &moves);
+            write_case(out, &board, mask, "subset", moves)?;
             if let Some(nonempty) = selected.non_empty() {
                 write_case(
                     out,

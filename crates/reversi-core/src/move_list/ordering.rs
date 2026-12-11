@@ -102,8 +102,8 @@ impl MoveList {
         let sort_depth: i32 = if SS::IS_ENDGAME {
             match depth {
                 0..=19 => 0,
-                20..=28 if !ctx.selectivity.is_enabled() => 1,
-                _ => 2,
+                29.. if !ctx.selectivity.is_enabled() => 2,
+                _ => 1,
             }
         } else {
             match depth {
@@ -130,10 +130,13 @@ impl MoveList {
 
         const MOBILITY_SCALE_SEARCH_SELECTIVE: i32 = Score::SCALE * 10 / 8;
         const MOBILITY_SCALE_SEARCH_EXACT: i32 = Score::SCALE * 20 / 8;
+        const MOBILITY_SCALE_SEARCH_EXACT_STATIC: i32 = Score::SCALE * 25 / 8;
         const POTENTIAL_MOBILITY_SCALE_SEARCH: i32 = Score::SCALE;
         const BELOW_ALPHA_SHORTFALL_MULTIPLIER: i32 = 2;
         let mobility_scale_search = if ctx.selectivity.is_enabled() {
             MOBILITY_SCALE_SEARCH_SELECTIVE
+        } else if sort_depth == 0 {
+            MOBILITY_SCALE_SEARCH_EXACT_STATIC
         } else {
             MOBILITY_SCALE_SEARCH_EXACT
         };

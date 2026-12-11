@@ -62,27 +62,27 @@ theorem generate_spec (paired : Bool) (wipeout : α → Bool) (xs : List α) :
 
 def generateChecked (paired : Bool) (wipeout : α → Bool) (moves : List α) :
     Option (Bool × List α) :=
-  if moves.length ≤ 12 then some (generate paired wipeout moves) else none
+  if moves.length ≤ 13 then some (generate paired wipeout moves) else none
 
 def GenerationAdmissionContract : Prop :=
   ∀ (α : Type) paired (wipeout : α → Bool) moves,
-    (generateChecked paired wipeout moves = none ↔ 12 < moves.length) ∧
+    (generateChecked paired wipeout moves = none ↔ 13 < moves.length) ∧
     (∀ result,
       generateChecked paired wipeout moves = some result →
-      result.2.length ≤ 12 ∧
-      ∀ write, write < result.2.length → write < 12)
+      result.2.length ≤ 13 ∧
+      ∀ write, write < result.2.length → write < 13)
 
 theorem generationAdmissionContract_proven : GenerationAdmissionContract := by
   intro α paired wipeout moves
-  by_cases fits : moves.length ≤ 12
-  · have noOverflow : ¬12 < moves.length := by omega
+  by_cases fits : moves.length ≤ 13
+  · have noOverflow : ¬13 < moves.length := by omega
     refine ⟨by simp [generateChecked, fits, noOverflow], ?_⟩
     intro result same
     have eq : generate paired wipeout moves = result := by simpa [generateChecked, fits] using same
     subst result
     have bound := Nat.le_trans (generate_spec paired wipeout moves).2.2.2.2 fits
     exact ⟨bound, fun write valid => Nat.lt_of_lt_of_le valid bound⟩
-  · simp [generateChecked, fits, show 12 < moves.length by omega]
+  · simp [generateChecked, fits, show 13 < moves.length by omega]
 
 example : generate true (· == (2 : Nat)) [1, 2, 3] = (false, []) ∧
     generate false (· == (2 : Nat)) [1, 2, 3] = (false, [1]) := by decide
@@ -142,12 +142,12 @@ theorem widePair_eq_generatedMasks (fc : Flip.Dispatch.X86Config) (b : Board)
 
 def GenerationContract : Prop :=
   ∀ (mc : X86Config) (fc : Flip.Dispatch.X86Config) (paired checked overflow : Bool) (b : Board),
-    Board.wellFormed b → (Board.emptyCount b).toNat ≤ 12 →
+    Board.wellFormed b → (Board.emptyCount b).toNat ≤ 13 →
     let xs := candidates mc b
     let flipped := fun sq => Flip.Dispatch.resultValue fc sq b.player b.opponent
     let r := generate paired (fun sq => flipped sq == b.opponent) xs
     let records := r.2.map fun sq => (sq, Board.place b (flipped sq) sq)
-    (Bitboard.count (Board.getMoves mc b)).toNat ≤ 12 ∧ records.length ≤ 12 ∧ (r.2 <+: xs) ∧
+    (Bitboard.count (Board.getMoves mc b)).toNat ≤ 13 ∧ records.length ≤ 13 ∧ (r.2 <+: xs) ∧
       (∀ i, slots records (0, b) i = records[i]?) ∧
       (∀ sq child, (sq, child) ∈ records →
         flipped sq ≠ b.opponent ∧

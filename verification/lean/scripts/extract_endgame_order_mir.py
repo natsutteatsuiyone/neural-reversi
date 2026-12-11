@@ -20,6 +20,7 @@ WEIGHTS = {
     "searchStabilityWeight": PRE + "CORNER_STABILITY_WEIGHT_SEARCH",
     "searchMobilityWeightSelective": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_SELECTIVE",
     "searchMobilityWeightExact": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT",
+    "searchMobilityWeightExactStatic": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT_STATIC",
     "searchPotentialWeight": IMPL + "evaluate_moves_by_search-POTENTIAL_MOBILITY_SCALE_SEARCH",
     "belowAlphaShortfallMultiplier": IMPL + "evaluate_moves_by_search-BELOW_ALPHA_SHORTFALL_MULTIPLIER",
 }

@@ -46,6 +46,9 @@ use self::solve::{solve1, solve2, solve3, solve4, sort_last4};
 /// Depth threshold for switching to null window search in endgame.
 pub const DEPTH_TO_NWS: Depth = 12;
 
+/// Deepest leaf searched by the dedicated exact solver.
+const MAX_NWS_EMPTIES: Depth = DEPTH_TO_NWS + 1;
+
 /// Depth threshold for switching to specialized shallow search.
 const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
 
@@ -812,7 +815,7 @@ pub(super) fn evaluate_shallow_leaf(
 }
 
 /// Null window search using the endgame cache
-/// (`DEPTH_TO_SHALLOW_SEARCH + 1..=DEPTH_TO_NWS` empties).
+/// (`DEPTH_TO_SHALLOW_SEARCH + 1..=MAX_NWS_EMPTIES` empties).
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
 fn null_window_search<C: StopCheck>(
@@ -1690,6 +1693,54 @@ mod tests {
         let (_alpha, beta) = initial_aspiration_window(1, Score::ZERO, None);
 
         assert_eq!(beta, Score::INF);
+    }
+
+    #[test]
+    fn wide_leaf_search_handles_every_empty_square_being_legal_on_both_sides_of_the_boundary() {
+        let eval = Eval::shared_for_tests();
+        for n_threads in [1, 8] {
+            let pool = ThreadPool::new(n_threads);
+            let thread = pool.main();
+            let epochs = thread.root_epoch();
+            let epoch = (n_threads > 1).then(|| epochs.publish_next(|_| {}));
+            let guard = epoch.map(|epoch| thread.bind_root_epoch(epoch));
+            for (depth, empties, opponent) in [
+                (13, 0x0001_1111_1111_1111_u64, 0x0002_2222_2222_2222_u64),
+                (14, 0x0011_1111_1111_1111, 0x0022_2222_2222_2222),
+            ] {
+                let board = Board::from_bitboards(!(empties | opponent), opponent);
+                assert_eq!(board.legal_moves().count(), depth);
+                assert_eq!(board.empty_count(), depth);
+                let tt = TranspositionTable::new(0);
+                let mut ctx = SearchContext::new(
+                    &board,
+                    Selectivity::None,
+                    RootMoves::new(&board),
+                    &tt,
+                    &eval,
+                );
+                ctx.abdada.configure_depths(13, 14);
+
+                // The full last rank, rightmost file and its adjacent top-edge disc
+                // give the mover sixteen permanent discs, hence a margin of at least -32.
+                let floor = Score::from_disc_diff(DiscScore::new(-32));
+                let alpha = floor - 1;
+                let score = crate::search::search::<NonPV, EndGameStrategy>(
+                    &mut ctx, &board, depth, alpha, floor, thread, false,
+                );
+                assert!(score >= floor);
+                let cached = thread.endgame_caches().probe_ec_with_hash(
+                    &board,
+                    board.hash(),
+                    alpha.to_disc_diff(),
+                );
+                assert_eq!(cached, (depth == 13).then(|| score.to_disc_diff()));
+            }
+            drop(guard);
+            if let Some(epoch) = epoch {
+                epochs.finish(epoch);
+            }
+        }
     }
 
     #[test]

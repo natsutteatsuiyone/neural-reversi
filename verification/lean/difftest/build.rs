@@ -55,6 +55,27 @@ fn main() {
         .lines()
         .find(|line| line.starts_with("pub const DEPTH_TO_NWS:"))
         .unwrap();
+    let max_nws_empties = endgame
+        .lines()
+        .find(|line| line.starts_with("const MAX_NWS_EMPTIES:"))
+        .unwrap();
+    write_out(
+        &out,
+        "nws_depth_source.rs",
+        format!("{leaf_depth}\n{max_nws_empties}"),
+    );
+    let small_moves = read_core("src/search/endgame/small_move_list.rs");
+    let (_, definitions) = small_moves
+        .split_once("use crate::square::Square;\n")
+        .unwrap();
+    let (generation_and_iter, _) = definitions
+        .split_once("    #[inline(always)]\n    fn iter_mut(")
+        .unwrap();
+    write_out(
+        &out,
+        "small_move_generation_source.rs",
+        format!("{generation_and_iter}}}\n"),
+    );
     let pvs_pre_leaf = read_core("src/search/pvs/pre_leaf.rs");
     let capacity = pvs_pre_leaf
         .lines()

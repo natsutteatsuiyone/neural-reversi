@@ -6,7 +6,7 @@ import multiprocessing
 import os
 from pathlib import Path
 
-from mir_common import PASS, dump_mir, start_before_mir_cleanup
+from mir_common import PASS, blocks, const_value, dump_mir, ordinary, referenced_const, start_before_mir_cleanup
 
 import check_midgame_children_mir
 import check_move_generation_mir
@@ -49,6 +49,22 @@ def check_proof_depths(dump, repo):
         actual = extract_endgame_thresholds.plus_threshold(dump, repo, name)
         if actual != PROOF_DEPTHS["DEPTH_TO_NWS"] + offset:
             raise SystemExit(f"{name} is {actual}, but the Lean endgame proofs assume DEPTH_TO_NWS + {offset}")
+    maximum = const_value(dump, "search-endgame-MAX_NWS_EMPTIES")
+    capacity_stem = referenced_const(dump, "search::endgame::small_move_list::SmallMoveList::CAPACITY")
+    storage = const_value(dump, capacity_stem)
+    if maximum != 13 or storage != maximum:
+        raise SystemExit(f"the NWS proof covers 13 empties, compiled limit {maximum}, SmallMoveList capacity {storage}")
+    ctor_stem = capacity_stem.removesuffix("-CAPACITY") + "-new"
+    ctor = blocks((dump / f"reversi_core.{ctor_stem}.{PASS}.after.mir").read_text(encoding="utf-8"))
+    if (set(ctor) != {0, 1}
+            or ordinary(ctor[0]) != ["_2 = MaybeUninit::<SmallMove>::uninit() -> [return: bb1, unwind: bb2];"]
+            or ordinary(ctor[1]) != [f"_1 = [move _2; {storage}];",
+                                     "_0 = SmallMoveList { moves: move _1, len: const 0_usize };", "return;"]):
+        raise SystemExit("SmallMoveList::new must initialize an empty list with the proved array capacity")
+    pre_leaf = const_value(dump, "search-pvs-pre_leaf-MAX_PRE_LEAF_MOVES")
+    etc = extract_endgame_thresholds.plus_threshold(dump, repo, "MIN_ETC_DEPTH")
+    if pre_leaf != 13 or pre_leaf + 1 != etc:
+        raise SystemExit(f"pre-leaf storage covers 13 empties below ETC, compiled capacity {pre_leaf}, ETC {etc}")
     fast = [n for n, depth in enumerate(extract_endgame_order_mir.endgame_sort_depths(dump)) if n < depth]
     if fast != list(range(FAST_ORDER_FULL_DEPTH_EMPTIES + 1)):
         raise SystemExit("ENDGAME_MIN_SORT_DEPTH changes where full-depth searches use the fast move order, "

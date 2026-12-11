@@ -408,22 +408,27 @@ def EndgamePriorityContract : Prop :=
       mobility * OrderWeights.searchMobilityWeightSelective - potential * OrderWeights.searchPotentialWeight
     let shallowExact := evalScore + stability * OrderWeights.searchStabilityWeight -
       mobility * OrderWeights.searchMobilityWeightExact - potential * OrderWeights.searchPotentialWeight
+    let shallowExactStatic := evalScore + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightExactStatic - potential * OrderWeights.searchPotentialWeight
     let shallowSelectiveNonPv := adjustedEval + stability * OrderWeights.searchStabilityWeight -
       mobility * OrderWeights.searchMobilityWeightSelective - potential * OrderWeights.searchPotentialWeight
     let shallowExactNonPv := adjustedEval + stability * OrderWeights.searchStabilityWeight -
       mobility * OrderWeights.searchMobilityWeightExact - potential * OrderWeights.searchPotentialWeight
-    ∀ value ∈ [fast, skip, shallowSelective, shallowExact, shallowSelectiveNonPv, shallowExactNonPv],
+    let shallowExactStaticNonPv := adjustedEval + stability * OrderWeights.searchStabilityWeight -
+      mobility * OrderWeights.searchMobilityWeightExactStatic - potential * OrderWeights.searchPotentialWeight
+    ∀ value ∈ [fast, skip, shallowSelective, shallowExact, shallowExactStatic, shallowSelectiveNonPv,
+        shallowExactNonPv, shallowExactStaticNonPv],
       -2147483648 ≤ value ∧ value < ttMoveValue
 
 theorem endgamePriorityContract_proven : EndgamePriorityContract := by
   intro square stability mobility potential evalScore alpha svLo svHi stLo stHi mLo mHi pLo pHi eLo eHi aLo aHi
   simp only [OrderWeights.squareMax, OrderWeights.squareWeight, OrderWeights.stabilityWeight,
     OrderWeights.mobilityWeight, OrderWeights.searchStabilityWeight, OrderWeights.searchMobilityWeightSelective,
-    OrderWeights.searchMobilityWeightExact, OrderWeights.searchPotentialWeight,
-    OrderWeights.belowAlphaShortfallMultiplier] at svHi ⊢
+    OrderWeights.searchMobilityWeightExact, OrderWeights.searchMobilityWeightExactStatic,
+    OrderWeights.searchPotentialWeight, OrderWeights.belowAlphaShortfallMultiplier] at svHi ⊢
   intro value member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with rfl | rfl | rfl | rfl | rfl | rfl <;> unfold ttMoveValue <;> first | omega | (split <;> omega)
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> unfold ttMoveValue <;> first | omega | (split <;> omega)
 
 def PresearchedOrderContract : Prop :=
   ∀ (α Label : Type) [DecidableEq Label] (label : α → Label) (moves ordered : List α)
