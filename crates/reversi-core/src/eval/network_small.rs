@@ -1,9 +1,9 @@
-//! Small neural network for endgame evaluation (ply 30-59).
+//! Small neural network for endgame evaluation (ply 30-49).
 //!
-//! v7.0.0 architecture (NRW1):
-//! - 3 ten-ply `OrbitD4SmallTable` phase tables (~22.5 MB/phase, `r^2`-paired 128 B/val)
-//! - 30 per-ply linear output layers (`i32` bias + `i16[16]` weights)
-//! - `score = ((bias + dot(x_phased, W_out)) >> 6).clamp(Score::MIN + 1, Score::MAX - 1)`
+//! Architecture (NRW1):
+//! - 1 shared `OrbitD4SmallTable` (~22.5 MB, `r^2`-paired 128 B/val)
+//! - 20 per-ply linear output layers (`i32` bias + `i16[16]` weights)
+//! - `score = ((bias + dot(x_shared, W_out)) >> 6).clamp(Score::MIN + 1, Score::MAX - 1)`
 
 use std::io;
 #[cfg(any(
@@ -23,30 +23,27 @@ use crate::score::Score;
 use crate::util::align::Align64;
 
 /// Hidden layer dimension (8-view pooled `OrbitD4SmallTable` output).
-const PHASED_OUTPUT_DIMS: usize = OrbitD4SmallTable::UNITS;
+const SHARED_OUTPUT_DIMS: usize = OrbitD4SmallTable::UNITS;
 
 /// Fixed-point scaling factor for output weights (divide by 2^6).
 const OUTPUT_WEIGHT_SCALE_BITS: u32 = 6;
 
-/// Number of input phase tables, each covering 10 endgame plies.
-const NUM_INPUT_LAYERS: usize = 3;
+/// Number of output layers (one per endgame ply from 30 to 49).
+const NUM_OUTPUT_LAYERS: usize = 20;
 
-/// Number of output layers (one per endgame ply from 30 to 59).
-const NUM_OUTPUT_LAYERS: usize = 30;
-
-/// The ply at which the endgame phase begins.
+/// The ply at which the endgame small network range begins (inclusive).
 pub(crate) const ENDGAME_START_PLY: usize = 30;
 
-/// Number of plies each input layer covers (30 / 3 = 10 plies per layer).
-const INPUT_LAYER_SEGMENT_SIZE: usize = NUM_OUTPUT_LAYERS / NUM_INPUT_LAYERS;
+/// The ply at which the endgame small network range ends (exclusive).
+pub(crate) const ENDGAME_END_PLY: usize = ENDGAME_START_PLY + NUM_OUTPUT_LAYERS;
 
-/// Small neural network optimized for endgame positions.
+/// Small neural network optimized for endgame positions (ply 30-49).
 ///
 /// Output weights and biases are stored in SoA form so each ply's 16 `i16`
-/// weights are 32-byte aligned and all 30 biases share two cache lines.
+/// weights are 32-byte aligned and all 20 biases fit in two cache lines.
 pub struct NetworkSmall {
-    input_layers: [OrbitD4SmallTable; NUM_INPUT_LAYERS],
-    output_weights: Align64<[[i16; PHASED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS]>,
+    input_layer: OrbitD4SmallTable,
+    output_weights: Align64<[[i16; SHARED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS]>,
     output_biases: [i32; NUM_OUTPUT_LAYERS],
 }
 
@@ -69,12 +66,9 @@ impl NetworkSmall {
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
         let mut reader = NrwReader::new(bytes)?;
 
-        let mut input_layers = Vec::with_capacity(NUM_INPUT_LAYERS);
-        for _ in 0..NUM_INPUT_LAYERS {
-            input_layers.push(OrbitD4SmallTable::load(&mut reader)?);
-        }
+        let input_layer = OrbitD4SmallTable::load(&mut reader)?;
 
-        let mut output_weights = Align64([[0i16; PHASED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS]);
+        let mut output_weights = Align64([[0i16; SHARED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS]);
         let mut output_biases = [0i32; NUM_OUTPUT_LAYERS];
 
         for ply_off in 0..NUM_OUTPUT_LAYERS {
@@ -87,13 +81,8 @@ impl NetworkSmall {
 
         reader.expect_eof()?;
 
-        let Ok(input_layers) = <[OrbitD4SmallTable; NUM_INPUT_LAYERS]>::try_from(input_layers)
-        else {
-            unreachable!()
-        };
-
         Ok(Self {
-            input_layers,
+            input_layer,
             output_weights,
             output_biases,
         })
@@ -103,11 +92,11 @@ impl NetworkSmall {
     ///
     /// # Panics
     ///
-    /// Panics if `ply` is outside the endgame range `[30, 60)`.
+    /// Panics if `ply` is outside the endgame range `[30, 50)`.
     #[inline(always)]
     pub fn evaluate(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         debug_assert!(ply >= ENDGAME_START_PLY);
-        debug_assert!(ply < ENDGAME_START_PLY + NUM_OUTPUT_LAYERS);
+        debug_assert!(ply < ENDGAME_END_PLY);
 
         cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx512bw") => {
@@ -124,10 +113,9 @@ impl NetworkSmall {
             }
             _ => {
                 let ply_offset = ply - ENDGAME_START_PLY;
-                let input_layer = &self.input_layers[ply_offset / INPUT_LAYER_SEGMENT_SIZE];
                 let sum = Self::forward_scalar(
                     pattern_feature,
-                    input_layer,
+                    &self.input_layer,
                     &self.output_weights.0[ply_offset],
                 );
                 Self::finalize_score(sum, self.output_biases[ply_offset])
@@ -152,10 +140,9 @@ impl NetworkSmall {
         use std::arch::x86_64::*;
 
         let ply_offset = ply - ENDGAME_START_PLY;
-        let input_layer = &self.input_layers[ply_offset / INPUT_LAYER_SEGMENT_SIZE];
         let weights = &self.output_weights.0[ply_offset];
         unsafe {
-            let x_i16 = input_layer.forward_avx512_16_i16_reg(pattern_feature);
+            let x_i16 = self.input_layer.forward_avx512_16_i16_reg(pattern_feature);
             let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
             let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
             Self::finalize_score(sum, self.output_biases[ply_offset])
@@ -176,10 +163,9 @@ impl NetworkSmall {
         use std::arch::x86_64::*;
 
         let ply_offset = ply - ENDGAME_START_PLY;
-        let input_layer = &self.input_layers[ply_offset / INPUT_LAYER_SEGMENT_SIZE];
         let weights = &self.output_weights.0[ply_offset];
         unsafe {
-            let x_i16 = input_layer.forward_avx2_16_i16_reg(pattern_feature);
+            let x_i16 = self.input_layer.forward_avx2_16_i16_reg(pattern_feature);
             let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
             let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
             Self::finalize_score(sum, self.output_biases[ply_offset])
@@ -195,10 +181,11 @@ impl NetworkSmall {
         use std::arch::aarch64::*;
 
         let ply_offset = ply - ENDGAME_START_PLY;
-        let input_layer = &self.input_layers[ply_offset / INPUT_LAYER_SEGMENT_SIZE];
         let w_ptr = self.output_weights.0[ply_offset].as_ptr();
         unsafe {
-            let [s0, s1] = input_layer.forward_neon_16_pooled_u16_regs(pattern_feature);
+            let [s0, s1] = self
+                .input_layer
+                .forward_neon_16_pooled_u16_regs(pattern_feature);
             let x0 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s0));
             let x1 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s1));
 
@@ -225,13 +212,13 @@ impl NetworkSmall {
     fn forward_scalar(
         pattern_feature: &PatternFeature,
         input_layer: &OrbitD4SmallTable,
-        weights: &[i16; PHASED_OUTPUT_DIMS],
+        weights: &[i16; SHARED_OUTPUT_DIMS],
     ) -> i32 {
-        let mut x_phased = Align64::<[MaybeUninit<u8>; PHASED_OUTPUT_DIMS]>::uninit();
-        input_layer.forward_scalar(pattern_feature, &mut x_phased);
-        let x_phased = unsafe { x_phased.assume_init_ref() };
+        let mut x_shared = Align64::<[MaybeUninit<u8>; SHARED_OUTPUT_DIMS]>::uninit();
+        input_layer.forward_scalar(pattern_feature, &mut x_shared);
+        let x_shared = unsafe { x_shared.assume_init_ref() };
         let mut sum = 0i32;
-        for (&x, &w) in x_phased.0.iter().zip(weights.iter()) {
+        for (&x, &w) in x_shared.0.iter().zip(weights.iter()) {
             sum = sum.wrapping_add(i32::from(x) * i32::from(w));
         }
         sum
@@ -249,18 +236,18 @@ mod tests {
     #[test]
     fn small_network_round_trips_nrw1_and_matches_scalar_reference() {
         let mut writer = NrwWriter::new();
-        for phase in 0..NUM_INPUT_LAYERS {
-            let mut bias = [0i16; PHASED_OUTPUT_DIMS];
-            bias[0] = 100 + 20 * phase as i16;
-            bias[15] = 80;
-            let mut weights = vec![0i8; INPUT_FEATURE_DIMS * PHASED_OUTPUT_DIMS];
-            weights[PHASED_OUTPUT_DIMS] = 12; // row 1, unit 0
-            writer.write_i16(&bias);
-            writer.write_i8(&weights);
-        }
+        let mut bias = [0i16; SHARED_OUTPUT_DIMS];
+        bias[0] = 100;
+        bias[15] = 80;
+        let mut weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
+        weights[SHARED_OUTPUT_DIMS] = 12; // row 1, unit 0
+        weights[SHARED_OUTPUT_DIMS + 15] = -7; // row 1, unit 15
+        writer.write_i16(&bias);
+        writer.write_i8(&weights);
+
         for ply_off in 0..NUM_OUTPUT_LAYERS {
             let bias = [64 * ply_off as i32 - 320];
-            let mut weights = [0i16; PHASED_OUTPUT_DIMS];
+            let mut weights = [0i16; SHARED_OUTPUT_DIMS];
             weights[0] = 17;
             weights[15] = -9;
             writer.write_i32(&bias);
@@ -273,11 +260,10 @@ mod tests {
         for idx in 0..NUM_PATTERN_FEATURES {
             pf.set(idx, ((idx * 37 + 5) % calc_pattern_size(idx)) as u16);
         }
-        for ply in ENDGAME_START_PLY..ENDGAME_START_PLY + NUM_OUTPUT_LAYERS {
+        for ply in ENDGAME_START_PLY..ENDGAME_END_PLY {
             let ply_off = ply - ENDGAME_START_PLY;
-            let input_layer = &net.input_layers[ply_off / INPUT_LAYER_SEGMENT_SIZE];
             let weights = &net.output_weights.0[ply_off];
-            let scalar = NetworkSmall::forward_scalar(&pf, input_layer, weights);
+            let scalar = NetworkSmall::forward_scalar(&pf, &net.input_layer, weights);
             let expected = NetworkSmall::finalize_score(scalar, net.output_biases[ply_off]).value();
             assert_eq!(net.evaluate(&pf, ply).value(), expected);
         }

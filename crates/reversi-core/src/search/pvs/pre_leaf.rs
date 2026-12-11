@@ -10,6 +10,7 @@ use std::mem::MaybeUninit;
 use crate::board::Board;
 use crate::legal_moves::LegalMoves;
 use crate::move_list::{MoveList, fast_move_value};
+use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::context::SearchContext;
 use crate::search::endgame;
@@ -209,10 +210,13 @@ pub(super) fn search_pre_leaf(
             frame.depth,
             frame.beta,
             frame.cut_node,
+            n_moves as u32,
             move_list,
             tt_data,
+            tt_move,
         ) {
             ctx.stats.increment_probcut_cut();
+            ctx.mark_selective_event();
             if thread.is_parallel_pool() {
                 ctx.tt.store(
                     tt_slot,
@@ -237,8 +241,8 @@ pub(super) fn search_pre_leaf(
     };
 
     let bound = Bound::classify::<NonPV>(best.score, alpha, frame.beta);
-    let store_selectivity =
-        EndGameStrategy::result_selectivity::<NonPV>(frame.depth, ctx.selectivity);
+    // ProbCut did not cut and every child sits at `leaf_depth < MIN_PROBCUT_DEPTH`,
+    // so the result is exact regardless of `ctx.selectivity`.
     ctx.tt.store(
         tt_slot,
         frame.board,
@@ -246,7 +250,7 @@ pub(super) fn search_pre_leaf(
         bound,
         frame.depth,
         best.best_move,
-        store_selectivity,
+        Selectivity::None,
         true,
         tt_pv,
     );
@@ -434,6 +438,9 @@ fn search_pre_leaf_scored(
             let score = if let Some(tt_data) = ctx.tt.lookup(&mv.next, entry.hash)
                 && tt_data.can_cut(-best.alpha, child_depth, ctx.selectivity, true)
             {
+                if tt_data.selectivity() != Selectivity::None {
+                    ctx.mark_selective_event();
+                }
                 ctx.increment_nodes();
                 ctx.stats.increment_tt_hit();
                 -tt_data.score()

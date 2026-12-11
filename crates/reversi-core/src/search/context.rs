@@ -54,6 +54,9 @@ pub struct SearchContext<'a> {
     /// Per-thread endgame ABDADA state (ancestors, depth thresholds, split and
     /// speculation tracking).
     pub(in crate::search) abdada: AbdadaState,
+    /// Monotonic counter incremented whenever a selective endgame approximation
+    /// (ProbCut or a non-exact TT/ETC entry) contributes to a score.
+    pub(in crate::search) selective_events: u64,
 }
 
 const _: () = assert!(
@@ -96,6 +99,7 @@ impl<'a> SearchContext<'a> {
             correction_history: None,
             stats: SearchStats::default(),
             abdada: AbdadaState::new(),
+            selective_events: 0,
         }
     }
 
@@ -193,6 +197,13 @@ impl<'a> SearchContext<'a> {
     #[inline(always)]
     pub fn increment_nodes(&mut self) {
         self.n_nodes += 1;
+    }
+
+    /// Records that a selective endgame approximation contributed to the
+    /// current subtree's result.
+    #[inline(always)]
+    pub(in crate::search) fn mark_selective_event(&mut self) {
+        self.selective_events = self.selective_events.wrapping_add(1);
     }
 
     /// Returns a snapshot of the search counters.

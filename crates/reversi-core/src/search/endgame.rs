@@ -370,26 +370,40 @@ fn aspiration_search(
 }
 
 /// Attempts ProbCut pruning for endgame positions.
+#[expect(clippy::too_many_arguments)]
 pub fn try_probcut(
     ctx: &mut SearchContext,
     board: &Board,
     depth: Depth,
     beta: Score,
     cut_node: bool,
+    player_moves: u32,
     move_list: &MoveList,
     tt_data: Option<TTEntryData>,
+    tt_move: Option<Square>,
 ) -> Option<Score> {
     if !ctx.selectivity.is_enabled() {
         return None;
     }
     let skip_fail_high = tt_data.is_some_and(|tt| {
-        tt.is_endgame() && tt.depth() >= depth && tt.bound() == Bound::Upper && tt.score() < beta
+        tt.is_endgame()
+            && tt.depth() >= depth
+            && matches!(tt.bound(), Bound::Upper | Bound::Exact)
+            && tt.score() < beta
     });
     let result = if skip_fail_high {
         None
     } else {
-        let tt_move = tt_data.and_then(|tt| tt.best_move());
-        probcut_decision(ctx, board, depth, beta, cut_node, move_list, tt_move)
+        probcut_decision(
+            ctx,
+            board,
+            depth,
+            beta,
+            cut_node,
+            player_moves,
+            move_list,
+            tt_move,
+        )
     };
     ctx.eval_mode = EvalMode::Small;
     #[cfg(feature = "probcut-trace")]
@@ -397,12 +411,14 @@ pub fn try_probcut(
     result
 }
 
+#[expect(clippy::too_many_arguments)]
 fn probcut_decision(
     ctx: &mut SearchContext,
     board: &Board,
     depth: Depth,
     beta: Score,
     cut_node: bool,
+    player_moves: u32,
     move_list: &MoveList,
     tt_move: Option<Square>,
 ) -> Option<Score> {
@@ -415,7 +431,7 @@ fn probcut_decision(
     let nf = probcut::EndgameNodeFeatures::from_bitboards(
         board.player(),
         board.opponent(),
-        move_list.count() as u32,
+        player_moves,
     );
     let window = probcut::endgame_probcut_window_with_features(
         depth,
@@ -698,6 +714,9 @@ pub(super) fn evaluate_shallow(
         if let Some(tt_data) = probe.data()
             && tt_data.can_cut(beta, depth, ctx.selectivity, true)
         {
+            if tt_data.selectivity() != Selectivity::None {
+                ctx.mark_selective_event();
+            }
             return tt_data.score();
         }
         Some(probe.slot())

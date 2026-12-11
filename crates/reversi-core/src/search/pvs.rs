@@ -158,6 +158,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     };
 
     let mut etc_hints = EtcHints::empty();
+    let events_before = ctx.selective_events;
 
     // NonPV cutoffs (and exact TT hits on non-root parallel endgame PV nodes,
     // reconstructing the PV line from TT without re-searching the subtree).
@@ -171,6 +172,9 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
             && tt_data.depth() >= frame.depth
             && tt_data.selectivity() >= ctx.selectivity
         {
+            if tt_data.selectivity() != Selectivity::None {
+                ctx.mark_selective_event();
+            }
             populate_pv_from_tt(ctx, board, ctx.ply());
             ctx.stats.increment_tt_hit();
             return tt_data.score();
@@ -178,6 +182,9 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     } else {
         if let Some(tt_data) = tt_probe_result.data() {
             if tt_data.can_cut(beta, frame.depth, ctx.selectivity, SS::IS_ENDGAME) {
+                if SS::IS_ENDGAME && tt_data.selectivity() != Selectivity::None {
+                    ctx.mark_selective_event();
+                }
                 ctx.stats.increment_tt_hit();
                 return tt_data.score();
             }
@@ -253,8 +260,25 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         });
     let static_eval = raw_eval.map(|eval| ctx.correct_eval(board, eval));
 
+    let orig_move_count = move_list.count() as u32;
+    let mut tt_move = tt_move;
+    let mut initial_best_score = -Score::INF;
+    if SS::IS_ENDGAME && !etc_hints.proven_fail_low.is_empty() {
+        move_list.retain(board, |mv| !etc_hints.proven_fail_low.contains(mv.sq));
+        debug_assert!(move_list.count() >= 1);
+        initial_best_score = etc_hints.proven_best;
+        if let Some(sq) = tt_move
+            && etc_hints.proven_fail_low.contains(sq)
+        {
+            tt_move = None;
+        }
+    }
+    if SS::IS_ENDGAME && tt_move.is_none() {
+        tt_move = etc_hints.prior_cut_move;
+    }
+
     // ProbCut
-    if !NT::PV_NODE && frame.depth >= SS::MIN_PROBCUT_DEPTH {
+    if !NT::PV_NODE && ctx.selectivity.is_enabled() && frame.depth >= SS::MIN_PROBCUT_DEPTH {
         ctx.stats.increment_probcut_attempt();
         if let Some(score) = SS::try_probcut(
             ctx,
@@ -263,11 +287,16 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
             beta,
             cut_node,
             static_eval,
+            orig_move_count,
             &move_list,
             tt_probe_result.data(),
+            tt_move,
             thread,
         ) {
             ctx.stats.increment_probcut_cut();
+            if SS::IS_ENDGAME {
+                ctx.mark_selective_event();
+            }
             // Without the entry every thread that reaches this node repeats
             // the ProbCut search.
             if SS::IS_ENDGAME && thread.is_parallel_pool() {
@@ -303,22 +332,6 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
 
     let store_selectivity = SS::result_selectivity::<NT>(frame.depth, ctx.selectivity);
 
-    let mut tt_move = tt_move;
-    let mut initial_best_score = -Score::INF;
-    if SS::IS_ENDGAME && !etc_hints.proven_fail_low.is_empty() {
-        move_list.retain(board, |mv| !etc_hints.proven_fail_low.contains(mv.sq));
-        debug_assert!(move_list.count() >= 1);
-        initial_best_score = etc_hints.proven_best;
-        if let Some(sq) = tt_move
-            && etc_hints.proven_fail_low.contains(sq)
-        {
-            tt_move = None;
-        }
-    }
-    if SS::IS_ENDGAME && tt_move.is_none() {
-        tt_move = etc_hints.prior_cut_move;
-    }
-
     let saved_anc = if SS::IS_ENDGAME
         && !NT::PV_NODE
         && frame.depth >= ANCESTOR_MIN_DEPTH.max(ctx.abdada.defer_depth)
@@ -348,6 +361,18 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     };
 
     let bound = Bound::classify::<NT>(best.score, alpha, beta);
+    let store_selectivity = if SS::IS_ENDGAME && ctx.selectivity.is_enabled() {
+        if ctx.selective_events == events_before {
+            Selectivity::None
+        } else if bound == Bound::Lower && best.exact_cutoff {
+            ctx.selective_events = events_before;
+            Selectivity::None
+        } else {
+            store_selectivity
+        }
+    } else {
+        store_selectivity
+    };
     if let Some(eval) = raw_eval
         && let Some(history) = &mut ctx.correction_history
     {
@@ -384,6 +409,7 @@ struct NodeBest {
     score: Score,
     best_move: Option<Square>,
     alpha: Score,
+    exact_cutoff: bool,
 }
 
 impl NodeBest {
@@ -398,6 +424,7 @@ impl NodeBest {
             score: initial_score,
             best_move: None,
             alpha,
+            exact_cutoff: false,
         }
     }
 
@@ -470,7 +497,12 @@ fn exit_early(ctx: &mut SearchContext, saved_anc: Option<AncestorMark>, exit: Ea
     let ancestor_score = ctx.abdada.ancestors.pop(saved_anc);
     match exit {
         EarlyExit::Stopped => Score::ZERO,
-        EarlyExit::AncestorUnwind => ancestor_score.unwrap_or(Score::ZERO),
+        EarlyExit::AncestorUnwind => {
+            if ancestor_score.is_some() && ctx.selectivity.is_enabled() {
+                ctx.mark_selective_event();
+            }
+            ancestor_score.unwrap_or(Score::ZERO)
+        }
         EarlyExit::ParentCutoff(score) => score,
     }
 }
@@ -548,6 +580,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
         };
 
         let next = frame.board.make_move_with_flipped(flipped, sq);
+        let child_events = ctx.selective_events;
         let claim_result = if use_abdada {
             if n_moves > 1 && defer_all_tt_move {
                 match thread.claim_fresh_hash(next.hash()) {
@@ -607,6 +640,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                 .record::<NT>(ctx, sq, score, frame.beta, false)
                 .is_break()
             {
+                best.exact_cutoff = ctx.selective_events == child_events;
                 return Ok(best);
             }
         }
@@ -690,6 +724,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
             continue;
         }
 
+        let child_events = ctx.selective_events;
         let can_defer = idx > 0
             || (all_node && frame.depth <= SPECULATIVE_DEFER_MAX_DEPTH)
             || pv_guess.is_some()
@@ -730,6 +765,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                             .record::<NT>(ctx, mv.sq, score, frame.beta, move_count == 1)
                             .is_break()
                         {
+                            best.exact_cutoff = ctx.selective_events == child_events;
                             return Ok(best);
                         }
                         continue;
@@ -809,6 +845,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
             .record::<NT>(ctx, mv.sq, score, frame.beta, move_count == 1)
             .is_break()
         {
+            best.exact_cutoff = ctx.selective_events == child_events;
             return Ok(best);
         }
     }
@@ -941,6 +978,7 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
 
         let mut proven_fail_low = Bitboard::new(0);
         let mut proven_best = -Score::INF;
+        let mut proven_min_sel = Selectivity::None;
         let mut proven_count = 0usize;
         let mut prior_cut: Option<(Square, Selectivity, Score)> = None;
 
@@ -957,6 +995,9 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
                 let sel = etc_tt_data.selectivity();
                 if sel >= ctx.selectivity {
                     if matches!(bound, Bound::Exact | Bound::Upper) && score > alpha {
+                        if sel != Selectivity::None {
+                            ctx.mark_selective_event();
+                        }
                         ctx.tt.store(
                             tt_slot,
                             frame.board,
@@ -964,7 +1005,7 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
                             Bound::Lower,
                             frame.depth,
                             Some(child.sq),
-                            ctx.selectivity,
+                            sel,
                             true,
                             tt_pv,
                         );
@@ -973,6 +1014,7 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
                     if matches!(bound, Bound::Exact | Bound::Lower) && score <= alpha {
                         proven_fail_low = proven_fail_low.set(child.sq);
                         proven_best = proven_best.max(score);
+                        proven_min_sel = proven_min_sel.min(sel);
                         proven_count += 1;
                     }
                 } else if matches!(bound, Bound::Exact | Bound::Upper) && score > alpha {
@@ -990,8 +1032,9 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
         }
 
         if proven_count == n_moves {
-            let store_selectivity =
-                EndGameStrategy::result_selectivity::<NonPV>(frame.depth, ctx.selectivity);
+            if proven_min_sel != Selectivity::None {
+                ctx.mark_selective_event();
+            }
             ctx.tt.store(
                 tt_slot,
                 frame.board,
@@ -999,13 +1042,16 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
                 Bound::Upper,
                 frame.depth,
                 None,
-                store_selectivity,
+                proven_min_sel,
                 true,
                 tt_pv,
             );
             return EtcOutcome::Cutoff(proven_best);
         }
 
+        if proven_min_sel != Selectivity::None {
+            ctx.mark_selective_event();
+        }
         return EtcOutcome::Hints(EtcHints {
             proven_fail_low,
             proven_best,
@@ -2045,6 +2091,72 @@ mod tests {
         assert!(
             tt.lookup(&board, board.hash()).is_none(),
             "unwinding intermediate node must not write a dummy score to TT"
+        );
+    }
+
+    #[test]
+    fn selective_endgame_exact_tt_promotions_match_exact_minimax() {
+        use crate::search::root_move::RootMoves;
+        use crate::search::threading::ThreadPool;
+        use crate::transposition_table::TranspositionTable;
+
+        let eval = Eval::shared_for_tests();
+        let depth = EndGameStrategy::DEPTH_TO_SHALLOW + 2;
+        let mut saw_exact_promotion = false;
+
+        for seed in 0..8 {
+            let board = sample_endgame_board(seed, depth);
+            let move_list = MoveList::new(&board);
+            if move_list.count() == 0 || move_list.wipeout_move().is_some() {
+                continue;
+            }
+            let exact = exact_endgame_score(board);
+            for selectivity in [Selectivity::Level1, Selectivity::Level4] {
+                for alpha in [exact - 1, exact] {
+                    let beta = alpha + 1;
+                    let tt = TranspositionTable::new(1);
+                    let pool = ThreadPool::new(1);
+                    let mut ctx =
+                        SearchContext::new(&board, selectivity, RootMoves::new(&board), &tt, &eval);
+                    let score = search::<NonPV, EndGameStrategy>(
+                        &mut ctx,
+                        &board,
+                        depth,
+                        alpha,
+                        beta,
+                        pool.main(),
+                        false,
+                    );
+                    if let Some(entry) = tt.lookup(&board, board.hash())
+                        && entry.selectivity() == Selectivity::None
+                    {
+                        saw_exact_promotion = true;
+                        match entry.bound() {
+                            Bound::Lower => {
+                                assert!(
+                                    exact >= entry.score() && entry.score() >= beta,
+                                    "unsound exact Lower promotion: exact={exact}, entry={}, beta={beta}",
+                                    entry.score()
+                                );
+                            }
+                            Bound::Upper => {
+                                assert!(
+                                    exact <= entry.score() && entry.score() <= alpha,
+                                    "unsound exact Upper promotion: exact={exact}, entry={}, alpha={alpha}",
+                                    entry.score()
+                                );
+                            }
+                            Bound::Exact => assert_eq!(exact, entry.score()),
+                            Bound::None => panic!("unexpected Bound::None"),
+                        }
+                        assert_eq!(score, entry.score());
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_exact_promotion,
+            "expected at least one selective search to promote an exact TT entry"
         );
     }
 }

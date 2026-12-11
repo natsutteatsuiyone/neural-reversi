@@ -265,6 +265,9 @@ pub(super) fn parent_tt_cutoff<NT: NodeType>(
         && let Some(tt_data) = ctx.tt.lookup(frame.board, frame.tt_key)
         && tt_data.can_cut(frame.beta, frame.depth, ctx.selectivity, true)
     {
+        if tt_data.selectivity() != Selectivity::None {
+            ctx.mark_selective_event();
+        }
         ctx.stats.increment_tt_hit();
         Some(tt_data.score())
     } else {
@@ -541,6 +544,9 @@ fn wait_leaf_slow<'a, NT: NodeType>(
         && let Some(tt_data) = ctx.tt.lookup(next, child_hash)
         && tt_data.can_cut(-alpha, frame.depth - 1, ctx.selectivity, true)
     {
+        if tt_data.selectivity() != Selectivity::None {
+            ctx.mark_selective_event();
+        }
         ctx.increment_nodes();
         ctx.stats.increment_tt_hit();
         return Ok(EldestClaim::Cutoff(-tt_data.score()));
@@ -683,6 +689,9 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
         let child_score = -tt_data.score();
         if NT::PV_NODE && child_score > alpha {
             if child_score >= frame.beta || tt_data.bound() == Bound::Exact {
+                if tt_data.selectivity() != Selectivity::None {
+                    ctx.mark_selective_event();
+                }
                 populate_pv_from_tt(ctx, &next, ctx.ply() + 1);
                 ctx.increment_nodes();
                 ctx.stats.increment_tt_hit();
@@ -701,6 +710,9 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
             ctx.undo();
             check_child_exit::<SS>(ctx, thread)?;
             return Ok(pv_score);
+        }
+        if tt_data.selectivity() != Selectivity::None {
+            ctx.mark_selective_event();
         }
         ctx.increment_nodes();
         ctx.stats.increment_tt_hit();
@@ -772,12 +784,14 @@ pub(super) fn search_deferred_moves<NT: NodeType, SS: SearchStrategy>(
     while !deferred.is_empty::<NT>() {
         let entry = wait_for_deferred_move::<NT>(ctx, frame, deferred, thread)?;
         let mv = move_list[entry.move_idx];
+        let child_events = ctx.selective_events;
         let score = search_deferred_move::<NT, SS>(ctx, frame, mv, entry, best.alpha, thread)?;
 
         if best
             .record::<NT>(ctx, mv.sq, score, frame.beta, entry.is_eldest)
             .is_break()
         {
+            best.exact_cutoff = ctx.selective_events == child_events;
             break;
         }
     }

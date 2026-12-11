@@ -1,4 +1,4 @@
-//! Endgame ProbCut: a minimal 19-parameter location-scale model and cut window.
+//! Endgame ProbCut: a minimal 20-parameter location-scale model and cut window.
 //!
 //! A cut takes two steps at a NonPV endgame node:
 //!
@@ -12,14 +12,15 @@
 //!    `beta + ceil(max(w · sigma0 · vol(x) − mean(x), 0) · Score::SCALE)`
 //!    (clamped to [`Score::MAX`], which disables the cut).
 //!
-//! All 19 floating-point parameters decompose cleanly into:
+//! All 20 floating-point parameters decompose cleanly into:
 //! - [`VOLATILITY`] (3): shared board-volatility factor in `ln sigma` over
 //!   total mobility, empty corners, and `u²`.
 //! - [`ENDGAME_VERIFY_MODEL`] / [`ENDGAME_VERIFY_MODEL_SMALL`] (4 + 4):
 //!   per-network residual bias `[1, u, clamp((s0 − beta)/16, 0, 1)]` and base
 //!   scale `sigma0`.
-//! - [`TAIL_LEVELS`], [`TAIL_EMPTY_SLOPE`], [`TAIL_PARITY_BUMP`] (4 + 1 + 1):
-//!   factored tail multiplier `w(level, E) = z[level] · (1 + k_E · (E − 20) + k_par · (E mod 2))`.
+//! - [`TAIL_LEVELS`], [`TAIL_EMPTY_SLOPE_LOW`], [`TAIL_EMPTY_SLOPE_HIGH`],
+//!   [`TAIL_PARITY_BUMP`] (4 + 2 + 1): factored tail multiplier
+//!   `w(level, E) = z[level] · (1 + k_E · (E − 20) + k_par · (E mod 2))`.
 //! - [`SCREEN_MARGINS`] (2): static-to-depth-2 screen gaps `[all_node, cut_node]`.
 
 use crate::bitboard::Bitboard;
@@ -31,7 +32,7 @@ use crate::types::Depth;
 pub const VERIFY_DEPTH: Depth = 2;
 
 /// Largest empty count at which the verification search uses the small network.
-pub const SMALL_NETWORK_MAX_EMPTIES: u32 = 20;
+pub const SMALL_NETWORK_MAX_EMPTIES: u32 = 12;
 
 /// Returns whether the verification search uses the small network at `empties`.
 #[inline(always)]
@@ -54,14 +55,16 @@ pub const ENDGAME_LEVELS: [Selectivity; 4] = {
 
 /// Base tail multipliers at 20 empties for Level1 (`73%`) through Level4 (`99%`).
 ///
-/// Level4 is set above its 99% calibration point (4.45). The exact solve
-/// reuses nearly all of Level4's work, so a stricter Level4 costs the exact
-/// solve almost nothing; 5.0 minimizes the expected error of the returned
-/// result over log-uniform time budgets.
-const TAIL_LEVELS: [f64; 4] = [1.25, 1.96, 2.96, 5.0];
+/// Level4 sits above its bare 99% calibration point so the exact solve reuses
+/// its transposition-table work and avoids aspiration re-searches on deep
+/// positions.
+const TAIL_LEVELS: [f64; 4] = [1.35, 2.08, 3.18, 5.50];
 
-/// Relative increase of the tail multiplier per additional empty square.
-const TAIL_EMPTY_SLOPE: f64 = 0.045;
+/// Relative decrease of the tail multiplier per empty square below 20.
+const TAIL_EMPTY_SLOPE_LOW: f64 = 0.045;
+
+/// Relative increase of the tail multiplier per empty square above 20.
+const TAIL_EMPTY_SLOPE_HIGH: f64 = 0.095;
 
 /// Relative odd-empty parity bump on the tail multiplier.
 const TAIL_PARITY_BUMP: f64 = 0.09;
@@ -69,15 +72,18 @@ const TAIL_PARITY_BUMP: f64 = 0.09;
 /// Minimum factor applied to [`TAIL_LEVELS`] at very small empty counts.
 const MIN_TAIL_FACTOR: f64 = 0.25;
 
-/// Tail multiplier `w` of a selectivity level at `empties`:
-/// `TAIL_LEVELS[level] * max(1 + TAIL_EMPTY_SLOPE * (E - 20) + TAIL_PARITY_BUMP * (E mod 2), 0.25)`.
+/// Tail multiplier `w` of a selectivity level at `empties`.
 #[inline(always)]
 pub fn endgame_tail_multiplier(selectivity: Selectivity, empties: u32) -> f64 {
     let level = selectivity as usize - 1;
-    let factor = (1.0
-        + TAIL_EMPTY_SLOPE * (empties as f64 - 20.0)
-        + TAIL_PARITY_BUMP * (empties & 1) as f64)
-        .max(MIN_TAIL_FACTOR);
+    let delta = empties as f64 - 20.0;
+    let slope = if delta > 0.0 {
+        TAIL_EMPTY_SLOPE_HIGH
+    } else {
+        TAIL_EMPTY_SLOPE_LOW
+    };
+    let factor =
+        (1.0 + slope * delta + TAIL_PARITY_BUMP * (empties & 1) as f64).max(MIN_TAIL_FACTOR);
     TAIL_LEVELS[level] * factor
 }
 
@@ -377,14 +383,14 @@ pub const ENDGAME_PROBCUT_SMALL_WEIGHTS: &str = "eval_sm-9c7b9796.nrw";
 
 /// Main-network depth-2 verification model (`empties > SMALL_NETWORK_MAX_EMPTIES`).
 const ENDGAME_VERIFY_MODEL: VerifyModel = VerifyModel {
-    mean: [-0.963485, 0.563031, 2.333241],
-    sigma0: 3.407453,
+    mean: [0.085103, 0.613878, 1.867550],
+    sigma0: 3.624621,
 };
 
 /// Small-network depth-2 verification model (`empties <= SMALL_NETWORK_MAX_EMPTIES`).
 const ENDGAME_VERIFY_MODEL_SMALL: VerifyModel = VerifyModel {
-    mean: [-0.619561, 0.800731, 2.900332],
-    sigma0: 4.203233,
+    mean: [-1.066175, 0.668821, 3.625797],
+    sigma0: 4.499807,
 };
 
 /// Screen margins (`s2 − s0`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.
@@ -496,6 +502,22 @@ mod tests {
                     "non-monotonic tail multiplier at E={empties}: {ws:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn tail_multipliers_use_steeper_slope_above_20_empties() {
+        for level in ENDGAME_LEVELS {
+            let w18 = endgame_tail_multiplier(level, 18);
+            let w20 = endgame_tail_multiplier(level, 20);
+            let w22 = endgame_tail_multiplier(level, 22);
+            let drop_below = w20 - w18;
+            let rise_above = w22 - w20;
+            assert!(drop_below > 0.0);
+            assert!(
+                rise_above > drop_below,
+                "expected steeper slope above 20 empties for {level:?}: below={drop_below}, above={rise_above}"
+            );
         }
     }
 

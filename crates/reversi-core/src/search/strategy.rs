@@ -9,6 +9,7 @@ use crate::search::endgame;
 use crate::search::midgame;
 use crate::search::node_type::NodeType;
 use crate::search::threading::Thread;
+use crate::square::Square;
 use crate::transposition_table::TTEntryData;
 use crate::types::Depth;
 
@@ -57,8 +58,10 @@ pub(crate) trait SearchStrategy: 'static {
         beta: Score,
         cut_node: bool,
         static_eval: Option<Score>,
+        player_moves: u32,
         move_list: &MoveList,
         tt_data: Option<TTEntryData>,
+        tt_move: Option<Square>,
         thread: &Thread,
     ) -> Option<Score>;
 
@@ -109,8 +112,10 @@ impl SearchStrategy for MidGameStrategy {
         beta: Score,
         cut_node: bool,
         static_eval: Option<Score>,
+        _player_moves: u32,
         _move_list: &MoveList,
         _tt_data: Option<TTEntryData>,
+        _tt_move: Option<Square>,
         thread: &Thread,
     ) -> Option<Score> {
         midgame::try_probcut(ctx, board, depth, beta, cut_node, static_eval?, thread)
@@ -154,11 +159,23 @@ impl SearchStrategy for EndGameStrategy {
         beta: Score,
         cut_node: bool,
         _static_eval: Option<Score>,
+        player_moves: u32,
         move_list: &MoveList,
         tt_data: Option<TTEntryData>,
+        tt_move: Option<Square>,
         _thread: &Thread,
     ) -> Option<Score> {
-        endgame::try_probcut(ctx, board, depth, beta, cut_node, move_list, tt_data)
+        endgame::try_probcut(
+            ctx,
+            board,
+            depth,
+            beta,
+            cut_node,
+            player_moves,
+            move_list,
+            tt_data,
+            tt_move,
+        )
     }
 
     #[inline(always)]

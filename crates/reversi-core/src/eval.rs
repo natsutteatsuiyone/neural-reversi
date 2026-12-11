@@ -2,7 +2,7 @@
 //!
 //! This module provides phase-adaptive evaluation using two neural networks:
 //! - Main network: General-purpose network for all positions
-//! - Small network: Optimized for endgame (ply >= 30 only)
+//! - Small network: Optimized for endgame (ply 30..50 only)
 
 pub(crate) mod eval_cache;
 mod feature_transformer;
@@ -22,7 +22,7 @@ use std::path::Path;
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::eval::eval_cache::EvalCache;
-use crate::eval::network_small::ENDGAME_START_PLY;
+use crate::eval::network_small::{ENDGAME_END_PLY, ENDGAME_START_PLY};
 use crate::eval::pattern_feature::PatternFeature;
 use crate::score::Score;
 
@@ -40,7 +40,7 @@ const EVAL_CACHE_SIZE_LOG2: u32 = 18;
 pub enum EvalMode {
     /// Use the main network for evaluation.
     Main,
-    /// Use the small network for endgame (ply >= 30 only).
+    /// Use the small network for endgame (ply 30..50 only).
     Small,
 }
 
@@ -49,7 +49,7 @@ impl EvalMode {
     /// positions at `ply` in this mode.
     #[inline(always)]
     pub(crate) fn uses_main_network(self, ply: usize) -> bool {
-        self == EvalMode::Main || ply < ENDGAME_START_PLY
+        self == EvalMode::Main || !(ENDGAME_START_PLY..ENDGAME_END_PLY).contains(&ply)
     }
 }
 
@@ -232,7 +232,9 @@ mod tests {
         assert!(EvalMode::Small.uses_main_network(ENDGAME_START_PLY - 1));
         assert!(!EvalMode::Small.uses_main_network(ENDGAME_START_PLY));
         assert!(!EvalMode::Small.uses_main_network(ENDGAME_START_PLY + 1));
-        assert!(!EvalMode::Small.uses_main_network(59));
+        assert!(!EvalMode::Small.uses_main_network(ENDGAME_END_PLY - 1));
+        assert!(EvalMode::Small.uses_main_network(ENDGAME_END_PLY));
+        assert!(EvalMode::Small.uses_main_network(59));
     }
 
     #[test]
