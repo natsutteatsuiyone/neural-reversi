@@ -125,11 +125,7 @@ fn small_forward(table: &OrbitD4SmallTable, feature: &PatternFeature) -> [u8; 16
                 unsafe { std::mem::transmute(table.forward_neon_16_pooled_u16_regs(feature)) };
             sums.map(|sum| u8::try_from((u32::from(sum) + 128) >> 8).unwrap())
         }
-        _ => {
-            let mut out = Align64::<[MaybeUninit<u8>; 16]>::uninit();
-            table.forward_scalar(feature, &mut out);
-            unsafe { out.assume_init_ref() }.0
-        }
+        _ => table.forward_scalar(feature),
     }
 }
 

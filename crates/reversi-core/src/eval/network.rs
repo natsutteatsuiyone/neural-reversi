@@ -5,8 +5,6 @@
 //! - `layer_stacks`: 60 per-ply stacks (`L1 64->16`, `L2 32->32`, `Out 160->1` with input skip)
 
 use std::io;
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
-use std::mem::MaybeUninit;
 use std::path::Path;
 
 use crate::eval::feature_transformer::CompactD4PairTable;
@@ -15,8 +13,6 @@ use crate::eval::nrw1::{D4OrbitCanon, NrwReader, d4_orbit_canon};
 use crate::eval::pattern_feature::PatternFeature;
 use crate::eval::util::ceil_to_multiple;
 use crate::score::Score;
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
-use crate::util::align::Align64;
 
 mod activations;
 mod layer_stack;
@@ -212,10 +208,12 @@ impl Network {
     #[target_feature(enable = "avx512bw,avx512vl,avx512vnni")]
     #[inline(never)]
     fn evaluate_avx512_vnni(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        use crate::util::align::Align64;
+
         let stack = &self.layer_stacks[ply];
         let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
 
-        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_PADDED_INPUT_DIMS]>::uninit();
+        let mut l1_input = Align64::uninit();
         // SAFETY: `avx512bw` is enabled by this function's `target_feature` attribute
         // and `pattern_feature` holds valid in-range pattern feature values.
         unsafe {
@@ -281,13 +279,10 @@ impl Network {
     ))]
     #[inline(always)]
     fn evaluate_default(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        let stack = &self.layer_stacks[ply];
         let input = &self.input_tables[ply / PHASED_INPUT_BUCKET_SIZE];
-
-        let mut l1_input = Align64::<[MaybeUninit<u8>; L1_PADDED_INPUT_DIMS]>::uninit();
-        input.forward(self.d4_canon, pattern_feature, &mut l1_input);
-        // SAFETY: `forward` initializes all 64 bytes of `l1_input`.
-        let l1_input = unsafe { l1_input.assume_init_ref() };
-        self.layer_stacks[ply].forward(l1_input)
+        let l1_input = input.forward(self.d4_canon, pattern_feature);
+        stack.forward(&l1_input)
     }
 }
 
@@ -301,11 +296,9 @@ mod tests {
     fn nrw1_main_weights_produce_the_expected_score_for_every_ply() {
         let mut w = NrwWriter::new();
 
-        // Shared input: constant bias 200 on unit 0, zero weights ->
-        // c = 200, ((200^2 + 4) >> 3) = 5000, sum 8 views = 40000,
-        // min((40000 + 64) >> 7, 255) = min(313, 255) = 255 (POOL_GAIN = 2).
+        // All eight views hit the maximum pooled sum on unit 0 (8 * 8128).
         let mut shared_bias = [0i16; SHARED_OUTPUT_DIMS];
-        shared_bias[0] = 200;
+        shared_bias[0] = 255;
         let shared_weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
         w.write_i16(&shared_bias);
         w.write_i8(&shared_weights);
@@ -353,7 +346,7 @@ mod tests {
         let network = Network::from_bytes(&bytes).unwrap();
         let pf = PatternFeature::new();
 
-        let shared = 255; // min((((200^2 + 4) >> 3) * 8 + 64) >> 7, 255) = min(313, 255)
+        let shared = 255;
         for ply in 0..NUM_LAYER_STACKS {
             let phase = (ply / PHASED_INPUT_BUCKET_SIZE) as u32;
             let pb = 96 + 16 * phase;

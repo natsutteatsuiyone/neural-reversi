@@ -71,7 +71,7 @@ mod board {
 use engine::bitboard::Bitboard;
 use engine::{bitboard, constants, score, square};
 use eval::network::Network;
-use eval::network_small::NetworkSmall;
+use eval::network_small::{ENDGAME_END_PLY, ENDGAME_START_PLY, NetworkSmall};
 use eval::nrw1::{NRW1_MAGIC, NRW1_VERSION_CRC};
 use eval::pattern_feature::{INPUT_FEATURE_DIMS, PatternFeatures};
 
@@ -146,10 +146,8 @@ fn main_network() -> io::Result<Network> {
 
 fn small_network() -> io::Result<NetworkSmall> {
     let mut data = header();
-    for salt in 10..13 {
-        table_sections(&mut data, INPUT_FEATURE_DIMS as u64, 16, salt);
-    }
-    for head in 0..30 {
+    table_sections(&mut data, INPUT_FEATURE_DIMS as u64, 16, 10);
+    for head in 0..(ENDGAME_END_PLY - ENDGAME_START_PLY) as u64 {
         i32_section(&mut data, std::iter::once(head_bias(106, head)));
         i16_section(&mut data, (0..16).map(|i| head_weight(107, head, i)));
     }
@@ -185,7 +183,7 @@ fn write_cases(out: &mut impl Write) -> io::Result<()> {
         );
         let feature = features.p_feature(ply);
         let main_score = network.evaluate(feature, ply).value();
-        let small_score = if ply >= 30 {
+        let small_score = if (ENDGAME_START_PLY..ENDGAME_END_PLY).contains(&ply) {
             small.evaluate(feature, ply).value().to_string()
         } else {
             "-".to_owned()

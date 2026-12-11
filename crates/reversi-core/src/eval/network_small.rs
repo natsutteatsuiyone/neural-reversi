@@ -6,14 +6,6 @@
 //! - `score = ((bias + dot(x_shared, W_out)) >> 6).clamp(Score::MIN + 1, Score::MAX - 1)`
 
 use std::io;
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))
-))]
-use std::mem::MaybeUninit;
 use std::path::Path;
 
 use crate::eval::feature_transformer::OrbitD4SmallTable;
@@ -214,11 +206,9 @@ impl NetworkSmall {
         input_layer: &OrbitD4SmallTable,
         weights: &[i16; SHARED_OUTPUT_DIMS],
     ) -> i32 {
-        let mut x_shared = Align64::<[MaybeUninit<u8>; SHARED_OUTPUT_DIMS]>::uninit();
-        input_layer.forward_scalar(pattern_feature, &mut x_shared);
-        let x_shared = unsafe { x_shared.assume_init_ref() };
+        let x_shared = input_layer.forward_scalar(pattern_feature);
         let mut sum = 0i32;
-        for (&x, &w) in x_shared.0.iter().zip(weights.iter()) {
+        for (x, &w) in x_shared.into_iter().zip(weights) {
             sum = sum.wrapping_add(i32::from(x) * i32::from(w));
         }
         sum
@@ -238,6 +228,8 @@ mod tests {
         let mut writer = NrwWriter::new();
         let mut bias = [0i16; SHARED_OUTPUT_DIMS];
         bias[0] = 100;
+        bias[1] = 255;
+        bias[2] = 12;
         bias[15] = 80;
         let mut weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
         weights[SHARED_OUTPUT_DIMS] = 12; // row 1, unit 0
@@ -249,6 +241,8 @@ mod tests {
             let bias = [64 * ply_off as i32 - 320];
             let mut weights = [0i16; SHARED_OUTPUT_DIMS];
             weights[0] = 17;
+            weights[1] = 64;
+            weights[2] = -64;
             weights[15] = -9;
             writer.write_i32(&bias);
             writer.write_i16(&weights);
@@ -260,6 +254,8 @@ mod tests {
         for idx in 0..NUM_PATTERN_FEATURES {
             pf.set(idx, ((idx * 37 + 5) % calc_pattern_size(idx)) as u16);
         }
+        // All eight views reach the maximum on unit 1 and round up on unit 2.
+        assert_eq!(&net.input_layer.forward_scalar(&pf)[1..3], &[254, 1]);
         for ply in ENDGAME_START_PLY..ENDGAME_END_PLY {
             let ply_off = ply - ENDGAME_START_PLY;
             let weights = &net.output_weights.0[ply_off];

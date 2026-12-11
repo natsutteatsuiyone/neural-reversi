@@ -372,13 +372,13 @@ private def checkNetworkCase (_ : Unit) (line : String) : Except String Unit := 
   let mainExpected := LayerStack.score stack fun i => input.getD i 0
   unless (← parseInt "network score" main) == mainExpected do
     throw s!"main network differs: model {mainExpected} in {line}"
-  if ply < 30 then
+  if ply < 30 ∨ ply ≥ 50 then
     unless small == "-" do throw s!"unexpected small network score: {line}"
   else
     let head := ply - 30
     let hidden := (Array.range 16).map fun u =>
       FeatureTransformer.smallOutput
-        (unitAccumulators rows (10 + head / 10) u FeatureTransformer.smallView)
+        (unitAccumulators rows 10 u FeatureTransformer.smallView)
     let smallExpected := SmallNetwork.reference (fun u => hidden.getD u 0)
       (headWeight 107 head) (headBias 106 head)
     unless (← parseInt "small network score" small) == smallExpected do

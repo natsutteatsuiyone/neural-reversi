@@ -463,25 +463,27 @@ impl CompactD4PairTable {
         &self,
         canon: &D4OrbitCanon,
         pattern_feature: &PatternFeature,
-        output: &mut Align64<[MaybeUninit<u8>; Self::ROW_WIDTH]>,
-    ) {
+    ) -> Align64<[u8; Self::ROW_WIDTH]> {
+        let mut output = Align64::uninit();
         cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx512bw") => {
                 // SAFETY: `avx512bw` is statically enabled.
-                unsafe { self.forward_avx512(canon, pattern_feature, output) };
+                unsafe { self.forward_avx512(canon, pattern_feature, &mut output) };
             }
             all(target_arch = "x86_64", target_feature = "avx2") => {
                 // SAFETY: `avx2` is statically enabled.
-                unsafe { self.forward_avx2(canon, pattern_feature, output) };
+                unsafe { self.forward_avx2(canon, pattern_feature, &mut output) };
             }
             all(target_arch = "aarch64", target_feature = "neon") => {
                 // SAFETY: `neon` is statically enabled.
-                unsafe { self.forward_neon(canon, pattern_feature, output) };
+                unsafe { self.forward_neon(canon, pattern_feature, &mut output) };
             }
             _ => {
-                self.forward_scalar(canon, pattern_feature, output);
+                self.forward_scalar(canon, pattern_feature, &mut output);
             }
         }
+        // SAFETY: Every kernel initializes both 32-byte halves.
+        unsafe { *output.assume_init_ref() }
     }
 
     /// Scalar fallback evaluating `(shared, phased)` into `output[0..32]` and `output[32..64]`.
@@ -531,37 +533,27 @@ impl CompactD4PairTable {
                 + (u32::from(canon.rev_7[usize::from(pattern_feature[p])]) << 8);
         }
 
-        let mut shared_acc = [[0i16; Self::UNITS]; NUM_D4_VIEWS];
-        let mut phased_acc = [[0i16; Self::UNITS]; NUM_D4_VIEWS];
-        shared_acc.fill(self.shared_biases.0);
-        phased_acc.fill(self.phased_biases.0);
-
-        let weights = self.weights.as_slice();
-        for (&b, slots) in base_off.iter().zip(&pair_layout::VIEW_SLOT_BYTES) {
-            for v in 0..NUM_D4_VIEWS {
-                let off = (b ^ u32::from(slots[v])) as usize;
-                let shared_row = &weights[off..off + Self::UNITS];
-                let phased_row = &weights[off + Self::UNITS..off + Self::ROW_WIDTH];
-                for (sum, &w) in shared_acc[v].iter_mut().zip(shared_row) {
-                    *sum = sum.wrapping_add(i16::from(w));
+        let mut biases = [0i16; Self::ROW_WIDTH];
+        biases[..Self::UNITS].copy_from_slice(&self.shared_biases.0);
+        biases[Self::UNITS..].copy_from_slice(&self.phased_biases.0);
+        let (rows, _) = self.weights.as_slice().as_chunks::<{ Self::ROW_WIDTH }>();
+        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 64).
+        let mut pooled = [64u16; Self::ROW_WIDTH];
+        for v in 0..NUM_D4_VIEWS {
+            let mut acc = biases;
+            for (&b, slots) in base_off.iter().zip(&pair_layout::VIEW_SLOT_BYTES) {
+                let row = &rows[(b ^ u32::from(slots[v])) as usize / Self::ROW_WIDTH];
+                for u in 0..Self::ROW_WIDTH {
+                    acc[u] = acc[u].wrapping_add(i16::from(row[u]));
                 }
-                for (sum, &w) in phased_acc[v].iter_mut().zip(phased_row) {
-                    *sum = sum.wrapping_add(i16::from(w));
-                }
+            }
+            for (sum, x) in pooled.iter_mut().zip(acc) {
+                let c = x.clamp(0, ACTIVATION_MAX) as u16;
+                *sum += (c * c + 4) >> 3;
             }
         }
-
-        for u in 0..Self::UNITS {
-            let mut shared_pooled = 0u32;
-            let mut phased_pooled = 0u32;
-            for v in 0..NUM_D4_VIEWS {
-                let sc = shared_acc[v][u].clamp(0, ACTIVATION_MAX) as u32;
-                let pc = phased_acc[v][u].clamp(0, ACTIVATION_MAX) as u32;
-                shared_pooled += (sc * sc + 4) >> 3;
-                phased_pooled += (pc * pc + 4) >> 3;
-            }
-            output.0[u].write((((shared_pooled + 64) >> 7).min(255)) as u8);
-            output.0[Self::UNITS + u].write((((phased_pooled + 64) >> 7).min(255)) as u8);
+        for (out, sum) in output.0.iter_mut().zip(pooled) {
+            out.write((sum >> 7).min(255) as u8);
         }
     }
 
@@ -584,9 +576,8 @@ impl CompactD4PairTable {
         unsafe { self.forward_avx512_inline(canon, pattern_feature, output) }
     }
 
-    /// Fused two-pass AVX-512 forward pass over D4-orbit-grouped 512 B blocks,
-    /// using a compact 16-iteration loop and 8 ZMM accumulators so the entire
-    /// kernel stays inside the Op Cache with zero stack spills.
+    /// Accumulates all eight D4 views in one pass so each pattern pair's
+    /// base offsets and weight blocks are used together.
     ///
     /// # Safety
     ///
@@ -645,88 +636,51 @@ impl CompactD4PairTable {
                 }};
             }
 
-            // Pass 1: views 0..4 (8 ZMM accumulators, zero spills).
-            // Split the loop at pair 7 to avoid an inner branch while prefetching 1 line per
-            // cold 10-square / 9-square 512 B block (pairs 0..10); the remaining lines are
-            // pulled by the L2 spatial/stream prefetcher.
-            let (sum_lo0, sum_hi0) = {
-                let (mut lo0, mut hi0) = (b_lo, b_hi);
-                let (mut lo1, mut hi1) = (b_lo, b_hi);
-                let (mut lo2, mut hi2) = (b_lo, b_hi);
-                let (mut lo3, mut hi3) = (b_lo, b_hi);
+            let (mut lo0, mut hi0) = (b_lo, b_hi);
+            let (mut lo1, mut hi1) = (b_lo, b_hi);
+            let (mut lo2, mut hi2) = (b_lo, b_hi);
+            let (mut lo3, mut hi3) = (b_lo, b_hi);
+            let (mut lo4, mut hi4) = (b_lo, b_hi);
+            let (mut lo5, mut hi5) = (b_lo, b_hi);
+            let (mut lo6, mut hi6) = (b_lo, b_hi);
+            let (mut lo7, mut hi7) = (b_lo, b_hi);
 
-                for prime in 0..6 {
-                    let b = *base_off.0.get_unchecked(prime);
-                    _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(b as usize));
-                }
+            // Prefetch one cache line per block for the 10- and 9-square patterns.
+            for &base in &base_off.0[..20] {
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(base as usize));
+            }
 
-                for pair in 0..7 {
-                    let nb0 = *base_off.0.get_unchecked((pair + 3) * 2);
-                    let nb1 = *base_off.0.get_unchecked((pair + 3) * 2 + 1);
-                    _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(nb0 as usize));
-                    _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(nb1 as usize));
-                    let b0 = *base_off.0.get_unchecked(pair * 2);
-                    let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
-                    let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
-                    let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
-                    accum_view!(b0, b1, s0, s1, 0, lo0, hi0);
-                    accum_view!(b0, b1, s0, s1, 1, lo1, hi1);
-                    accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
-                    accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
-                }
+            for pair in 0..16 {
+                let b0 = *base_off.0.get_unchecked(pair * 2);
+                let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
+                let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
+                let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
+                accum_view!(b0, b1, s0, s1, 0, lo0, hi0);
+                accum_view!(b0, b1, s0, s1, 1, lo1, hi1);
+                accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
+                accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
+                accum_view!(b0, b1, s0, s1, 4, lo4, hi4);
+                accum_view!(b0, b1, s0, s1, 5, lo5, hi5);
+                accum_view!(b0, b1, s0, s1, 6, lo6, hi6);
+                accum_view!(b0, b1, s0, s1, 7, lo7, hi7);
+            }
 
-                for pair in 7..16 {
-                    let b0 = *base_off.0.get_unchecked(pair * 2);
-                    let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
-                    let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
-                    let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
-                    accum_view!(b0, b1, s0, s1, 0, lo0, hi0);
-                    accum_view!(b0, b1, s0, s1, 1, lo1, hi1);
-                    accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
-                    accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
-                }
-
-                (
-                    _mm512_add_epi16(
-                        _mm512_add_epi16(sq_shr3!(lo0), sq_shr3!(lo1)),
-                        _mm512_add_epi16(sq_shr3!(lo2), sq_shr3!(lo3)),
-                    ),
-                    _mm512_add_epi16(
-                        _mm512_add_epi16(sq_shr3!(hi0), sq_shr3!(hi1)),
-                        _mm512_add_epi16(sq_shr3!(hi2), sq_shr3!(hi3)),
-                    ),
-                )
-            };
-
-            // Pass 2: views 4..8 (all 32 blocks are warm from Pass 1; zero prefetches).
-            let (sum_lo1, sum_hi1) = {
-                let (mut lo4, mut hi4) = (b_lo, b_hi);
-                let (mut lo5, mut hi5) = (b_lo, b_hi);
-                let (mut lo6, mut hi6) = (b_lo, b_hi);
-                let (mut lo7, mut hi7) = (b_lo, b_hi);
-
-                for pair in 0..16 {
-                    let b0 = *base_off.0.get_unchecked(pair * 2);
-                    let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
-                    let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
-                    let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
-                    accum_view!(b0, b1, s0, s1, 4, lo4, hi4);
-                    accum_view!(b0, b1, s0, s1, 5, lo5, hi5);
-                    accum_view!(b0, b1, s0, s1, 6, lo6, hi6);
-                    accum_view!(b0, b1, s0, s1, 7, lo7, hi7);
-                }
-
-                (
-                    _mm512_add_epi16(
-                        _mm512_add_epi16(sq_shr3!(lo4), sq_shr3!(lo5)),
-                        _mm512_add_epi16(sq_shr3!(lo6), sq_shr3!(lo7)),
-                    ),
-                    _mm512_add_epi16(
-                        _mm512_add_epi16(sq_shr3!(hi4), sq_shr3!(hi5)),
-                        _mm512_add_epi16(sq_shr3!(hi6), sq_shr3!(hi7)),
-                    ),
-                )
-            };
+            let sum_lo0 = _mm512_add_epi16(
+                _mm512_add_epi16(sq_shr3!(lo0), sq_shr3!(lo1)),
+                _mm512_add_epi16(sq_shr3!(lo2), sq_shr3!(lo3)),
+            );
+            let sum_hi0 = _mm512_add_epi16(
+                _mm512_add_epi16(sq_shr3!(hi0), sq_shr3!(hi1)),
+                _mm512_add_epi16(sq_shr3!(hi2), sq_shr3!(hi3)),
+            );
+            let sum_lo1 = _mm512_add_epi16(
+                _mm512_add_epi16(sq_shr3!(lo4), sq_shr3!(lo5)),
+                _mm512_add_epi16(sq_shr3!(lo6), sq_shr3!(lo7)),
+            );
+            let sum_hi1 = _mm512_add_epi16(
+                _mm512_add_epi16(sq_shr3!(hi4), sq_shr3!(hi5)),
+                _mm512_add_epi16(sq_shr3!(hi6), sq_shr3!(hi7)),
+            );
 
             let packed = _mm512_packus_epi16(
                 _mm512_srli_epi16::<7>(_mm512_add_epi16(
@@ -1325,7 +1279,7 @@ impl OrbitD4SmallTable {
                 unsafe { self.forward_neon(pattern_feature, output) };
             }
             _ => {
-                self.forward_scalar(pattern_feature, output);
+                output.0 = self.forward_scalar(pattern_feature).map(MaybeUninit::new);
             }
         }
     }
@@ -1338,11 +1292,7 @@ impl OrbitD4SmallTable {
             all(target_arch = "aarch64", target_feature = "neon")
         ))
     ))]
-    pub(crate) fn forward_scalar(
-        &self,
-        pattern_feature: &PatternFeature,
-        output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
-    ) {
+    pub(crate) fn forward_scalar(&self, pattern_feature: &PatternFeature) -> [u8; Self::UNITS] {
         // View pairs: vp0=(0,2), vp1=(1,3), vp2=(4,5), vp3=(6,7).
         // Each entry is `(group_slot_off, slot_stride, [(slot, swapped); 4])`.
         type SmallPatternMap = (usize, usize, [(usize, bool); 4]);
@@ -1517,38 +1467,30 @@ impl OrbitD4SmallTable {
             ),
         ];
 
-        let mut acc = [[0i16; Self::UNITS]; NUM_D4_VIEWS];
-        acc.fill(self.biases.0);
-
-        let weights = self.weights.as_slice();
-        for (p, &(g_off, stride, vps)) in MAP.iter().enumerate() {
-            let base_slot = g_off + usize::from(pattern_feature[p]) * stride;
-            for (vp, &(slot, swapped)) in vps.iter().enumerate() {
-                let slot_off = (base_slot + slot) * (Self::UNITS * 2);
-                let lo_row = &weights[slot_off..slot_off + Self::UNITS];
-                let hi_row = &weights[slot_off + Self::UNITS..slot_off + Self::UNITS * 2];
-                let (v_lo, v_hi) = if swapped {
-                    (vp * 2 + 1, vp * 2)
-                } else {
-                    (vp * 2, vp * 2 + 1)
-                };
-                for (sum, &w) in acc[v_lo].iter_mut().zip(lo_row) {
-                    *sum = sum.wrapping_add(i16::from(w));
+        let (slots, _) = self.weights.as_slice().as_chunks::<{ Self::UNITS * 2 }>();
+        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 128).
+        let mut pooled = [128u16; Self::UNITS];
+        for vp in 0..NUM_D4_VIEWS / 2 {
+            let mut a = self.biases.0;
+            let mut b = self.biases.0;
+            for (p, (g_off, stride, vps)) in MAP.iter().enumerate() {
+                let base_slot = g_off + usize::from(pattern_feature[p]) * stride;
+                let (slot, swapped) = vps[vp];
+                let (lo, hi) = slots[base_slot + slot].split_at(Self::UNITS);
+                let (wa, wb) = if swapped { (hi, lo) } else { (lo, hi) };
+                for u in 0..Self::UNITS {
+                    a[u] = a[u].wrapping_add(i16::from(wa[u]));
+                    b[u] = b[u].wrapping_add(i16::from(wb[u]));
                 }
-                for (sum, &w) in acc[v_hi].iter_mut().zip(hi_row) {
-                    *sum = sum.wrapping_add(i16::from(w));
+            }
+            for view in [a, b] {
+                for (sum, x) in pooled.iter_mut().zip(view) {
+                    let c = x.clamp(0, ACTIVATION_MAX) as u16;
+                    *sum += (c * c + 4) >> 3;
                 }
             }
         }
-
-        for u in 0..Self::UNITS {
-            let mut pooled = 0u32;
-            for view in &acc {
-                let c = view[u].clamp(0, ACTIVATION_MAX) as u32;
-                pooled += (c * c + 4) >> 3;
-            }
-            output.0[u].write(((pooled + 128) >> 8) as u8);
-        }
+        pooled.map(|sum| (sum >> 8) as u8)
     }
 
     #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
@@ -2689,13 +2631,7 @@ mod tests {
                 "scalar case {i}"
             );
 
-            let mut dispatch_out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
-            table.forward(canon, pf, &mut dispatch_out);
-            assert_eq!(
-                unsafe { dispatch_out.assume_init_ref() }.0,
-                expected,
-                "dispatch case {i}"
-            );
+            assert_eq!(table.forward(canon, pf).0, expected, "dispatch case {i}");
 
             #[cfg(all(
                 target_arch = "x86_64",
@@ -2759,13 +2695,7 @@ mod tests {
             let expected =
                 reference_forward::<{ OrbitD4SmallTable::UNITS }, 8>(&bias, &weights, pf);
 
-            let mut scalar_out = Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
-            table.forward_scalar(pf, &mut scalar_out);
-            assert_eq!(
-                unsafe { scalar_out.assume_init_ref() }.0,
-                expected,
-                "scalar case {i}"
-            );
+            assert_eq!(table.forward_scalar(pf), expected, "scalar case {i}");
 
             let mut dispatch_out = Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
             table.forward(pf, &mut dispatch_out);

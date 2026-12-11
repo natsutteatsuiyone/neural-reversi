@@ -324,13 +324,7 @@ impl<
     }
 
     /// Returns the packed index for the weight at (input_idx, output_idx).
-    #[cfg(any(
-        test,
-        not(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "aarch64", target_feature = "neon")
-        ))
-    ))]
+    #[cfg(test)]
     #[inline(always)]
     fn get_packed_weight_index(&self, input_idx: usize, output_idx: usize) -> usize {
         let conceptual_index = output_idx * PADDED_INPUT_DIMS + input_idx;
@@ -489,16 +483,16 @@ impl<
     ) {
         output[..OUTPUT_DIMS].copy_from_slice(&self.biases[..OUTPUT_DIMS]);
 
-        for (i, &input_byte) in input.iter().take(INPUT_DIMS).enumerate() {
-            let input_val = input_byte as i32;
-            if input_val == 0 {
-                continue;
-            }
-
-            for (k, out) in output.iter_mut().take(OUTPUT_DIMS).enumerate() {
-                let weight_idx = self.get_packed_weight_index(i, k);
-                let weight_val = self.weights.0.as_flattened()[weight_idx] as i32;
-                *out = out.wrapping_add(input_val * weight_val);
+        // Each packed block holds four consecutive input weights per output.
+        let (blocks, _) = self.weights.0.as_chunks::<4>();
+        for (chunk, block) in input[..INPUT_DIMS].chunks(4).zip(blocks) {
+            let mut lanes = [0; 4];
+            lanes[..chunk.len()].copy_from_slice(chunk);
+            let [a, b, c, d] = lanes.map(i32::from);
+            let (rows, _) = block.as_flattened().as_chunks::<4>();
+            for (out, row) in output.iter_mut().zip(rows) {
+                let [w, x, y, z] = row.map(i32::from);
+                *out = out.wrapping_add(a * w + b * x + c * y + d * z);
             }
         }
     }
