@@ -545,7 +545,10 @@ mod schedule_tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::eval::Eval;
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    use crate::eval::{Eval, EvalMode};
+    use crate::move_list::evaluate_depth1_small;
     use crate::player_color::PlayerColor;
     use crate::score::DiscScore;
     use crate::search::RootPhase;
@@ -874,5 +877,52 @@ mod schedule_tests {
             result.score(),
             Some(Score::from_disc_diff(DiscScore::new(18)))
         );
+    }
+
+    #[test]
+    fn depth1_small_matches_full_window_depth1() {
+        let tt = TranspositionTable::new(1);
+        let eval = Eval::shared_for_tests();
+
+        // One move that wipes the opponent out, then the same position from
+        // the side that has to pass first.
+        let wipeout = Board::from_bitboards(0x0000_FFFF_FFFF_0001, 0x2);
+        let mut boards = vec![wipeout, wipeout.switch_players()];
+
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        for _ in 0..200 {
+            let mut board = Board::new();
+            loop {
+                let moves = board.legal_moves();
+                let passed = board.switch_players();
+                if moves.is_empty() && !passed.has_legal_moves() {
+                    break;
+                }
+                let child_ply = INITIAL_EMPTY_COUNT - board.empty_count() as usize + 1;
+                if !EvalMode::Small.uses_main_network(child_ply) {
+                    boards.push(board);
+                }
+                board = if moves.is_empty() {
+                    passed
+                } else {
+                    let nth = rng.random_range(0..moves.count()) as usize;
+                    board.make_move(moves.iter().nth(nth).unwrap())
+                };
+            }
+        }
+
+        for board in boards {
+            let small_ctx = || {
+                let roots = RootMoves::new(&board);
+                let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
+                ctx.eval_mode = EvalMode::Small;
+                ctx
+            };
+            let mut reference = small_ctx();
+            let expected = evaluate_depth1(&mut reference, &board, -Score::INF, Score::INF);
+            let mut ctx = small_ctx();
+            assert_eq!(evaluate_depth1_small(&mut ctx, &board), expected);
+            assert_eq!(ctx.n_nodes, reference.n_nodes);
+        }
     }
 }

@@ -1,3 +1,4 @@
+use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::legal_moves::LegalMoves;
 use crate::player_color::PlayerColor;
@@ -6,53 +7,71 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use super::MoveList;
 
-/// Tests move generation when no moves are available.
 #[test]
-fn test_move_list_no_moves() {
+fn no_moves_yield_an_empty_list() {
     let board = Board::from_bitboards(u64::MAX, 0);
     let move_list = MoveList::new(&board);
     assert_eq!(move_list.count(), 0);
     assert!(move_list.first().is_none());
 }
 
-/// Tests that retain keeps only matching moves and updates the count.
 #[test]
-fn test_retain_keeps_single_square() {
+fn retain_keeps_only_matching_moves() {
     let board = Board::new();
     let mut move_list = MoveList::new(&board);
+    let squares: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
 
-    move_list.retain(&board, |mv| mv.sq == Square::D3);
+    // Dropping the first and third moves makes both kept moves change slots.
+    move_list.retain(&board, |mv| mv.sq != squares[0] && mv.sq != squares[2]);
 
-    assert_eq!(move_list.count(), 1);
-    assert_eq!(move_list.first().unwrap().sq, Square::D3);
+    let kept: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
+    assert_eq!(kept, vec![squares[1], squares[3]]);
 }
 
-/// Tests the sort method.
 #[test]
-fn test_sort() {
+fn sort_orders_moves_by_descending_value() {
     let board = Board::new();
-    let mut move_list = MoveList::new(&board);
+    let legal = board.legal_moves();
+    // Two and three moves take the compare-and-swap networks, four the general sort.
+    let cases: [&[i32]; 9] = [
+        &[10, 20],
+        &[20, 10],
+        &[10, 20, 30],
+        &[10, 30, 20],
+        &[20, 10, 30],
+        &[20, 30, 10],
+        &[30, 10, 20],
+        &[30, 20, 10],
+        &[10, 30, 20, 40],
+    ];
 
-    move_list.moves[0].value = 10;
-    move_list.moves[1].value = 30;
-    move_list.moves[2].value = 20;
-    move_list.moves[3].value = 40;
+    for values in cases {
+        let mask = legal
+            .iter()
+            .take(values.len())
+            .fold(0u64, |mask, sq| mask | 1u64 << sq.index());
+        let mut move_list = MoveList::with_moves(&board, legal & Bitboard::new(mask));
+        for (mv, &value) in move_list.iter_mut().zip(values) {
+            mv.value = value;
+        }
+        let mut expected: Vec<(i32, Square)> = move_list.iter().map(|m| (m.value, m.sq)).collect();
+        expected.sort_unstable_by_key(|&(value, _)| std::cmp::Reverse(value));
 
-    move_list.sort();
+        move_list.sort();
 
-    let values: Vec<i32> = move_list.iter().map(|m| m.value).collect();
-    assert_eq!(values, vec![40, 30, 20, 10]);
+        let sorted: Vec<(i32, Square)> = move_list.iter().map(|m| (m.value, m.sq)).collect();
+        assert_eq!(sorted, expected, "{values:?}");
+    }
 }
 
-/// Tests the best-first iterator with manually set move values.
 #[test]
-fn test_best_first_iter() {
+fn best_first_iter_yields_moves_by_descending_value() {
     let board = Board::new();
     let mut move_list = MoveList::new(&board);
-    move_list.moves[0].value = 10;
+    move_list.moves[0].value = 2;
     move_list.moves[1].value = 5;
-    move_list.moves[2].value = 15;
-    move_list.moves[3].value = 2;
+    move_list.moves[2].value = 10;
+    move_list.moves[3].value = 15;
 
     let mut iter = move_list.best_first_iter();
     assert_eq!(iter.next().unwrap().value, 15);
@@ -62,27 +81,13 @@ fn test_best_first_iter() {
     assert!(iter.next().is_none());
 }
 
-/// Tests best-first iterator with single move.
 #[test]
-fn test_best_first_iter_single_move() {
-    let board = Board::from_string(
-        "XXXXXXXX\
-             XXXXXXXX\
-             XXXXXXXX\
-             XXXXXXXX\
-             XXXXXXXX\
-             XXXXXXXX\
-             XXXXXXXO\
-             XXXXXXO-",
-        PlayerColor::Black,
-    )
-    .unwrap();
-
+fn best_first_iter_yields_a_single_move_once() {
+    let board = Board::from_bitboards(Square::A1.bitboard(), Square::B1.bitboard());
     let mut move_list = MoveList::new(&board);
-    assert_eq!(move_list.count(), 1);
 
     let mut iter = move_list.best_first_iter();
-    assert!(iter.next().is_some());
+    assert_eq!(iter.next().map(|mv| mv.sq), Some(Square::C1));
     assert!(iter.next().is_none());
 }
 
@@ -151,6 +156,34 @@ fn generated_moves_match_legal_bitboard_and_flip_reference() {
     assert!(saw_multi_move, "expected to exercise multi-move positions");
 }
 
+/// Two opponent discs make wipeouts common, so the wipeout check of
+/// [`assert_moves_match_reference`] sees them at every position of a list.
+#[test]
+fn wipeout_cache_matches_flip_reference_with_two_opponent_discs() {
+    let mut rng = StdRng::seed_from_u64(0x0f1e_2d3c_4b5a_6978);
+    let mut saw_partial_wipeout = false;
+
+    for _ in 0..4096 {
+        let o = (1u64 << rng.random_range(0..64)) | (1u64 << rng.random_range(0..64));
+        let p = rng.random::<u64>() & !o;
+        let board = Board::from_bitboards(p, o);
+
+        let n_moves = assert_moves_match_reference(&board);
+        let n_wipeouts = MoveList::new(&board)
+            .iter()
+            .filter(|mv| mv.flipped.bits() == o)
+            .count();
+        if (1..n_moves).contains(&n_wipeouts) {
+            saw_partial_wipeout = true;
+        }
+    }
+
+    assert!(
+        saw_partial_wipeout,
+        "expected lists that mix wipeouts with other moves"
+    );
+}
+
 #[test]
 fn set_up_positions_with_35_moves() {
     let positions = [
@@ -180,7 +213,8 @@ fn set_up_positions_with_35_moves() {
 }
 
 /// Checks that the move list holds exactly the legal moves of `board`, each
-/// with the flips of [`reference_flip`], and returns the move count.
+/// with the flips of [`reference_flip`], and that its wipeout move is one of
+/// the moves flipping every opponent disc, then returns the move count.
 fn assert_moves_match_reference(board: &Board) -> usize {
     let (p, o) = (board.player().bits(), board.opponent().bits());
     let move_list = MoveList::new(board);
@@ -204,6 +238,16 @@ fn assert_moves_match_reference(board: &Board) -> usize {
         squares, legal,
         "move set must equal the legal-move bitboard"
     );
+
+    let wipeouts: Vec<Square> = move_list
+        .iter()
+        .filter(|mv| reference_flip(mv.sq, p, o) == o)
+        .map(|mv| mv.sq)
+        .collect();
+    match move_list.wipeout_move() {
+        Some(sq) => assert!(wipeouts.contains(&sq), "{sq:?} is not a wipeout"),
+        None => assert!(wipeouts.is_empty(), "missed wipeout {wipeouts:?}"),
+    }
 
     move_list.count()
 }
@@ -267,15 +311,15 @@ fn best_first_iter_size_hint_and_tie_breaking() {
 }
 
 #[test]
-fn move_array_clone_and_debug() {
+fn clone_copies_every_move() {
     let board = Board::new();
-    let move_list = MoveList::new(&board);
+    let mut move_list = MoveList::new(&board);
+    for (mv, value) in move_list.iter_mut().zip(1..) {
+        mv.value = value;
+    }
     let cloned = move_list.clone();
 
-    let orig_sq: Vec<Square> = move_list.iter().map(|m| m.sq).collect();
-    let cloned_sq: Vec<Square> = cloned.iter().map(|m| m.sq).collect();
-    assert_eq!(cloned_sq, orig_sq);
-
-    let debug_str = format!("{:?}", move_list.moves);
-    assert!(debug_str.contains("D3") || debug_str.contains("C4"));
+    let fields =
+        |list: &MoveList| -> Vec<_> { list.iter().map(|m| (m.sq, m.flipped, m.value)).collect() };
+    assert_eq!(fields(&cloned), fields(&move_list));
 }

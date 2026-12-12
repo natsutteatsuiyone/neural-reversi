@@ -18,6 +18,8 @@ use crate::square::Square;
 
 pub use iterator::BestFirstMoveIterator;
 use move_array::MoveArray;
+#[cfg(test)]
+pub(crate) use ordering::evaluate_depth1_small;
 pub(crate) use ordering::fast_move_value;
 
 /// A single move.
@@ -50,7 +52,7 @@ impl Move {
 
 const _: () = assert!(std::mem::size_of::<Move>() == 16);
 
-/// Container for all legal moves in a position with evaluation and ordering capabilities.
+/// Legal moves of a position, or a subset of them, with their flips and ordering values.
 #[derive(Clone, Debug)]
 pub struct MoveList {
     moves: MoveArray,
@@ -96,7 +98,7 @@ impl MoveList {
 
     /// Creates a [`MoveList`] from nonempty legal moves of `board`.
     ///
-    /// Skips the empty-list check and uses the scalar path for a single move.
+    /// Skips the empty-list check.
     #[inline(always)]
     pub(crate) fn with_at_least_one_move(board: &Board, moves: NonEmptyLegalMoves) -> MoveList {
         let mut result: MaybeUninit<MoveList> = MaybeUninit::uninit();
@@ -123,6 +125,8 @@ impl MoveList {
         moves: LegalMoves,
         out: *mut MoveList,
     ) {
+        // SAFETY: `out` is valid for writes of a `MoveList`, so the field
+        // pointers below and every write through them stay inside it.
         let moves_array_ptr = unsafe { &raw mut (*out).moves };
         let data_ptr = unsafe { MoveArray::data_ptr_from(moves_array_ptr) };
         let len_ptr = unsafe { MoveArray::len_ptr_from(moves_array_ptr) };
@@ -248,12 +252,7 @@ impl MoveList {
     /// Returns the first move in the list, if any.
     #[inline]
     pub fn first(&self) -> Option<&Move> {
-        if self.moves.is_empty() {
-            None
-        } else {
-            // SAFETY: list is non-empty.
-            Some(unsafe { self.moves.get_unchecked_ref(0) })
-        }
+        self.moves.first()
     }
 
     /// Swaps two moves in the list by index.

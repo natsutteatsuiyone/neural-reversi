@@ -5,6 +5,7 @@ use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::score::{DiscScore, Score};
+use crate::search::LMR_MIN_DEPTH;
 use crate::search::context::SearchContext;
 use crate::search::midgame;
 use crate::search::node_type::NodeType;
@@ -20,6 +21,8 @@ use super::{Move, MoveList};
 /// landing at index 0 after [`MoveList::sort`] remain correct.
 const TT_MOVE_VALUE: i32 = 1 << 30;
 
+/// Positional value of each square in the fast ordering.
+///
 /// Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/move.c#L30>
 #[rustfmt::skip]
 const SQUARE_VALUE: [i32; 64] = [
@@ -61,6 +64,8 @@ impl MoveList {
         alpha: Score,
         cut_node: bool,
     ) {
+        // For a full-depth search (`depth` equal to the empty count) the
+        // comparison below crosses at 14 empties: 13 or fewer take the fast path.
         #[rustfmt::skip]
         const ENDGAME_MIN_SORT_DEPTH: [u32; 64] = [
             19, 18, 18, 18, 17, 17, 17, 16,  // 0-7 empty squares
@@ -78,7 +83,7 @@ impl MoveList {
         let use_fast = if SS::IS_ENDGAME {
             depth < ENDGAME_MIN_SORT_DEPTH[ctx.n_empties as usize]
         } else {
-            depth < crate::search::LMR_MIN_DEPTH
+            depth < LMR_MIN_DEPTH
         };
 
         if use_fast {
@@ -99,6 +104,13 @@ impl MoveList {
         alpha: Score,
         cut_node: bool,
     ) {
+        const SKIP_MARGIN: Score = Score::from_disc_diff(DiscScore::new(10));
+        const MOBILITY_SCALE_SEARCH_SELECTIVE: i32 = Score::SCALE * 10 / 8;
+        const MOBILITY_SCALE_SEARCH_EXACT: i32 = Score::SCALE * 20 / 8;
+        const MOBILITY_SCALE_SEARCH_EXACT_STATIC: i32 = Score::SCALE * 25 / 8;
+        const POTENTIAL_MOBILITY_SCALE_SEARCH: i32 = Score::SCALE;
+        const BELOW_ALPHA_SHORTFALL_MULTIPLIER: i32 = 2;
+
         let sort_depth: i32 = if SS::IS_ENDGAME {
             match depth {
                 0..=19 => 0,
@@ -118,27 +130,24 @@ impl MoveList {
         // context, the caller has already tried the TT move without producing a
         // beta-cut, which is a strong All-node signal; otherwise fall back to a
         // static-eval margin check.
-        let skip_search_ordering = if SS::IS_ENDGAME && !NT::PV_NODE && !cut_node {
-            tt_move.is_some() || {
-                const SKIP_MARGIN: Score = Score::from_disc_diff(DiscScore::new(10));
-                let static_eval = midgame::evaluate(ctx, board);
-                static_eval + SKIP_MARGIN < alpha
-            }
-        } else {
-            false
-        };
+        let skip_search_ordering = SS::IS_ENDGAME
+            && !NT::PV_NODE
+            && !cut_node
+            && (tt_move.is_some() || midgame::evaluate(ctx, board) + SKIP_MARGIN < alpha);
 
-        const MOBILITY_SCALE_SEARCH_SELECTIVE: i32 = Score::SCALE * 10 / 8;
-        const MOBILITY_SCALE_SEARCH_EXACT: i32 = Score::SCALE * 20 / 8;
-        const MOBILITY_SCALE_SEARCH_EXACT_STATIC: i32 = Score::SCALE * 25 / 8;
-        const POTENTIAL_MOBILITY_SCALE_SEARCH: i32 = Score::SCALE;
-        const BELOW_ALPHA_SHORTFALL_MULTIPLIER: i32 = 2;
-        let mobility_scale_search = if ctx.selectivity.is_enabled() {
+        let mobility_scale = if !SS::IS_ENDGAME {
+            MOBILITY_SCALE_MIDGAME
+        } else if ctx.selectivity.is_enabled() {
             MOBILITY_SCALE_SEARCH_SELECTIVE
         } else if sort_depth == 0 {
             MOBILITY_SCALE_SEARCH_EXACT_STATIC
         } else {
             MOBILITY_SCALE_SEARCH_EXACT
+        };
+        let potential_mobility_scale = if SS::IS_ENDGAME {
+            POTENTIAL_MOBILITY_SCALE_SEARCH
+        } else {
+            POTENTIAL_MOBILITY_SCALE_MIDGAME
         };
 
         if skip_search_ordering {
@@ -160,9 +169,8 @@ impl MoveList {
         // so the child ply still has an entry in the main network.
         let child_ply = ctx.ply() + 1;
         let use_cached_child_eval = sort_depth == 0 && ctx.eval_mode.uses_main_network(child_ply);
-        let use_small_child_eval = sort_depth == 0
-            && !use_cached_child_eval
-            && child_ply < crate::constants::INITIAL_EMPTY_COUNT;
+        let use_small_child_eval =
+            sort_depth == 0 && !use_cached_child_eval && child_ply < INITIAL_EMPTY_COUNT;
 
         // Wipeout moves are filtered out by callers via `wipeout_move()` before
         // reaching this loop, so `mv.flipped == board.opponent()` cannot occur here.
@@ -195,17 +203,10 @@ impl MoveList {
                     }
                     mv.value +=
                         next.opponent().corner_stability() as i32 * CORNER_STABILITY_WEIGHT_SEARCH;
-                    let (moves, potential) = next.legal_moves_and_potential();
-                    let mobility = moves.corner_weighted_count() as i32;
-                    let potential_mobility = potential.corner_weighted_count() as i32;
-                    mv.value -= mobility * mobility_scale_search;
-                    mv.value -= potential_mobility * POTENTIAL_MOBILITY_SCALE_SEARCH;
-                } else {
-                    let (moves, potential) = next.legal_moves_and_potential();
-                    mv.value -= moves.corner_weighted_count() as i32 * MOBILITY_SCALE_MIDGAME;
-                    mv.value -=
-                        potential.corner_weighted_count() as i32 * POTENTIAL_MOBILITY_SCALE_MIDGAME;
                 }
+                let (moves, potential) = next.legal_moves_and_potential();
+                mv.value -= moves.corner_weighted_count() as i32 * mobility_scale;
+                mv.value -= potential.corner_weighted_count() as i32 * potential_mobility_scale;
             }
         }
     }
@@ -243,8 +244,6 @@ impl MoveList {
 }
 
 /// Evaluates a position using a shallow search at the specified depth.
-///
-/// Used for move ordering in both midgame and endgame evaluation.
 #[inline(always)]
 fn shallow_search_score(ctx: &mut SearchContext, next: &Board, sort_depth: i32) -> Score {
     match sort_depth {
@@ -268,7 +267,7 @@ fn shallow_search_score(ctx: &mut SearchContext, next: &Board, sort_depth: i32) 
 /// moves must be scored regardless of order, so a single pass over `moves`
 /// avoids the 10-mask tier loop and mutating `PatternFeatures`.
 #[inline]
-fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> Score {
+pub(crate) fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> Score {
     let moves = board.legal_moves();
     if moves.is_empty() {
         let next = board.switch_players();
@@ -312,6 +311,7 @@ pub(crate) fn fast_move_value(sq: Square, next: &Board, next_moves: LegalMoves) 
     // SAFETY: `sq.index() < 64`.
     let square_value = unsafe { SQUARE_VALUE.get_unchecked(sq.index()) };
 
+    // The 36 shifts every fast value alike, so it does not affect the order.
     square_value * SQUARE_VALUE_WEIGHT
         + corner_stability * CORNER_STABILITY_WEIGHT
         + (36 - weighted_mobility) * MOBILITY_WEIGHT

@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::fmt;
 use std::mem::{MaybeUninit, offset_of};
-use std::ops::{Deref, DerefMut, Index, IndexMut};
+use std::ops::{Deref, DerefMut};
 use std::ptr;
 use std::slice;
 
@@ -22,7 +22,8 @@ const _: () = assert!(offset_of!(MoveArray, data) == 0);
 #[repr(C)]
 pub(super) struct MoveArray {
     data: [MaybeUninit<Move>; LegalMoves::MAX_COUNT],
-    pub(super) len: usize,
+    /// Number of moves; `data[..len]` is initialized and `len <= LegalMoves::MAX_COUNT`.
+    len: usize,
 }
 
 impl MoveArray {
@@ -32,12 +33,7 @@ impl MoveArray {
     }
 
     #[inline(always)]
-    pub(super) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[inline(always)]
-    pub(super) fn as_ptr(&self) -> *const Move {
+    fn as_ptr(&self) -> *const Move {
         self.data.as_ptr().cast()
     }
 
@@ -47,7 +43,7 @@ impl MoveArray {
     }
 
     /// Returns a raw pointer to the inline [`Move`] buffer of a [`MoveArray`]
-    /// reached through a raw pointer to a possibly-uninitialised slot.
+    /// reached through a raw pointer to a possibly-uninitialized slot.
     ///
     /// # Safety
     /// `arr` must be a valid, properly-aligned pointer to a `MoveArray`.
@@ -57,7 +53,7 @@ impl MoveArray {
     }
 
     /// Returns a raw pointer to the `len` field of a [`MoveArray`] reached
-    /// through a raw pointer to a possibly-uninitialised slot.
+    /// through a raw pointer to a possibly-uninitialized slot.
     ///
     /// # Safety
     /// `arr` must be a valid, properly-aligned pointer to a `MoveArray`.
@@ -78,13 +74,10 @@ impl MoveArray {
         unsafe { slice::from_raw_parts_mut(self.as_mut_ptr(), self.len()) }
     }
 
-    #[inline(always)]
-    pub(super) unsafe fn get_unchecked_ref(&self, index: usize) -> &Move {
-        debug_assert!(index < self.len);
-        // SAFETY: caller ensures `index < self.len`.
-        unsafe { &*self.as_ptr().add(index) }
-    }
-
+    /// Swaps the moves at `a` and `b` when `key` ranks `a` below `b`.
+    ///
+    /// # Safety
+    /// `a` and `b` must be less than `self.len`.
     #[inline(always)]
     unsafe fn compare_swap_unchecked(&mut self, a: usize, b: usize, key: impl Fn(&Move) -> i32) {
         debug_assert!(a < self.len);
@@ -100,6 +93,7 @@ impl MoveArray {
             }
         }
     }
+
     #[inline]
     pub(super) fn retain(&mut self, mut f: impl FnMut(&Move) -> bool) {
         let mut write = 0;
@@ -174,21 +168,5 @@ impl DerefMut for MoveArray {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.as_mut_slice()
-    }
-}
-
-impl Index<usize> for MoveArray {
-    type Output = Move;
-
-    #[inline(always)]
-    fn index(&self, index: usize) -> &Self::Output {
-        &self.as_slice()[index]
-    }
-}
-
-impl IndexMut<usize> for MoveArray {
-    #[inline(always)]
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.as_mut_slice()[index]
     }
 }

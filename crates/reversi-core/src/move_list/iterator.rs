@@ -4,37 +4,35 @@ use super::{Move, MoveList};
 
 impl MoveList {
     /// Returns an iterator that yields moves in order of decreasing value.
+    ///
+    /// Each yielded move is overwritten in the list, so the list no longer
+    /// holds every move once a move has been taken.
     #[inline]
     pub fn best_first_iter(&mut self) -> BestFirstMoveIterator<'_> {
-        BestFirstMoveIterator::new(&mut self.moves)
+        BestFirstMoveIterator {
+            moves: &mut self.moves,
+            current: 0,
+        }
     }
 }
 
 /// Lazy-sorting iterator that yields moves in order of decreasing evaluation value.
 ///
 /// This iterator implements a selection-sort approach, finding the best remaining
-/// move on each call to next(). This is more efficient than full sorting when
+/// move on each call to `next()`. This is more efficient than full sorting when
 /// only the first few moves are needed, which is common in alpha-beta search
 /// due to early cutoffs.
+///
+/// Ties go to the lowest remaining slot. The first remaining move takes the
+/// slot of each yielded move, so that is not always the original order.
 pub struct BestFirstMoveIterator<'a> {
     moves: &'a mut [Move],
     current: usize,
 }
 
-impl<'a> BestFirstMoveIterator<'a> {
-    #[inline]
-    fn new(moves: &'a mut [Move]) -> Self {
-        BestFirstMoveIterator { moves, current: 0 }
-    }
-}
-
 impl Iterator for BestFirstMoveIterator<'_> {
     type Item = Move;
 
-    /// Returns the next best move, consuming it.
-    ///
-    /// This performs a partial selection step: finds the maximum among the
-    /// remaining elements and returns it.
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let len = self.moves.len();
