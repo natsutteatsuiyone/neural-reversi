@@ -66,9 +66,7 @@ impl HistoryAction {
     }
 }
 
-/// A single recorded action in a game's history.
-///
-/// `board` and `side_to_move` capture the state before the action.
+/// An action and the position immediately before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
     /// The recorded move or pass.
@@ -79,17 +77,11 @@ pub struct HistoryEntry {
     pub side_to_move: PlayerColor,
 }
 
-/// The state of a Reversi game.
-///
-/// Handles move execution, automatic passing, move history tracking,
-/// and undo functionality.
+/// A Reversi position with its move and pass history.
 #[derive(Clone, Debug)]
 pub struct GameState {
-    /// The current board position.
     board: Board,
-    /// Which player's turn it is to move.
     side_to_move: PlayerColor,
-    /// Move history, one [`HistoryEntry`] per action.
     history: Vec<HistoryEntry>,
 }
 
@@ -109,7 +101,8 @@ impl GameState {
         }
     }
 
-    /// Creates a new game state from an existing [`Board`] position.
+    /// Starts from `board` with an empty history and no automatic pass.
+    /// [`Board::player`] must hold the discs of `side_to_move`.
     pub fn from_board(board: Board, side_to_move: PlayerColor) -> Self {
         Self {
             board,
@@ -118,11 +111,7 @@ impl GameState {
         }
     }
 
-    /// Creates a game state by replaying a sequence of moves from the
-    /// initial position.
-    ///
-    /// Passes are inserted automatically; `moves` must contain only actual
-    /// moves.
+    /// Replays moves from the initial position, inserting forced passes.
     ///
     /// # Errors
     ///
@@ -141,7 +130,7 @@ impl GameState {
         Ok(state)
     }
 
-    /// Returns a reference to the current [`Board`] position.
+    /// Returns the board from the current player's perspective.
     pub fn board(&self) -> &Board {
         &self.board
     }
@@ -151,9 +140,8 @@ impl GameState {
         self.side_to_move
     }
 
-    /// Executes a move and updates the game state.
-    ///
-    /// Also automatically passes for the opponent if they have no legal moves.
+    /// Plays `sq`. If only the opponent has no legal move, their pass is
+    /// recorded automatically. No pass is recorded when the game ends.
     ///
     /// # Errors
     ///
@@ -166,8 +154,6 @@ impl GameState {
 
         self.apply_action(HistoryAction::Play(sq));
 
-        // Handle automatic pass if opponent has no legal moves, but avoid
-        // recording a pass after the game has already ended.
         if !self.board.has_legal_moves() && self.board.switch_players().has_legal_moves() {
             self.apply_action(HistoryAction::AutomaticPass);
         }
@@ -175,31 +161,30 @@ impl GameState {
         Ok(())
     }
 
-    /// Executes a pass move (switches players without placing a disc).
+    /// Records an explicit pass and switches players.
     ///
     /// # Errors
     ///
-    /// Returns [`GameStateError::PassAfterGameOver`] if the game is already
-    /// over, or [`GameStateError::PassWithLegalMoves`] if the current player
-    /// has legal moves available.
+    /// Returns [`GameStateError::PassWithLegalMoves`] if the current player
+    /// can move, or [`GameStateError::PassAfterGameOver`] if neither player can.
     pub fn make_pass(&mut self) -> Result<(), GameStateError> {
-        if self.board.is_game_over() {
-            return Err(GameStateError::PassAfterGameOver);
-        }
-
         if self.board.has_legal_moves() {
             return Err(GameStateError::PassWithLegalMoves);
+        }
+
+        if !self.board.switch_players().has_legal_moves() {
+            return Err(GameStateError::PassAfterGameOver);
         }
 
         self.apply_action(HistoryAction::ExplicitPass);
         Ok(())
     }
 
-    /// Records the automatic pass that ends the history as an explicit pass by `side`,
-    /// so that [`GameState::undo`] reverts it on its own.
+    /// Converts the last automatic pass by `side` to an explicit pass so
+    /// [`Self::undo`] can undo it separately from the preceding move.
     ///
-    /// Returns `false` and changes nothing unless the last action is an automatic
-    /// pass by `side`.
+    /// Returns `false` without changes if the last action was not an
+    /// automatic pass by `side`.
     pub fn confirm_automatic_pass(&mut self, side: PlayerColor) -> bool {
         match self.history.last_mut() {
             Some(entry)
@@ -229,44 +214,32 @@ impl GameState {
         self.side_to_move = self.side_to_move.opposite();
     }
 
-    /// Returns whether the game has ended.
-    ///
-    /// A game ends when both players pass consecutively (neither has
-    /// legal moves) or when the board is completely filled.
+    /// Returns `true` when neither player has a legal move.
     pub fn is_game_over(&self) -> bool {
         self.board.is_game_over()
     }
 
     /// Returns the disc count as `(black_count, white_count)`.
     pub fn score(&self) -> (u32, u32) {
-        let (black_count, white_count) = if self.side_to_move == PlayerColor::Black {
-            (self.board.player_count(), self.board.opponent_count())
-        } else {
-            (self.board.opponent_count(), self.board.player_count())
-        };
-
-        (black_count, white_count)
+        match self.side_to_move {
+            PlayerColor::Black => (self.board.player_count(), self.board.opponent_count()),
+            PlayerColor::White => (self.board.opponent_count(), self.board.player_count()),
+        }
     }
 
-    /// Returns the last move played, or [`None`] if the last move was a pass
-    /// or no moves have been played yet.
+    /// Returns the square of the last action, or [`None`] if the history
+    /// is empty or ends with a pass, including an automatic pass.
     pub fn last_move(&self) -> Option<Square> {
         self.history.last().and_then(|entry| entry.action.square())
     }
 
-    /// Returns a reference to the move history.
-    ///
-    /// Each [`HistoryEntry`] contains its [`HistoryAction`] and the position
-    /// before that action.
+    /// Returns moves and passes in chronological order.
     pub fn move_history(&self) -> &[HistoryEntry] {
         &self.history
     }
 
-    /// Undoes the last action, returning `true` if successful.
-    ///
-    /// A move and the automatic pass it triggered are undone together;
-    /// an explicit pass ([`GameState::make_pass`]) is undone on its own.
-    /// Returns `false` if there is nothing to undo.
+    /// Undoes a move together with its automatic pass, or an explicit pass alone.
+    /// Returns `false` if the history is empty.
     pub fn undo(&mut self) -> bool {
         let Some(entry) = self.history.pop() else {
             return false;
@@ -307,12 +280,10 @@ mod tests {
         let original_board = *game.board();
         let original_side = game.side_to_move();
 
-        // Make a move
         game.make_move(Square::D3).unwrap();
         assert_ne!(*game.board(), original_board);
         assert_ne!(game.side_to_move(), original_side);
 
-        // Undo the move
         assert!(game.undo());
         assert_eq!(*game.board(), original_board);
         assert_eq!(game.side_to_move(), original_side);
@@ -322,7 +293,6 @@ mod tests {
     fn test_undo_when_empty() {
         let mut game = GameState::new();
 
-        // Cannot undo when no moves have been made
         assert!(!game.undo());
         assert_eq!(game.side_to_move(), PlayerColor::Black);
     }
@@ -331,16 +301,33 @@ mod tests {
     fn test_last_move() {
         let mut game = GameState::new();
 
-        // Initially no moves
         assert_eq!(game.last_move(), None);
 
-        // After making a move
         game.make_move(Square::D3).unwrap();
         assert_eq!(game.last_move(), Some(Square::D3));
 
-        // After making another move
         game.make_move(Square::C3).unwrap();
         assert_eq!(game.last_move(), Some(Square::C3));
+    }
+
+    #[test]
+    fn rejected_actions_preserve_position_and_history() {
+        let mut game = GameState::new();
+        game.make_move(Square::D3).unwrap();
+        let before = game.clone();
+
+        assert_eq!(game.make_pass(), Err(GameStateError::PassWithLegalMoves));
+        assert_eq!(game.board(), before.board());
+        assert_eq!(game.side_to_move(), before.side_to_move());
+        assert_eq!(game.move_history(), before.move_history());
+
+        assert_eq!(
+            game.make_move(Square::D3),
+            Err(GameStateError::IllegalMove(Square::D3))
+        );
+        assert_eq!(game.board(), before.board());
+        assert_eq!(game.side_to_move(), before.side_to_move());
+        assert_eq!(game.move_history(), before.move_history());
     }
 
     #[test]
@@ -478,14 +465,12 @@ mod tests {
         let mut game = GameState::from_board(board, PlayerColor::Black);
         game.make_move(Square::C1).unwrap();
 
-        // Wrong side must not confirm the automatic pass.
         assert!(!game.confirm_automatic_pass(PlayerColor::Black));
         assert_eq!(
             game.move_history().last().unwrap().action,
             HistoryAction::AutomaticPass
         );
 
-        // Matching side converts AutomaticPass to ExplicitPass.
         assert!(game.confirm_automatic_pass(PlayerColor::White));
         assert_eq!(
             game.move_history().last().unwrap().action,
@@ -493,7 +478,6 @@ mod tests {
         );
         assert!(!game.confirm_automatic_pass(PlayerColor::White));
 
-        // Undo now reverts only the confirmed explicit pass.
         assert!(game.undo());
         assert_eq!(game.move_history().len(), 1);
         assert_eq!(game.side_to_move(), PlayerColor::White);

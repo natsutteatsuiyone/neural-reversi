@@ -14,7 +14,6 @@ def empty : Raw := ⟨0⟩
 def count (m : Raw) : Nat := (Bitboard.count m.bits).toNat
 def bounded (m : Raw) : Prop := count m ≤ 35
 
-def andNot (m : Raw) (mask : Bits) : Raw := ⟨m.bits &&& ~~~mask⟩
 def corners (m : Raw) : Raw := ⟨Bitboard.corners m.bits⟩
 def nonCorners (m : Raw) : Raw := ⟨Bitboard.nonCorners m.bits⟩
 def bitand (m : Raw) (mask : Bits) : Raw := ⟨m.bits &&& mask⟩
@@ -30,9 +29,6 @@ theorem subset_trans {a b c : Raw} (ab : Subset a b) (bc : Subset b c) :
 theorem bitand_subset (m : Raw) (mask : Bits) : Subset (bitand m mask) m := by
   intro i h
   exact (Bool.and_eq_true_iff.mp (by simpa [bitand] using h)).1
-
-theorem andNot_subset (m : Raw) (mask : Bits) : Subset (andNot m mask) m :=
-  bitand_subset m (~~~mask)
 
 theorem corners_subset (m : Raw) : Subset (corners m) m :=
   bitand_subset m cornerMask
@@ -51,20 +47,17 @@ theorem bounded_of_subset {a b : Raw} (h : Subset a b) (hb : bounded b) :
 theorem empty_bounded : bounded empty := by unfold bounded; decide
 
 inductive Filter where
-  | andNot (mask : Bits)
   | corners
   | nonCorners
   | bitand (mask : Bits)
 
 def applyFilter (f : Filter) (m : Raw) : Raw :=
   match f with
-  | .andNot mask => andNot m mask
   | .corners => corners m
   | .nonCorners => nonCorners m
   | .bitand mask => bitand m mask
 
 def filterMask : Filter → Bits
-  | .andNot mask => ~~~mask
   | .corners => cornerMask
   | .nonCorners => ~~~cornerMask
   | .bitand mask => mask
@@ -82,13 +75,8 @@ theorem bitand_membership_exact (m : Raw) (mask : Bits) (i : Nat) :
     (bitand m mask).bits.getLsbD i = (m.bits.getLsbD i && mask.getLsbD i) :=
   filter_membership_exact (.bitand mask) m i
 
-theorem andNot_membership_exact (m : Raw) (mask : Bits) (i : Nat) (hi : i < 64) :
-    (andNot m mask).bits.getLsbD i = (m.bits.getLsbD i && !mask.getLsbD i) := by
-  simpa [filterMask, applyFilter, hi] using filter_membership_exact (.andNot mask) m i
-
 theorem filter_subset (f : Filter) (m : Raw) : Subset (applyFilter f m) m := by
   cases f with
-  | andNot mask => exact andNot_subset m mask
   | corners => exact corners_subset m
   | nonCorners => exact nonCorners_subset m
   | bitand mask => exact bitand_subset m mask
@@ -179,6 +167,13 @@ theorem nonEmpty_get (m : Raw) (n : NonEmpty) (accepted : nonEmpty m = some n) :
     have eq := Option.some.inj accepted
     subst eq
     rfl
+
+def NonEmptyContract : Prop :=
+  ∀ m : Raw, (nonEmpty m = none ↔ m.bits = 0) ∧
+    ∀ n : NonEmpty, nonEmpty m = some n → n.val = m
+
+theorem nonEmptyContract_proven : NonEmptyContract :=
+  fun m => ⟨nonEmpty_none_iff m, fun n accepted => nonEmpty_get m n accepted⟩
 
 example : fromGenerated false (~~~0#64) = .ok ⟨~~~0#64⟩ := rfl
 example : ¬ bounded ⟨~~~0#64⟩ := by unfold bounded; decide

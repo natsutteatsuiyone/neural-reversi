@@ -11,7 +11,7 @@ open PvsBoardTree (Position)
 def masks (moves : LegalMoves.Raw) (empties oddQuadrants : Bitboard.Bits) : List LegalMoves.Raw :=
   let neighbors := ShallowMoveOrder.neighbors empties
   let isolated := LegalMoves.bitand moves (~~~neighbors)
-  let rest := LegalMoves.andNot moves isolated.bits
+  let rest := LegalMoves.bitand moves (~~~isolated.bits)
   let nonCorners := LegalMoves.nonCorners rest
   [isolated, LegalMoves.corners rest, LegalMoves.bitand nonCorners oddQuadrants, LegalMoves.bitand nonCorners (~~~oddQuadrants)]
 

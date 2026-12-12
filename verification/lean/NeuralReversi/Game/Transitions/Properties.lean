@@ -160,14 +160,16 @@ theorem makeMove_undo_roundtrip (movesConfig : MovesConfig) (flipConfig : FlipCo
 theorem makePass_gameOver (movesConfig : MovesConfig) (state : ValueState)
     (gameOver : NeuralReversi.Board.isGameOver movesConfig state.board = true) :
     makePass movesConfig state = .error .passAfterGameOver := by
-  simp [makePass, gameOver]
+  cases hcur : NeuralReversi.Board.hasLegalMoves movesConfig state.board with
+  | true => simp [NeuralReversi.Board.isGameOver, hcur] at gameOver
+  | false =>
+    simp [NeuralReversi.Board.isGameOver, hcur] at gameOver
+    simp [makePass, hcur, gameOver]
 
 theorem makePass_withLegalMoves (movesConfig : MovesConfig) (state : ValueState)
     (hasMoves : NeuralReversi.Board.hasLegalMoves movesConfig state.board = true) :
     makePass movesConfig state = .error .passWithLegalMoves := by
-  have hnotOver : NeuralReversi.Board.isGameOver movesConfig state.board = false := by
-    simp [NeuralReversi.Board.isGameOver, hasMoves]
-  simp [makePass, hnotOver, hasMoves]
+  simp [makePass, hasMoves]
 
 theorem makePass_forced (movesConfig : MovesConfig) (state : ValueState)
     (forced : ForcedPass movesConfig state.board) :
@@ -175,8 +177,7 @@ theorem makePass_forced (movesConfig : MovesConfig) (state : ValueState)
       .ok { board := NeuralReversi.Board.switchPlayers state.board
             side := state.side.opposite
             history := state.history ++ [⟨.explicitPass, state.board, state.side⟩] } := by
-  have hnotOver := NeuralReversi.Board.forcedPass_not_gameOver movesConfig state.board forced
-  simp [makePass, applyPass, hnotOver, forced.1]
+  simp [makePass, applyPass, forced.1, forced.2]
 
 theorem makePass_ok_iff (movesConfig : MovesConfig) (state next : ValueState) :
     makePass movesConfig state = .ok next ↔

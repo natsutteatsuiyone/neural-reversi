@@ -77,12 +77,6 @@ impl LegalMoves {
         self.0.iter()
     }
 
-    /// Returns the moves that are not in `mask`.
-    #[inline(always)]
-    pub fn and_not(self, mask: Bitboard) -> LegalMoves {
-        LegalMoves(self.0 & !mask)
-    }
-
     /// Returns the moves on corner squares.
     #[inline(always)]
     pub const fn corners(self) -> LegalMoves {
@@ -164,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn corner_weighted_count_matches_underlying_bitboard() {
+    fn corner_weighted_count_doubles_corner_moves() {
         let initial = LegalMoves::new(&Board::new());
         assert_eq!(initial.corner_weighted_count(), 4);
 
@@ -172,5 +166,29 @@ mod tests {
         let corner_moves = LegalMoves::new(&corner_board);
         assert_eq!(corner_moves.only_move(), Some(Square::A1));
         assert_eq!(corner_moves.corner_weighted_count(), 2);
+    }
+
+    #[test]
+    fn filters_keep_exactly_the_selected_moves() {
+        let board = Board::from_bitboards(
+            Square::C1.bitboard(),
+            Square::B1.bitboard() | Square::D1.bitboard(),
+        );
+        let moves = LegalMoves::new(&board);
+        assert_eq!(moves.count(), 2);
+
+        let corners = [Square::A1, Square::H1, Square::A8, Square::H8];
+        let mask = Square::A1.bitboard() | Square::H8.bitboard();
+        for sq in Square::iter() {
+            let legal = moves.contains(sq);
+            let corner = corners.contains(&sq);
+            assert_eq!(moves.corners().contains(sq), legal && corner, "{sq:?}");
+            assert_eq!(moves.non_corners().contains(sq), legal && !corner, "{sq:?}");
+            assert_eq!(
+                (moves & mask).contains(sq),
+                legal && mask.contains(sq),
+                "{sq:?}"
+            );
+        }
     }
 }

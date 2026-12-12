@@ -1005,7 +1005,7 @@ fn shallow_search<const EMPTIES: u32>(
         ((empty_bits << 1) & 0xFEFE_FEFE_FEFE_FEFE) | ((empty_bits >> 1) & 0x7F7F_7F7F_7F7F_7F7F);
     let row = empty_bits | horizontal;
     let isolated_moves = moves & !Bitboard::new(horizontal | (row << 8) | (row >> 8));
-    let moves = moves.and_not(isolated_moves.bitboard());
+    let moves = moves & !isolated_moves.bitboard();
 
     if let Some(score) = shallow_search_moves::<EMPTIES>(
         ctx,

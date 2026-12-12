@@ -34,7 +34,6 @@ NAMES = {"Board::legal_moves":"moves","<LegalMoves as PartialEq>::eq":"same","Em
          "stability_cutoff":"stable","SearchStats::increment_stability_cut":"stable-stat","LegalMoves::only_move":"only",
          "Board::empty_squares":"blanks","Bitboard::bits":"bits","Bitboard::new":"bitboard",
          "<Bitboard as Not>::not":"not","<LegalMoves as BitAnd<Bitboard>>::bitand":"and","LegalMoves::bitboard":"as-bits",
-         "LegalMoves::and_not":"andNot",
          "LegalMoves::corners":"corners","LegalMoves::non_corners":"nonCorners","Board::make_move":"play",
          "sort_last4":"sorted",
          "solve4":"four","LegalMoves::iter":"iter","<BitboardIterator as IntoIterator>::into_iter":"into",
@@ -133,7 +132,7 @@ def groups():
     row=("BitOr",bits,horizontal)
     adjacent=("BitOr",("BitOr",horizontal,("Shl",row,8)),("Shr",row,8))
     isolated=("and",LGL,("not",("bitboard",adjacent)))
-    rest=("andNot",LGL,("as-bits",isolated))
+    rest=("and",LGL,("not",("as-bits",isolated)))
     non_corners=("nonCorners",rest)
     return [isolated,("corners",rest),("and",non_corners,ODD),("and",non_corners,("not",ODD))]
 
@@ -283,7 +282,7 @@ open PvsBoardTree (Position)
 def masks (moves : LegalMoves.Raw) (empties oddQuadrants : Bitboard.Bits) : List LegalMoves.Raw :=
   let neighbors := ShallowMoveOrder.neighbors empties
   let isolated := LegalMoves.bitand moves (~~~neighbors)
-  let rest := LegalMoves.andNot moves isolated.bits
+  let rest := LegalMoves.bitand moves (~~~isolated.bits)
   let nonCorners := LegalMoves.nonCorners rest
   [isolated, LegalMoves.corners rest, LegalMoves.bitand nonCorners oddQuadrants, LegalMoves.bitand nonCorners (~~~oddQuadrants)]
 

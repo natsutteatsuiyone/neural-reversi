@@ -56,11 +56,13 @@ theorem lastMoveSpec_unique (state : ValueState) (first second : Option Square)
 theorem score_full (state : State) : ScoreSpec (VecView.projectState state) (score state) := by
   have player := NeuralReversi.Bitboard.populationCountContract_proven state.board.player
   have opponent := NeuralReversi.Bitboard.populationCountContract_proven state.board.opponent
-  by_cases black : state.side = .black
-  · simpa [ScoreSpec,score,VecView.projectState,VecView.project,black,
+  cases side : state.side with
+  | black =>
+    simpa [ScoreSpec,score,VecView.projectState,VecView.project,side,
       NeuralReversi.Board.playerCount,NeuralReversi.Board.opponentCount] using
       And.intro player.1 (And.intro opponent.1 (And.intro player.2.1 opponent.2.1))
-  · simpa [ScoreSpec,score,VecView.projectState,VecView.project,black,
+  | white =>
+    simpa [ScoreSpec,score,VecView.projectState,VecView.project,side,
       NeuralReversi.Board.playerCount,NeuralReversi.Board.opponentCount] using
       And.intro opponent.1 (And.intro player.1 (And.intro opponent.2.1 player.2.1))
 
@@ -82,7 +84,8 @@ theorem lastMove_value_refinement (state : State) :
   lastMoveSpec_unique _ _ _ (lastMove_full state) (valueLast_full _)
 
 theorem score_value_refinement (state : State) :
-    score state = valueScore (VecView.projectState state) := rfl
+    score state = valueScore (VecView.projectState state) := by
+  cases side : state.side <;> simp [score, valueScore, VecView.projectState, VecView.project, side]
 
 theorem valueLast_confirm_invariant (state : ValueState) (side : Disc) :
     valueLast (Reference.confirm state side).2 = valueLast state := by

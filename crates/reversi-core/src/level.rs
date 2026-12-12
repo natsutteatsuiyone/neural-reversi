@@ -70,7 +70,9 @@ impl Level {
     /// Returns this level with the endgame ladder capped at `last`: the
     /// steps after it are never run.
     ///
-    /// The depths of the steps up to `last` are kept.
+    /// The depths of the steps up to `last` are kept. [`Selectivity::Mid`]
+    /// is not on the ladder: capping at it leaves every position to the
+    /// midgame search.
     #[must_use]
     pub fn stopping_at(self, last: Selectivity) -> Self {
         Level {
@@ -150,6 +152,22 @@ mod tests {
         assert_eq!(Level::preset(1), Level::uniform(1, 2));
         assert_eq!(Level::preset(21), Level::uniform(21, 28));
         assert_eq!(Level::preset(MAX_LEVEL), Level::uniform(30, 30));
+    }
+
+    #[test]
+    fn preset_depths_never_shrink_and_end_covers_mid() {
+        let levels: Vec<Level> = (0..=MAX_LEVEL).map(Level::preset).collect();
+        for (n, level) in levels.iter().enumerate() {
+            assert!(level.mid_depth <= level.end_depth[0], "level {n}");
+        }
+        for (n, pair) in levels.windows(2).enumerate() {
+            assert!(pair[0].mid_depth <= pair[1].mid_depth, "level {}", n + 1);
+            assert!(
+                pair[0].end_depth[0] <= pair[1].end_depth[0],
+                "level {}",
+                n + 1
+            );
+        }
     }
 
     #[test]

@@ -19,9 +19,8 @@ def lastMove (state : State) : Option Square :=
   (lastEntry state).bind (fun entry => actionSquare entry.action)
 
 def score (state : State) : BitVec 32 × BitVec 32 :=
-  if state.side = .black then
-    (NeuralReversi.Board.playerCount state.board,NeuralReversi.Board.opponentCount state.board)
-  else
-    (NeuralReversi.Board.opponentCount state.board,NeuralReversi.Board.playerCount state.board)
+  match state.side with
+  | .black => (NeuralReversi.Board.playerCount state.board, NeuralReversi.Board.opponentCount state.board)
+  | .white => (NeuralReversi.Board.opponentCount state.board, NeuralReversi.Board.playerCount state.board)
 
 end NeuralReversi.Game.Queries

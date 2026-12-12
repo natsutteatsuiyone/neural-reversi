@@ -80,7 +80,7 @@ theorem quadrantMask_bit : ∀ (parity : Fin 16) (sq : Fin 64),
 
 def groups (moves : LegalMoves.Raw) (empties : Bits) (parity : Fin 16) : List LegalMoves.Raw :=
   let isolated := LegalMoves.bitand moves (~~~(neighbors empties))
-  let rest := LegalMoves.andNot moves isolated.bits
+  let rest := LegalMoves.bitand moves (~~~isolated.bits)
   let nonCorners := LegalMoves.nonCorners rest
   [isolated, LegalMoves.corners rest,
     LegalMoves.bitand nonCorners (quadrantMask parity),
@@ -102,7 +102,7 @@ theorem partitionContract_proven : PartitionContract := by
   intro moves empties parity sq
   rw [← neighbors_exact]
   simp only [groups, stagesFor, List.zipIdx_cons, List.zipIdx_nil, List.filterMap_cons,
-    List.filterMap_nil, LegalMoves.bitand, LegalMoves.andNot, LegalMoves.corners,
+    List.filterMap_nil, LegalMoves.bitand, LegalMoves.corners,
     LegalMoves.nonCorners, Bitboard.corners, Bitboard.nonCorners, BitVec.getLsbD_and,
     BitVec.getLsbD_not, sq.isLt, decide_true, Bool.true_and, quadrantMask_bit,
     cornerMask_bit _ sq.isLt]

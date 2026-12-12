@@ -59,10 +59,11 @@ def makeMove (movesConfig : MovesConfig) (flipConfig : FlipConfig)
 
 def makePass (movesConfig : MovesConfig) (state : ValueState) :
     Except GameStateError ValueState :=
-  if NeuralReversi.Board.isGameOver movesConfig state.board then
-    .error .passAfterGameOver
-  else if NeuralReversi.Board.hasLegalMoves movesConfig state.board then
+  if NeuralReversi.Board.hasLegalMoves movesConfig state.board then
     .error .passWithLegalMoves
+  else if !NeuralReversi.Board.hasLegalMoves movesConfig
+      (NeuralReversi.Board.switchPlayers state.board) then
+    .error .passAfterGameOver
   else
     .ok (applyPass state .explicitPass)
 
