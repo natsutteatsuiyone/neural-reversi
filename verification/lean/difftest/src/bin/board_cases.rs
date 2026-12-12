@@ -16,10 +16,15 @@ mod engine {
     #[path = "search/node_type.rs"]
     pub mod node_type;
     pub mod obf;
+    #[path = "eval/pattern_feature.rs"]
+    pub mod pattern_feature;
+    pub mod perft;
     pub mod player_color;
     #[allow(unused_imports)]
     pub mod probcut;
     pub mod score;
+    #[path = "search/side_to_move.rs"]
+    pub mod side_to_move;
     pub mod square;
     pub mod types;
 }
@@ -39,6 +44,14 @@ use engine::{
 
 mod util {
     pub use crate::engine::align;
+}
+
+mod eval {
+    pub use crate::engine::pattern_feature;
+}
+
+mod search {
+    pub use crate::engine::side_to_move;
 }
 
 #[allow(dead_code, unused_imports)]
@@ -209,12 +222,20 @@ fn write_board_hash_cases(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+fn write_perft_cases(out: &mut impl Write) -> io::Result<()> {
+    for depth in 0..=6 {
+        writeln!(out, "{depth} {}", engine::perft::perft_root(depth))?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     run_buffered(|out| match std::env::args().nth(1).as_deref() {
         Some("game-analysis-cases") => write_game_analysis_cases(out),
         Some("obf-cases") => obf_cases::write_cases(out),
         Some("empties-cases") => empties_cases::write_cases(out),
         Some("board-hash-cases") => write_board_hash_cases(out),
+        Some("perft-cases") => write_perft_cases(out),
         Some("move-storage-cases") => move_storage_cases::write_cases(out),
         Some("move-generation-cases") => move_generation_cases::write_cases(out),
         Some("tt-save-cases") => tt_save_cases::write_cases(out),

@@ -127,6 +127,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disc_conversions_preserve_color_and_reject_empty() {
+        assert_eq!(PlayerColor::try_from(Disc::Black), Ok(PlayerColor::Black));
+        assert_eq!(PlayerColor::try_from(Disc::White), Ok(PlayerColor::White));
+        assert_eq!(PlayerColor::try_from(Disc::Empty), Err(EmptyDiscError));
+        assert_eq!(Disc::from(PlayerColor::Black), Disc::Black);
+        assert_eq!(Disc::from(PlayerColor::White), Disc::White);
+    }
+
+    #[test]
     fn from_str_accepts_short_and_long_names_case_insensitively_with_whitespace() {
         for token in ["b", "B", "black", "BLACK", "Black", " b ", "\tBLACK\n"] {
             assert_eq!(

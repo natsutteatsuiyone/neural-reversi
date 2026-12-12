@@ -13,7 +13,11 @@
 //! - trailing `%` comments, which are stripped before parsing;
 //! - lines with zero or more `;`-separated `move:score` segments;
 //! - move-score segments in any order, which are stably sorted by descending score;
-//! - sentinel `--:<score>` segments, which are filtered out.
+//! - `PS:<score>` segments (in any letter case), which give the score of a pass
+//!   position; the last one wins;
+//! - sentinel `--:<score>` segments, which are filtered out without reading the score;
+//! - scores with leading `+` signs, which are dropped before the integer is
+//!   parsed (so `+-4` reads as -4).
 //!
 //! Blank lines and lines whose only content is a `%` comment yield
 //! `Ok(None)`.
@@ -122,6 +126,8 @@ impl ObfPosition {
     }
 
     /// Returns the score of the given move, or `None` if it is not listed.
+    ///
+    /// A move listed more than once reports its highest score.
     pub fn score_of(&self, sq: Square) -> Option<i32> {
         self.move_scores
             .iter()
@@ -272,7 +278,6 @@ mod tests {
 
     const INITIAL_BOARD: &str = "---------------------------OX------XO---------------------------";
 
-    /// Helper: parse a line known to produce a valid position.
     fn parse(line: &str) -> ObfPosition {
         ObfPosition::parse(line).unwrap().unwrap()
     }
@@ -383,6 +388,26 @@ mod tests {
         );
     }
 
+    /// The line is long enough that an unstable sort would reorder ties.
+    #[test]
+    fn keeps_file_order_among_equal_scores_in_a_long_line() {
+        let scored: Vec<(Square, i32)> = (0..64u8)
+            .map(|i| (Square::from_u8(i).unwrap(), i32::from(i % 3)))
+            .collect();
+        let segments: String = scored
+            .iter()
+            .map(|(sq, score)| format!("; {sq:?}:{score}"))
+            .collect();
+
+        let pos = parse(&format!("{INITIAL_BOARD} X{segments}"));
+
+        let expected: Vec<(Square, i32)> = [2, 1, 0]
+            .into_iter()
+            .flat_map(|score| scored.iter().copied().filter(move |&(_, s)| s == score))
+            .collect();
+        assert_eq!(pos.move_scores, expected);
+    }
+
     #[test]
     fn rejects_non_ascii_header() {
         let line = format!("{}_X", "あ".repeat(64));
@@ -409,6 +434,23 @@ mod tests {
         let bare = parse(&format!("{INITIAL_BOARD}X"));
         assert!(!bare.is_pass());
         assert_eq!(bare.expected_score(), None);
+    }
+
+    #[test]
+    fn pass_score_key_ignores_case_and_the_last_one_wins() {
+        let pos = parse(&format!("{INITIAL_BOARD} X; ps:-1; PS:+2; pS:3"));
+        assert_eq!(pos.pass_score, Some(3));
+        assert!(pos.is_pass());
+    }
+
+    #[test]
+    fn listed_moves_take_precedence_over_a_pass_score() {
+        let pos = parse(&format!(
+            "{INITIAL_BOARD} X; --:bogus; PS:+4; d3:-2; D3:+18"
+        ));
+        assert!(!pos.is_pass());
+        assert_eq!(pos.expected_score(), Some(18));
+        assert_eq!(pos.score_of(Square::D3), Some(18));
     }
 
     #[test]

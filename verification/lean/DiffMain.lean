@@ -519,6 +519,16 @@ private def checkObfCase (line : String) : Except String Unit := do
   unless (String.intercalate "|" observed) == predicted do
     throw s!"OBF disagrees on {repr text}: Rust returned {String.intercalate "|" observed}, Lean returned {predicted}"
 
+private def checkPerftCase (line : String) : Except String Unit := do
+  let [depthField, leavesField] := line.trimAscii.toString.splitOn " "
+    | throw s!"malformed perft case: {line}"
+  let depth ← parseNat "perft depth" depthField
+  let leaves ← parseNat "perft leaves" leavesField
+  unless depth ≤ 6 do throw s!"perft depth out of range: {line}"
+  let predicted := Perft.countRaw ⟨false, false⟩ ⟨false, false, false⟩ Board.newBoard depth
+  unless predicted == leaves do
+    throw s!"perft disagrees at depth {depth}: Rust returned {leaves}, Lean returned {predicted}"
+
 private def emptiesOutput (s : Empties.State) : String :=
   String.intercalate " " (toString s.count.toNat :: (Empties.squares s.mask).map (fun sq => toString sq.val))
 
@@ -1309,6 +1319,7 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("empties-cases", runCaseFile "empties" checkEmptiesCase),
   ("search-counter-cases", runCaseFile "search counter" checkCounterCase),
   ("board-hash-cases", runCaseFile "board hash" checkBoardHashCase),
+  ("perft-cases", runCaseFileWith "perft" checkPerftCase (some 7) none),
   ("move-storage-cases", runCaseFile "move storage" checkMoveStorageCase),
   ("move-generation-cases", runHeaderCaseFile "move generation" moveGenerationHeader
     checkMoveGenerationCase),

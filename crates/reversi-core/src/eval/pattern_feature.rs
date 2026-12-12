@@ -79,7 +79,7 @@ pub(crate) struct FeatureToCoordinate {
 }
 
 /// Storage for pattern features.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(align(64))]
 pub struct PatternFeature {
     data: [u16; FEATURE_VECTOR_SIZE],

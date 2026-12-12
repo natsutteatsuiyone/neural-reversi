@@ -10,9 +10,8 @@ use crate::search::side_to_move::SideToMove;
 /// A depth of 0 counts the root node; depth 1 counts the immediate legal
 /// moves. A terminal position counts as a leaf even when the requested
 /// depth has not been reached. A forced pass does not consume depth.
-/// Each placement exercises [`PatternFeatures`] updates.
-///
-/// [`PatternFeatures`]: crate::eval::pattern_feature::PatternFeatures
+/// Each placement updates [`PatternFeatures`]; builds with debug assertions
+/// check the result against a rebuild from the board.
 pub fn perft_root(depth: u32) -> u64 {
     if depth == 0 {
         return 1;
@@ -24,30 +23,35 @@ pub fn perft_root(depth: u32) -> u64 {
     perft(&board, &mut pattern_features, 0, side_to_move, depth)
 }
 
-/// Recursively counts nodes in the game tree.
+/// Counts the leaves `depth` placements below `board`.
 fn perft(
     board: &Board,
-    pattern_feature: &mut PatternFeatures,
+    pattern_features: &mut PatternFeatures,
     ply: usize,
     side_to_move: SideToMove,
     depth: u32,
 ) -> u64 {
     debug_assert!(depth > 0);
 
-    let mut nodes = 0;
+    let mut leaves = 0;
     let move_list = MoveList::new(board);
 
     if move_list.count() > 0 {
         for m in move_list.iter() {
             let next = board.make_move_with_flipped(m.flipped, m.sq);
-            pattern_feature.update(m.sq, m.flipped, ply, side_to_move);
+            pattern_features.update(m.sq, m.flipped, ply, side_to_move);
+            debug_assert!(
+                features_match_board(pattern_features, &next, ply + 1, side_to_move.switch()),
+                "pattern features diverged from the board after {:?}",
+                m.sq
+            );
 
             if depth <= 1 {
-                nodes += 1;
+                leaves += 1;
             } else {
-                nodes += perft(
+                leaves += perft(
                     &next,
-                    pattern_feature,
+                    pattern_features,
                     ply + 1,
                     side_to_move.switch(),
                     depth - 1,
@@ -57,12 +61,28 @@ fn perft(
     } else {
         let next = board.switch_players();
         if next.has_legal_moves() {
-            nodes += perft(&next, pattern_feature, ply, side_to_move.switch(), depth);
+            leaves += perft(&next, pattern_features, ply, side_to_move.switch(), depth);
         } else {
-            nodes += 1;
+            leaves += 1;
         }
     }
-    nodes
+    leaves
+}
+
+/// Returns whether the features at `ply` equal a rebuild from `board`, whose
+/// side to move is `side_to_move`.
+fn features_match_board(
+    pattern_features: &PatternFeatures,
+    board: &Board,
+    ply: usize,
+    side_to_move: SideToMove,
+) -> bool {
+    let rebuilt = PatternFeatures::new(board, ply);
+    let (p_feature, o_feature) = match side_to_move {
+        SideToMove::Player => (rebuilt.p_feature(ply), rebuilt.o_feature(ply)),
+        SideToMove::Opponent => (rebuilt.o_feature(ply), rebuilt.p_feature(ply)),
+    };
+    pattern_features.p_feature(ply) == p_feature && pattern_features.o_feature(ply) == o_feature
 }
 
 #[cfg(test)]
@@ -71,9 +91,7 @@ mod tests {
 
     #[test]
     fn pass_recurses_on_the_opponent_without_consuming_depth() {
-        // Player (row 2) has no legal move while the opponent (row 1) does: a
-        // forced pass. Both preconditions are asserted so a mis-built board fails
-        // loudly rather than silently passing.
+        // Player (row 2) has no legal move while the opponent (row 1) does.
         let board = Board::from_bitboards(0x000000000000ff00, 0x00000000000000ff);
         assert!(!board.has_legal_moves(), "player must have no move");
         assert!(
@@ -88,14 +106,12 @@ mod tests {
         let mut pf_direct = PatternFeatures::new(&board, 0);
         let direct = perft(&switched, &mut pf_direct, 0, SideToMove::Opponent, depth);
 
-        // A pass consumes no ply or depth.
         assert_eq!(via_pass, direct);
         assert!(via_pass > 0);
     }
 
     #[test]
     fn terminal_position_counts_as_a_single_node() {
-        // A full board has no moves for either side: a terminal (game-over) node.
         let board = Board::from_bitboards(u64::MAX, 0);
         assert!(!board.has_legal_moves());
         assert!(!board.switch_players().has_legal_moves());
