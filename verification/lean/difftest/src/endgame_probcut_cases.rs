@@ -48,8 +48,13 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                         write_window(
                             out,
                             beta,
-                            EndgameWindow::scaled_margins(
-                                empties, level, cut_node, beta, evaluation,
+                            EndgameWindow::scaled_margins_with_features(
+                                empties,
+                                level,
+                                cut_node,
+                                beta,
+                                evaluation,
+                                EndgameNodeFeatures::default(),
                             ),
                         )?;
                     }

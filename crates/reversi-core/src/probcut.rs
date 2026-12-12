@@ -2,17 +2,18 @@
 
 use std::fmt;
 
+use crate::score::Score;
+
 mod endgame;
 mod midgame;
 
 #[cfg(feature = "probcut-trace")]
 pub use endgame::trace;
 pub use endgame::{
-    ENDGAME_LEVELS, ENDGAME_PROBCUT_SMALL_WEIGHTS, EndgameNodeFeatures, EndgameWindow,
-    NUM_MEAN_FEATURES, NUM_VOLATILITY_FEATURES, SCREEN_RATES, SMALL_NETWORK_MAX_EMPTIES,
-    VERIFY_DEPTH, VERIFY_FIT_T_MAX, VOLATILITY, VerifyModel, endgame_fast_screen_floor,
-    endgame_probcut_window, endgame_probcut_window_with_features, endgame_tail_multiplier,
-    uses_small_network, volatility,
+    ENDGAME_LEVELS, ENDGAME_PROBCUT_SMALL_WEIGHTS, ENDGAME_PROBCUT_WEIGHTS, EndgameNodeFeatures,
+    EndgameWindow, SCREEN_RATES, VERIFY_DEPTH, VERIFY_FIT_T_MAX, VOLATILITY, VerifyModel,
+    endgame_fast_screen_floor, endgame_probcut_window_with_features, endgame_tail_multiplier,
+    volatility,
 };
 #[cfg(feature = "probcut-trace")]
 pub use midgame::trace as midgame_trace;
@@ -25,33 +26,27 @@ pub use midgame::{
 /// Number of steps in [`Selectivity::ENDGAME_LADDER`].
 pub const ENDGAME_STEPS: usize = 5;
 
-/// Selectivity level for search pruning (ProbCut confidence levels).
+/// ProbCut pruning level.
 ///
-/// `Mid` is used for midgame search; on the endgame ladder
-/// (`Level1`..`Level4`), lower levels are more aggressive (prune more) and
-/// higher levels are more conservative. `None` disables ProbCut entirely.
+/// Midgame search uses [`midgame_tail_multiplier`]. On the endgame ladder,
+/// [`endgame_tail_multiplier`] makes pruning more conservative from `Level1`
+/// through `Level4`.
 ///
-/// Midgame ProbCut scales its tail multiplier by [`midgame_tail_multiplier`].
-/// Endgame ProbCut uses [`endgame_tail_multiplier`] instead, calibrated so the
-/// root score is exact with [`Selectivity::probability`].
-///
-/// The order is the declaration order, not the confidence order: `Mid`
-/// compares below `Level1` although its confidence is higher.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+/// Ordering follows declaration order, which the endgame ladder and
+/// transposition-table cutoffs compare. `Mid` ranks below `Level1` despite its
+/// higher nominal confidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Selectivity {
-    /// Midgame-only level (t=1.5), displayed as `Mid`: its 86% is nominal,
-    /// not calibrated like the ladder levels. Never part of the endgame
-    /// selectivity ladder.
+    /// Midgame only (t = 1.5, nominal 86%).
     Mid = 0,
-    /// Most aggressive endgame-ladder level: 73% confidence (t=1.1)
-    #[default]
+    /// 73% confidence.
     Level1 = 1,
-    /// 86% confidence
+    /// 86% confidence.
     Level2 = 2,
-    /// 95% confidence
+    /// 95% confidence.
     Level3 = 3,
-    /// Most conservative: 99% confidence
+    /// 99% confidence.
     Level4 = 4,
     /// ProbCut disabled.
     None = 5,
@@ -68,7 +63,7 @@ impl Selectivity {
         Selectivity::None,
     ];
 
-    /// Returns the statistical confidence multiplier (t-value).
+    /// Returns the t-value used by [`midgame_tail_multiplier`].
     #[inline]
     pub fn t_value(self) -> f64 {
         match self {
@@ -81,7 +76,8 @@ impl Selectivity {
         }
     }
 
-    /// Returns the probability percentage for this level.
+    /// Returns the nominal confidence percentage. On the endgame ladder,
+    /// this refers to the root score matching the exact score.
     #[inline]
     pub fn probability(self) -> i32 {
         match self {
@@ -94,15 +90,13 @@ impl Selectivity {
         }
     }
 
-    /// Converts to [`u8`].
+    /// Returns the rank stored in the transposition table.
     #[inline]
     pub fn as_u8(self) -> u8 {
         self as u8
     }
 
-    /// Creates a [`Selectivity`] from a [`u8`] value, clamping to valid range.
-    ///
-    /// Values > 5 are clamped to [`Selectivity::None`].
+    /// Decodes a stored rank, mapping values above 5 to [`Selectivity::None`].
     #[inline]
     pub fn from_u8(value: u8) -> Self {
         match value {
@@ -122,8 +116,7 @@ impl Selectivity {
     }
 }
 
-/// Formats the level as shown next to a search depth: `Mid` for the midgame
-/// level, otherwise the probability percentage, e.g. `73%`.
+/// Displays `Mid` instead of its nominal percentage to distinguish it from `Level2`.
 impl fmt::Display for Selectivity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -131,6 +124,25 @@ impl fmt::Display for Selectivity {
             level => write!(f, "{}%", level.probability()),
         }
     }
+}
+
+/// Returns `beta + ceil(scaled_margin)` in raw score units, capped at [`Score::MAX`].
+///
+/// The cast saturates and maps NaN to zero.
+#[inline(always)]
+fn verification_threshold(beta: Score, scaled_margin: f64) -> Score {
+    let raw = beta.value().saturating_add(scaled_margin.ceil() as i32);
+    Score::from_raw(raw.min(Score::MAX.value()))
+}
+
+/// Returns `beta + floor(scaled_margin)` in raw score units, clamped to `±Score::MAX`.
+///
+/// The cast saturates and maps NaN to zero.
+#[inline(always)]
+fn screen_threshold(beta: Score, scaled_margin: f64) -> Score {
+    let max = Score::MAX.value();
+    let raw = beta.value().saturating_add(scaled_margin.floor() as i32);
+    Score::from_raw(raw.clamp(-max, max))
 }
 
 #[cfg(test)]

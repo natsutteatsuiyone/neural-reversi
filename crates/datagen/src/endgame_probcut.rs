@@ -28,12 +28,14 @@ use reversi_core::{
     engine::{Engine, GameId},
     eval::EvalMode,
     level::Level,
-    probcut::uses_small_network,
+    probcut::{self, trace::TraceRecord},
     search::{SearchRunOptions, options::SearchOptions},
 };
 #[cfg(any(feature = "trace", test))]
 use reversi_core::{probcut::Selectivity, score::Score};
 
+#[cfg(feature = "trace")]
+use crate::probcut::AttemptSample;
 use crate::probcut::{HOLDOUT_FOLD, for_each_game_line, game_fold, replay};
 
 const WEIGHTS_HEADER_PREFIX: &str = "# weights=";
@@ -56,7 +58,7 @@ const SEARCH_TT_MB: usize = 1024;
 pub(crate) struct TraceRow {
     pub game: u64,
     pub empties: u32,
-    /// Small-network static evaluation (`s0`).
+    /// Static evaluation in small-network mode (`s0`).
     pub eval: f64,
     /// Verification score (`s2`).
     pub score: f64,
@@ -350,19 +352,14 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<TraceRow> {
     })
 }
 
-/// Returns `([small-net static evaluation, verification score], exact score)` of `board`.
+/// Returns `([static evaluation, main-network verification score], exact score)`.
 #[cfg(feature = "trace")]
 fn label(engine: &Engine, search: GameId, board: &Board) -> ([Score; 2], i32) {
     engine.reset(search);
     let eval = engine.eval().evaluate_simple(board, EvalMode::Small);
-    let eval_mode = if uses_small_network(board.empty_count()) {
-        EvalMode::Small
-    } else {
-        EvalMode::Main
-    };
     let options = SearchRunOptions::with_level(Level::uniform(VERIFY_DEPTH, VERIFY_DEPTH))
         .disable_probcut()
-        .with_eval_mode(eval_mode);
+        .with_eval_mode(EvalMode::Main);
     let score = engine
         .search(search, board, &options)
         .score()
@@ -400,19 +397,13 @@ pub(crate) struct TraceOptions {
     pub threads: usize,
 }
 
-/// Traces the endgame ProbCut attempts of Level1 to Level4 solves, then
-/// labels each traced position with its shallow scores and exact score.
-///
-/// Roots are game positions chosen by [`TraceOptions`].
-///
-/// Each row also replays the cut decision from the labeled scores with the
-/// engine's thresholds. `engine_cut` and `replayed_cut` must agree; if not,
-/// the labels differ from what the search saw.
+/// Labels sampled endgame ProbCut attempts with shallow and exact scores.
 #[cfg(feature = "trace")]
 pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyhow::Result<()> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
-    use reversi_core::probcut::{self, trace::TraceRecord};
+    use probcut::trace::MAX_RECORDS_PER_EMPTIES;
+    use rand::{SeedableRng, rngs::SmallRng};
 
     let games = read_games(input, options.root_empties.clone())?;
     let root_boards: Vec<(usize, Board)> =
@@ -427,18 +418,42 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
     let engine =
         Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(options.threads.max(1))));
     let search = engine.open();
-    let mut traced: Vec<(usize, TraceRecord)> = Vec::new();
+    let mut samples = BTreeMap::<u32, AttemptSample<(usize, TraceRecord)>>::new();
+    let mut rng = SmallRng::seed_from_u64(0);
     for (index, &(game, board)) in root_boards.iter().enumerate() {
         let n_empties = board.empty_count();
         let level = Level::uniform(n_empties, n_empties).stopping_at(Selectivity::Level4);
         engine.reset(search);
         engine.search(search, &board, &SearchRunOptions::with_level(level));
-        traced.extend(probcut::trace::take().into_iter().map(|r| (game, r)));
+        let batch = probcut::trace::take().map_err(|empties| {
+            probcut::trace::set_sampling(0, 0..=0);
+            anyhow::anyhow!(
+                "game {game} exceeded {MAX_RECORDS_PER_EMPTIES} attempts at {empties} empties; increase --one-in"
+            )
+        })?;
+        for record in batch {
+            samples.entry(record.board.empty_count()).or_default().add(
+                (game, record),
+                MAX_RECORDS_PER_EMPTIES,
+                &mut rng,
+            );
+        }
         if index.is_multiple_of(50) {
             eprintln!("Traced {index}/{} roots", root_boards.len());
         }
     }
     probcut::trace::set_sampling(0, 0..=0);
+    let mut traced = Vec::new();
+    for (empties, sample) in samples {
+        if sample.seen > sample.records.len() {
+            eprintln!(
+                "{empties} empties: sampled {} of {} attempts across roots",
+                sample.records.len(),
+                sample.seen
+            );
+        }
+        traced.extend(sample.records);
+    }
     eprintln!(
         "Traced {} ProbCut attempts from {} roots",
         traced.len(),
@@ -508,6 +523,8 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
 
     let mut writer = EndgameTraceCsvWriter::create(output)?;
     let mut mismatches = 0;
+    let mut tt_skipped = 0;
+    let mut moves_filtered = 0;
     for (game, record) in &traced {
         let (scores, exact) = labels[&record.board];
         let n_empties = record.board.empty_count();
@@ -530,7 +547,14 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
             window.pc_beta < Score::MAX && eval >= window.screen_beta && scores[1] >= window.pc_beta
         };
         let engine_cut = record.result.is_some();
-        mismatches += usize::from(engine_cut != replayed_cut);
+        // Labels use every legal move and cannot reproduce TT or ETC decisions.
+        if record.tt_skipped {
+            tt_skipped += 1;
+        } else if record.moves_filtered {
+            moves_filtered += 1;
+        } else {
+            mismatches += usize::from(engine_cut != replayed_cut);
+        }
         writer.write_row(&TraceWriteRow {
             game: *game,
             empties: n_empties,
@@ -546,9 +570,10 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
         })?;
     }
     writer.flush()?;
+    let compared = traced.len() - tt_skipped - moves_filtered;
     eprintln!(
-        "Engine and replayed decisions disagree on {mismatches} of {} attempts",
-        traced.len()
+        "Engine and replayed decisions disagree on {mismatches} of {compared} comparable attempts \
+         (excluded {tt_skipped} TT skips and {moves_filtered} ETC-filtered attempts)"
     );
     Ok(())
 }
@@ -584,6 +609,33 @@ mod tests {
     impl Drop for TempFile {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    #[cfg(feature = "trace")]
+    #[test]
+    fn full_sample_keeps_attempts_from_later_games_with_their_game_ids() {
+        use rand::{SeedableRng, rngs::SmallRng};
+
+        let mut rng = SmallRng::seed_from_u64(0);
+        let mut sample = AttemptSample::default();
+        for game in 1usize..=100 {
+            let record = TraceRecord {
+                board: Board::new(),
+                beta: Score::from_raw(game as i32),
+                selectivity: Selectivity::Level1,
+                cut_node: false,
+                tt_skipped: false,
+                moves_filtered: false,
+                result: None,
+            };
+            sample.add((game, record), 8, &mut rng);
+        }
+        assert_eq!(sample.seen, 100);
+        assert_eq!(sample.records.len(), 8);
+        assert!(sample.records.iter().any(|(game, _)| *game > 8));
+        for (game, record) in sample.records {
+            assert_eq!(record.beta.value(), game as i32);
         }
     }
 

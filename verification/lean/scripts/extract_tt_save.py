@@ -54,7 +54,7 @@ def source_checks(repo, dump):
         checked(board.count(f"fn{name}(&self)->Bitboard{{self.{name}}}") == 1, f"Board::{name}")
     checked("fnbits(self)->u64{self.0}" in tokens("bitboard.rs"), "bitboard bits")
     selectivity = tokens("probcut.rs")
-    checked("pubenumSelectivity{Mid=0,#[default]Level1=1,Level2=2,Level3=3,Level4=4,None=5,}" in selectivity,
+    checked("pubenumSelectivity{Mid=0,Level1=1,Level2=2,Level3=3,Level4=4,None=5,}" in selectivity,
             "selectivity discriminants")
     checked("fnas_u8(self)->u8{selfasu8}" in selectivity, "selectivity cast")
     checked("fnfrom_u8(value:u8)->Self{matchvalue{0=>Selectivity::Mid,1=>Selectivity::Level1,"

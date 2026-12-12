@@ -924,17 +924,21 @@ private def checkTtSaveCase (line : String) : Except String Unit := do
     ← parseU64 "TT save word" afterOpponent, ← parseU64 "TT save word" afterData)
   unless actual == expected do throw s!"TT saved payload differs (Lean {repr expected}): {line}"
 
-private def checkEndgameProbCutCase (line : String) : Except String Unit := do
+private def checkProbCutCase (offset : Bool → Int) (checkWindow : String → Except String Unit)
+    (line : String) : Except String Unit := do
   if let ["fast", cutNode, beta, floor, screenBeta] := line.splitOn " " then
     let cutNode ← parseFlag "ProbCut node kind" cutNode
     let beta ← parseInt "ProbCut beta" beta
     let floor ← parseInt "fast screen floor" floor
     let screenBeta ← parseInt "screen threshold" screenBeta
-    unless EndgameProbCut.fastScreenFloor beta (EndgameProbCut.fastScreenOffset cutNode) == floor do
+    unless EndgameProbCut.fastScreenFloor beta (offset cutNode) == floor do
       throw s!"fast screen floor disagrees with the model: {line}"
     unless floor ≤ screenBeta do
       throw s!"fast screen floor exceeds the screen threshold: {line}"
     return
+  checkWindow line
+
+private def checkEndgameProbCutWindow (line : String) : Except String Unit := do
   let [beta, verificationBits, screenBits, upperDelta, lowerDelta, pcBeta, screenBeta] :=
     line.splitOn " " | throw s!"malformed ProbCut window case: {line}"
   let beta ← parseInt "ProbCut beta" beta
@@ -948,7 +952,7 @@ private def checkEndgameProbCutCase (line : String) : Except String Unit := do
   unless some expected.verification == pcBeta.toInt? && some expected.screen == screenBeta.toInt? do
     throw s!"ProbCut thresholds disagree with the model: {line}"
 
-private def checkMidgameProbCutCase (line : String) : Except String Unit := do
+private def checkMidgameProbCutWindow (line : String) : Except String Unit := do
   let [depth, shallow, beta, verificationBits, screenBits, upperDelta, lowerDelta, pcBeta, screenBeta] :=
     line.splitOn " " | throw s!"malformed midgame ProbCut case: {line}"
   let depth ← parseNat "deep depth" depth
@@ -1335,8 +1339,10 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("ancestor-cases", runCaseFile "ancestor cutoff" checkAncestorCase),
   ("speculation-guess-cases", runCaseFileWith "speculation guess" checkSpeculationGuessCase
     (some 1024) none),
-  ("endgame-probcut-cases", runCaseFile "endgame ProbCut" checkEndgameProbCutCase),
-  ("midgame-probcut-cases", runCaseFile "midgame ProbCut" checkMidgameProbCutCase),
+  ("endgame-probcut-cases", runCaseFile "endgame ProbCut"
+    (checkProbCutCase EndgameProbCut.fastScreenOffset checkEndgameProbCutWindow)),
+  ("midgame-probcut-cases", runCaseFile "midgame ProbCut"
+    (checkProbCutCase MidgameProbCut.fastScreenOffset checkMidgameProbCutWindow)),
   ("pv-stack-cases", runCaseFile "PV stack" checkPvStackCase),
   ("midgame-aspiration-cases", runCaseFile "midgame aspiration" checkMidgameAspirationCase),
   ("endgame-aspiration-cases", runCaseFile "endgame aspiration" checkEndgameAspirationCase),

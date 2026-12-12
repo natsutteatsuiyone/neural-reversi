@@ -1,32 +1,24 @@
-//! Midgame ProbCut: a minimal 11-parameter location-scale model with scaled
-//! verification depth.
+//! Midgame ProbCut uses an 11-parameter location-scale model at non-PV nodes
+//! of depth 4 or greater: the 7 fitted coefficients of [`MidgameVerifyModel`]
+//! plus the hand-set `MIDGAME_TAIL_BASE`, `MIDGAME_PARITY_CREDIT` and two
+//! `MIDGAME_SCREEN_MARGINS`.
 //!
-//! At a NonPV midgame node (`depth >= 4`), verification runs at
-//! [`probcut_depth`]`(depth) = 2 * (depth / 6)`:
+//! The verification threshold is `pc_beta = beta + ceil(margin · Score::SCALE)`,
+//! where [`MidgameVerifyModel::margin`] combines the fitted residual scale and
+//! mean with a selectivity-dependent tail multiplier. A threshold clamped to
+//! [`Score::MAX`] disables the cut.
 //!
-//! 1. **Static cut (`depth = 4..5`, `pc_depth = 0`)**: cut immediately when the
-//!    corrected static evaluation (`static_eval`) reaches `pc_beta`, with no
-//!    verification search.
-//! 2. **Screen (`depth >= 6`, `pc_depth >= 2`)**: skip verification when
-//!    `static_eval` sits more than [`MIDGAME_SCREEN_MARGINS`] below `pc_beta`
-//!    (with an exact fast pre-screen before computing the window).
-//! 3. **Verification (`depth >= 6`)**: run a null-window non-selective search
-//!    at `pc_depth` (reusing the transposition table). Cut when its score
-//!    reaches `beta + ceil(max(w · sigma(x) − mean(x), 0) · Score::SCALE)`
-//!    (clamped to [`Score::MAX`], which disables the cut).
+//! At depths 4 and 5, the corrected static evaluation alone must reach `pc_beta`.
+//! At greater depths, it must reach [`MidgameWindow::screen_beta`] to start a
+//! non-selective null-window search at [`probcut_depth`]. This search reuses the
+//! transposition table and must reach `pc_beta` to cut.
 //!
-//! All 11 floating-point parameters decompose cleanly into:
-//! - [`MIDGAME_VERIFY_MODEL`] (3 + 4 = 7): residual bias over
-//!   `[1, depth mod 2, cut_node]` and log scale `ln sigma` over
-//!   `[1, (pc_depth − 2)/2, (min(ply, 44) − 30)/30, clamp((10 − rem)/10, 0, 1)]`,
-//!   where `rem = (60 − ply) − depth` is the plies remaining to game end.
-//! - [`MIDGAME_TAIL_BASE`] and [`MIDGAME_PARITY_CREDIT`] (2): tail multiplier
-//!   at [`Selectivity::Mid`] and partial odd-depth horizon shift credit.
-//! - [`MIDGAME_SCREEN_MARGINS`] (2): static-to-verification screen gaps
-//!   `[all_node, cut_node]`.
+//! The screen rounds `(margin − MIDGAME_SCREEN_MARGINS[cut_node]) · Score::SCALE`
+//! down before adding it to `beta`. [`midgame_fast_screen_floor`] can reject
+//! nodes before computing the model margin.
 
 use crate::constants::INITIAL_EMPTY_COUNT;
-use crate::probcut::Selectivity;
+use crate::probcut::{Selectivity, screen_threshold, verification_threshold};
 use crate::score::Score;
 use crate::types::Depth;
 
@@ -39,16 +31,14 @@ pub const fn probcut_depth(depth: Depth) -> Depth {
     2 * (depth / 6)
 }
 
-/// Pass probability below which verification is not searched, indexed by
-/// `cut_node`: 10% at expected all nodes, 0.1% at expected cut nodes.
+/// Upper-tail probabilities for the `verify − static_eval` quantiles reported
+/// by `datagen fit-midgame-probcut`, indexed by `cut_node`.
 pub const MIDGAME_SCREEN_RATES: [f64; 2] = [0.1, 0.001];
 
-/// Number of [`MidgameVerifyModel`] linear mean terms
-/// (`[1, depth mod 2, cut_node]`).
+/// Number of [`MidgameVerifyModel`] linear mean terms.
 pub const MIDGAME_NUM_MEAN_FEATURES: usize = 3;
 
-/// Number of [`MidgameVerifyModel`] log-scale terms
-/// (`[1, (pc_depth - 2)/2, (min(ply, 44) - 30)/30, rem_near]`).
+/// Number of [`MidgameVerifyModel`] log-scale terms.
 pub const MIDGAME_NUM_SIGMA_FEATURES: usize = 4;
 
 /// Largest `score − beta` the midgame verification model is fitted on, in discs.
@@ -62,8 +52,7 @@ const MIDGAME_PLY_CAP: usize = 44;
 const MIDGAME_TAIL_BASE: f64 = 1.62;
 
 /// Fraction of the fitted odd-depth horizon shift credited when computing cut
-/// margins. Crediting the full odd-depth shift (`~+1.5` discs) causes ProbCut
-/// to over-prune odd depths (`d = 5, 7, 9, ...`) by chasing the horizon effect.
+/// margins. Crediting the full shift over-prunes odd depths.
 const MIDGAME_PARITY_CREDIT: f64 = 0.35;
 
 /// Tail multiplier `w` for midgame ProbCut at `selectivity`.
@@ -79,6 +68,8 @@ pub struct MidgameVerifyModel {
     pub mean: [f64; MIDGAME_NUM_MEAN_FEATURES],
     /// Log-scale coefficients for
     /// `[1, (pc_depth − 2)/2, (min(ply, 44) − 30)/30, clamp((10 − rem)/10, 0, 1)]`.
+    /// `pc_depth` is the [`probcut_depth`] and `rem = 60 − ply − depth` counts
+    /// empty squares beyond the search horizon.
     pub ln_sigma: [f64; MIDGAME_NUM_SIGMA_FEATURES],
 }
 
@@ -104,27 +95,8 @@ impl MidgameVerifyModel {
         ([1.0, parity, cut], [1.0, sh, ply_c, rem_near])
     }
 
-    /// Predicted mean of `deep − verify` in discs, applying partial odd-depth
-    /// parity credit (`MIDGAME_PARITY_CREDIT`).
-    #[inline(always)]
-    pub fn mean(&self, depth: Depth, cut_node: bool) -> f64 {
-        let parity = (depth & 1) as f64;
-        let cut = f64::from(u8::from(cut_node));
-        self.mean[0] + MIDGAME_PARITY_CREDIT * self.mean[1] * parity + self.mean[2] * cut
-    }
-
-    /// Predicted residual scale `sigma` of `deep − verify` in discs.
-    #[inline(always)]
-    pub fn sigma(&self, ply: usize, depth: Depth) -> f64 {
-        let (_, xs) = Self::features(ply, depth, false);
-        let ls = self.ln_sigma[0]
-            + self.ln_sigma[1] * xs[1]
-            + self.ln_sigma[2] * xs[2]
-            + self.ln_sigma[3] * xs[3];
-        ls.clamp(-0.5, 2.5).exp()
-    }
-
-    /// Non-negative cut margin `max(w * sigma - mean, 0)` in discs.
+    /// Non-negative cut margin `max(w * sigma - mean, 0)` in discs, with
+    /// partial credit for the fitted odd-depth shift.
     #[inline(always)]
     pub fn margin(&self, ply: usize, depth: Depth, cut_node: bool, w: f64) -> f64 {
         let (xm, xs) = Self::features(ply, depth, cut_node);
@@ -168,31 +140,22 @@ impl MidgameWindow {
     /// Converts scaled margins into clamped raw score thresholds.
     #[inline(always)]
     pub(crate) fn from_scaled_margins(beta: Score, verification: f64, screen: f64) -> Self {
-        let max = Score::MAX.value();
-        let pc_beta = beta
-            .value()
-            .saturating_add(verification.ceil() as i32)
-            .min(max);
-        let screen_beta = beta
-            .value()
-            .saturating_add(screen.floor() as i32)
-            .clamp(-max, max);
         Self {
-            pc_beta: Score::from_raw(pc_beta),
-            screen_beta: Score::from_raw(screen_beta),
+            pc_beta: verification_threshold(beta, verification),
+            screen_beta: screen_threshold(beta, screen),
         }
     }
 }
 
 /// Sound lower bound on `screen_beta` before computing the model margin.
 ///
-/// Since `margin >= 0`, `screen_beta >= beta + floor(-MIDGAME_SCREEN_MARGINS[cut_node] * Score::SCALE)`.
+/// A zero margin gives the lowest possible threshold after rounding and clamping.
 #[inline(always)]
 pub fn midgame_fast_screen_floor(cut_node: bool, beta: Score) -> Score {
-    let max = Score::MAX.value();
-    let offset =
-        (-MIDGAME_SCREEN_MARGINS[usize::from(cut_node)] * Score::SCALE as f64).floor() as i32;
-    Score::from_raw(beta.value().saturating_add(offset).clamp(-max, max))
+    screen_threshold(
+        beta,
+        -MIDGAME_SCREEN_MARGINS[usize::from(cut_node)] * Score::SCALE as f64,
+    )
 }
 
 /// Returns the midgame ProbCut window of a node.
@@ -245,23 +208,34 @@ pub mod trace {
     static MIN_DEPTH: AtomicU32 = AtomicU32::new(4);
     static MAX_DEPTH: AtomicU32 = AtomicU32::new(u32::MAX);
 
-    const MAX_RECORDS_PER_DEPTH: usize = 200_000;
+    /// Maximum buffered attempts per depth between drains.
+    pub const MAX_RECORDS_PER_DEPTH: usize = 200_000;
 
     static TRACE: Mutex<(Vec<MidgameTraceRecord>, [usize; NUM_DEPTHS])> =
         Mutex::new((Vec::new(), [0; NUM_DEPTHS]));
 
     /// Records midgame attempts whose search depth is in `depths` and whose
-    /// position hash is divisible by `one_in`. `one_in = 0` disables recording.
+    /// position hash is divisible by `one_in`. `one_in = 0` disables recording
+    /// without draining the buffer or resetting its quotas.
     pub fn set_sampling(one_in: u64, depths: std::ops::RangeInclusive<u32>) {
         MIN_DEPTH.store(*depths.start(), Ordering::Relaxed);
         MAX_DEPTH.store(*depths.end(), Ordering::Relaxed);
-        TRACE.lock().unwrap().1 = [0; NUM_DEPTHS];
         ONE_IN.store(one_in, Ordering::Relaxed);
     }
 
-    /// Returns and clears the midgame records collected so far.
-    pub fn take() -> Vec<MidgameTraceRecord> {
-        std::mem::take(&mut TRACE.lock().unwrap().0)
+    /// Drains the buffer and resets the per-depth quotas.
+    ///
+    /// # Errors
+    ///
+    /// If any records were dropped, discards the batch and returns the lowest
+    /// depth that overflowed.
+    pub fn take() -> Result<Vec<MidgameTraceRecord>, usize> {
+        let (records, counts) =
+            std::mem::replace(&mut *TRACE.lock().unwrap(), (Vec::new(), [0; NUM_DEPTHS]));
+        match counts.iter().position(|&n| n > MAX_RECORDS_PER_DEPTH) {
+            Some(depth) => Err(depth),
+            None => Ok(records),
+        }
     }
 
     pub(crate) fn record(
@@ -283,6 +257,7 @@ pub mod trace {
             let idx = (depth as usize).min(NUM_DEPTHS - 1);
             let count = &mut counts[idx];
             if *count >= MAX_RECORDS_PER_DEPTH {
+                *count = MAX_RECORDS_PER_DEPTH + 1;
                 return;
             }
             *count += 1;
@@ -298,17 +273,20 @@ pub mod trace {
     }
 }
 
+// Generated by `datagen fit-midgame-probcut`.
 /// Main-network weights the midgame model was fitted against.
 pub const MIDGAME_PROBCUT_WEIGHTS: &str = "eval-9c7b9796.nrw";
 
-/// Midgame verification model fitted on visited nodes (`0 <= verify - beta <= 32`)
-/// at `probcut_depth(depth) = 2 * (depth / 6)`.
+/// Midgame verification model at `probcut_depth(depth) = 2 * (depth / 6)`.
 const MIDGAME_VERIFY_MODEL: MidgameVerifyModel = MidgameVerifyModel {
     mean: [-2.1327, 1.2856, 2.2713],
     ln_sigma: [0.6928, -0.1843, 0.6315, 0.3982],
 };
 
 /// Screen margins (`verify − static_eval`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.
+///
+/// Set by hand: `datagen fit-midgame-probcut` prints the empirical
+/// [`MIDGAME_SCREEN_RATES`] quantiles but does not generate these values.
 const MIDGAME_SCREEN_MARGINS: [f64; 2] = [3.0, 7.5];
 
 #[cfg(test)]
@@ -374,24 +352,69 @@ mod tests {
 
     #[test]
     fn verification_margin_grows_near_endgame_and_at_all_nodes() {
-        let w = midgame_tail_multiplier(Selectivity::Mid);
-        // Remaining plies: ply=30, d=10 -> rem=20 vs ply=46, d=10 -> rem=4
-        let far = MIDGAME_VERIFY_MODEL.sigma(30, 10);
-        let near = MIDGAME_VERIFY_MODEL.sigma(46, 10);
-        assert!(near > far, "near={near} <= far={far}");
+        let threshold = |ply, depth, cut_node| {
+            midgame_probcut_window(ply, depth, Selectivity::Mid, cut_node, Score::ZERO).pc_beta
+        };
+        // Same ply, parity and verification depth, with 6 vs 10 empties beyond the horizon.
+        assert!(threshold(44, 10, false) > threshold(44, 6, false));
+        assert!(threshold(30, 10, false) > threshold(30, 10, true));
+        // Deeper verification with the near-endgame feature held at zero.
+        assert!(threshold(24, 12, false) < threshold(24, 8, false));
+    }
 
-        // Expected all nodes have higher cut margin than expected cut nodes.
-        let m_all = MIDGAME_VERIFY_MODEL.margin(30, 10, false, w);
-        let m_cut = MIDGAME_VERIFY_MODEL.margin(30, 10, true, w);
-        assert!(m_all > m_cut, "m_all={m_all} <= m_cut={m_cut}");
-
-        // Deeper verification (pc_depth = 4 vs 2) shrinks residual scale at equal ply/rem.
-        assert!(MIDGAME_VERIFY_MODEL.sigma(24, 12) < MIDGAME_VERIFY_MODEL.sigma(24, 8));
+    #[test]
+    fn odd_depths_receive_only_part_of_the_fitted_parity_shift() {
+        let threshold = |depth| {
+            midgame_probcut_window(20, depth, Selectivity::Mid, false, Score::ZERO)
+                .pc_beta
+                .value()
+        };
+        // Depths 6 and 7 share the verification depth and every scale feature,
+        // so the thresholds differ only by the credited parity shift and rounding.
+        let full_shift = MIDGAME_VERIFY_MODEL.mean[1] * Score::SCALE as f64;
+        let drop = f64::from(threshold(6) - threshold(7));
+        assert!(
+            (drop - MIDGAME_PARITY_CREDIT * full_shift).abs() <= 1.0,
+            "drop={drop} full_shift={full_shift}"
+        );
+        assert!(
+            drop < full_shift - 1.0,
+            "drop={drop} full_shift={full_shift}"
+        );
     }
 
     #[test]
     fn window_thresholds_clamp_at_score_max() {
         let win = midgame_probcut_window(20, 8, Selectivity::Mid, true, Score::MAX);
         assert_eq!(win.pc_beta, Score::MAX);
+    }
+
+    #[cfg(feature = "probcut-trace")]
+    #[test]
+    fn trace_drains_reset_depth_quotas_and_report_dropped_attempts() {
+        use crate::board::Board;
+        use trace::MAX_RECORDS_PER_DEPTH;
+
+        // A real non-root node cannot reach depth 60, even in parallel tests.
+        let depth = INITIAL_EMPTY_COUNT as Depth;
+        let board = Board::new();
+        let record = || trace::record(&board, depth, Score::ZERO, false, Score::ZERO, None);
+        trace::set_sampling(1, depth..=depth);
+        for _ in 0..MAX_RECORDS_PER_DEPTH {
+            record();
+        }
+        assert_eq!(trace::take().unwrap().len(), MAX_RECORDS_PER_DEPTH);
+        record();
+        assert_eq!(trace::take().unwrap().len(), 1);
+
+        for _ in 0..=MAX_RECORDS_PER_DEPTH {
+            record();
+        }
+        trace::set_sampling(0, depth..=depth);
+        assert_eq!(trace::take().unwrap_err(), depth as usize);
+        trace::set_sampling(1, depth..=depth);
+        record();
+        trace::set_sampling(0, depth..=depth);
+        assert_eq!(trace::take().unwrap().len(), 1);
     }
 }

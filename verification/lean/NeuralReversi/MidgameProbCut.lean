@@ -88,6 +88,35 @@ def ThresholdContract : Prop :=
 theorem thresholdContract_proven : ThresholdContract := by
   exact EndgameProbCut.thresholdContract_proven
 
+open EndgameProbCut (fastScreenFloor roundedUnits)
+
+def FastScreenContract : Prop :=
+  ∀ (cutNode : Bool) (beta verification screenUnits : Int),
+    0 ≤ verification →
+    fastScreenOffset cutNode * EndgameTiming.quantum ≤ screenUnits →
+    let floor := fastScreenFloor beta (fastScreenOffset cutNode)
+    let window := thresholds beta verification (roundedUnits false screenUnits)
+    floor ≤ window.screen ∧
+    (∀ evaluation, -scoreMax ≤ evaluation → evaluation < floor → evaluation < window.verification)
+
+set_option exponentiation.threshold 4096 in
+theorem fastScreenContract_proven : FastScreenContract := by
+  intro cutNode beta verification screenUnits nonneg lower floor window
+  let q : Int := EndgameTiming.quantum
+  have exactOffset : roundedUnits false (fastScreenOffset cutNode * q) = fastScreenOffset cutNode := by
+    change EndgameProbCut.satI32 (fastScreenOffset cutNode * q / q) = fastScreenOffset cutNode
+    rw [Int.mul_ediv_cancel _ (show q ≠ 0 by decide)]
+    cases cutNode <;> decide
+  constructor
+  · have ordered := EndgameProbCut.fastScreenContract_proven.1 _ _ lower
+    rw [exactOffset] at ordered
+    exact EndgameProbCut.fastScreenContract_proven.2.1 _ _ _ _ ordered
+  · intro evaluation bounded rejected
+    have offset : fastScreenOffset cutNode ≤ 0 := by cases cutNode <;> decide
+    dsimp [floor, window, fastScreenFloor, thresholds, EndgameProbCut.thresholds,
+      EndgameProbCut.satI32, EndgameProbCut.clamp, scoreMax] at bounded rejected ⊢
+    omega
+
 structure Call where
   depth : Nat
   alpha : Int

@@ -1,5 +1,3 @@
-#![expect(clippy::large_unopt_stack_frames)]
-
 mod endgame_probcut;
 mod fit_endgame_probcut;
 mod fit_midgame_probcut;
@@ -213,20 +211,15 @@ enum SubCommands {
         #[arg(long)]
         validate: Option<PathBuf>,
     },
-    /// Fits the endgame ProbCut models from `endgame-trace` samples and prints
-    /// the Rust block to stdout; diagnostics go to stderr.
+    /// Fits the endgame ProbCut verification model from `endgame-trace` samples.
+    /// The Rust block goes to stdout and diagnostics go to stderr.
     FitEndgameProbcut {
         #[arg(short, long)]
         input: PathBuf,
 
-        /// `endgame-trace` output to check the fitted models against.
+        /// `endgame-trace` output to check the fitted model against.
         #[arg(long)]
         validate: Option<PathBuf>,
-
-        /// Fit the small-network model (attempts with at most
-        /// `SMALL_NETWORK_MAX_EMPTIES` empties) instead of the main-network one.
-        #[arg(long)]
-        small: bool,
     },
     Shuffle {
         #[arg(short, long)]
@@ -483,12 +476,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             fit_midgame_probcut::execute(&input, validate.as_deref())
                 .context("failed to execute fit-midgame-probcut")
         }
-        SubCommands::FitEndgameProbcut {
-            input,
-            validate,
-            small,
-        } => fit_endgame_probcut::execute(&input, validate.as_deref(), small)
-            .context("failed to execute fit-endgame-probcut"),
+        SubCommands::FitEndgameProbcut { input, validate } => {
+            fit_endgame_probcut::execute(&input, validate.as_deref())
+                .context("failed to execute fit-endgame-probcut")
+        }
         SubCommands::Shuffle {
             input_dir,
             output_dir,

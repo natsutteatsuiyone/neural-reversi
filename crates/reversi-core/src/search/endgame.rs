@@ -410,7 +410,15 @@ pub fn try_probcut(
     };
     ctx.eval_mode = EvalMode::Small;
     #[cfg(feature = "probcut-trace")]
-    probcut::trace::record(board, beta, ctx.selectivity, cut_node, result);
+    probcut::trace::record(
+        board,
+        beta,
+        ctx.selectivity,
+        cut_node,
+        skip_fail_high,
+        move_list.count() < player_moves as usize,
+        result,
+    );
     result
 }
 
@@ -449,11 +457,7 @@ fn probcut_decision(
         return None;
     }
 
-    ctx.eval_mode = if probcut::uses_small_network(depth) {
-        EvalMode::Small
-    } else {
-        EvalMode::Main
-    };
+    ctx.eval_mode = EvalMode::Main;
 
     const _: () = assert!(probcut::VERIFY_DEPTH == 2);
     let score = verify_depth2(ctx, board, pc_beta - 1, pc_beta, move_list, tt_move);
@@ -1760,6 +1764,65 @@ mod tests {
         root_epoch.finish(epoch);
         assert!(stop.should_stop());
         assert!(!NeverStop.should_stop());
+    }
+
+    #[cfg(feature = "probcut-trace")]
+    #[test]
+    fn trace_distinguishes_tt_skips_and_filtered_moves_from_screen_failures() {
+        let _guard = probcut::trace::TEST_LOCK.lock().unwrap();
+        let board = Board::from_bitboards(55736771268600868_u64, 10392330690230950168_u64);
+        let depth = board.empty_count();
+        let tt = TranspositionTable::new(0);
+        let eval = Eval::shared_for_tests();
+        let mut ctx = SearchContext::new(
+            &board,
+            Selectivity::Level2,
+            RootMoves::new(&board),
+            &tt,
+            &eval,
+        );
+        let mut moves =
+            MoveList::with_at_least_one_move(&board, board.legal_moves().non_empty().unwrap());
+        let count = moves.count() as u32;
+        let slot = tt.probe(&board, board.hash()).slot();
+        tt.store(
+            slot,
+            &board,
+            Score::ZERO,
+            Bound::Upper,
+            depth,
+            None,
+            Selectivity::Level1,
+            true,
+            false,
+        );
+        let entry = tt.probe(&board, board.hash()).data().unwrap();
+        probcut::trace::set_sampling(1, depth..=depth);
+        for (filtered, bound) in [(false, None), (false, Some(entry)), (true, None)] {
+            if filtered {
+                let first = moves.iter().next().unwrap().sq;
+                moves.retain(&board, |mv| mv.sq == first);
+            }
+            try_probcut(
+                &mut ctx,
+                &board,
+                depth,
+                Score::MAX,
+                false,
+                count,
+                &moves,
+                bound,
+                None,
+            );
+        }
+        probcut::trace::set_sampling(0, 0..=0);
+        let flags: Vec<_> = probcut::trace::take()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.board == board && r.beta == Score::MAX)
+            .map(|r| (r.tt_skipped, r.moves_filtered))
+            .collect();
+        assert_eq!(flags, [(false, false), (true, false), (false, true)]);
     }
 
     #[test]

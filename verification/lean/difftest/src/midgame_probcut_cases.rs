@@ -44,6 +44,21 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                     let margins = MidgameWindow::scaled_margins(ply, depth, selectivity, cut_node);
                     for beta in betas {
                         write_window(out, depth, beta, margins)?;
+                        let window = probcut::midgame_probcut_window(
+                            ply,
+                            depth,
+                            selectivity,
+                            cut_node,
+                            beta,
+                        );
+                        writeln!(
+                            out,
+                            "fast {} {} {} {}",
+                            u8::from(cut_node),
+                            beta.value(),
+                            probcut::midgame_fast_screen_floor(cut_node, beta).value(),
+                            window.screen_beta.value(),
+                        )?;
                     }
                 }
             }

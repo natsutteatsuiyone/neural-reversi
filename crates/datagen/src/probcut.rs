@@ -29,6 +29,37 @@ pub(crate) const NUM_FOLDS: usize = 5;
 /// Game fold kept out of every fit.
 pub(crate) const HOLDOUT_FOLD: usize = NUM_FOLDS - 1;
 
+/// Reservoir sampling across roots keeps late games eligible after the buffer fills.
+#[cfg(feature = "trace")]
+pub(crate) struct AttemptSample<T> {
+    pub(crate) seen: usize,
+    pub(crate) records: Vec<T>,
+}
+
+#[cfg(feature = "trace")]
+impl<T> Default for AttemptSample<T> {
+    fn default() -> Self {
+        Self {
+            seen: 0,
+            records: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "trace")]
+impl<T> AttemptSample<T> {
+    pub(crate) fn add(&mut self, record: T, limit: usize, rng: &mut impl rand::Rng) {
+        use rand::RngExt;
+
+        self.seen += 1;
+        if self.records.len() < limit {
+            self.records.push(record);
+        } else if let Some(slot) = self.records.get_mut(rng.random_range(0..self.seen)) {
+            *slot = record;
+        }
+    }
+}
+
 /// Transposition table size in MB for search
 const TT_SIZE_MB: usize = 256;
 

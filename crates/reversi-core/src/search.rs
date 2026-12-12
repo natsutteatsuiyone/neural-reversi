@@ -41,6 +41,10 @@ use crate::search::time_control::TimeManager;
 use crate::transposition_table::TranspositionTable;
 use crate::types::Depth;
 
+/// Minimum number of empties at which endgame ProbCut can run.
+pub const ENDGAME_MIN_PROBCUT_DEPTH: Depth =
+    <strategy::EndGameStrategy as strategy::SearchStrategy>::MIN_PROBCUT_DEPTH;
+
 /// Lowest endgame selectivity whose completion lets later timed searches
 /// skip the midgame iterations. Infinite searches, including pondering,
 /// count even if the opponent plays a different move.

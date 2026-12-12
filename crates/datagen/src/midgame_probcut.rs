@@ -33,7 +33,7 @@ use reversi_core::{
 use reversi_core::{constants::INITIAL_EMPTY_COUNT, eval::EVAL_FILE_NAME, types::Depth};
 
 #[cfg(feature = "trace")]
-use crate::probcut::{HOLDOUT_FOLD, for_each_game_line, game_fold, replay};
+use crate::probcut::{AttemptSample, HOLDOUT_FOLD, for_each_game_line, game_fold, replay};
 
 const WEIGHTS_HEADER_PREFIX: &str = "# weights=";
 
@@ -318,14 +318,17 @@ fn label(engine: &Engine, search: GameId, board: &Board, depth: Depth) -> (Optio
 }
 
 /// Traces midgame ProbCut attempts from game roots and labels each sampled
-/// `(board, depth)` with `s2` and `deep`.
+/// `(board, depth)` with verification and deep scores.
 #[cfg(feature = "trace")]
 pub(crate) fn trace(
     input: &Path,
     output: &Path,
     options: &MidgameTraceOptions,
 ) -> anyhow::Result<()> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    use probcut::midgame_trace::MAX_RECORDS_PER_DEPTH;
+    use rand::{SeedableRng, rngs::SmallRng};
 
     let root_boards = pick_midgame_roots(
         input,
@@ -339,21 +342,43 @@ pub(crate) fn trace(
     let engine =
         Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(options.threads.max(1))));
     let search = engine.open();
-    let mut traced: Vec<(usize, MidgameTraceRecord)> = Vec::new();
+    let mut samples = BTreeMap::<Depth, AttemptSample<(usize, usize, MidgameTraceRecord)>>::new();
+    let mut rng = SmallRng::seed_from_u64(0);
+    let mut sequence = 0;
     let level = Level::uniform(options.root_depth, options.root_depth);
     for (index, &(game, board)) in root_boards.iter().enumerate() {
         engine.reset(search);
         engine.search(search, &board, &SearchRunOptions::with_level(level));
-        traced.extend(
-            probcut::midgame_trace::take()
-                .into_iter()
-                .map(|r| (game, r)),
-        );
+        let batch = probcut::midgame_trace::take().map_err(|depth| {
+            probcut::midgame_trace::set_sampling(0, 0..=0);
+            anyhow::anyhow!(
+                "game {game} exceeded {MAX_RECORDS_PER_DEPTH} attempts at depth {depth}; increase --one-in"
+            )
+        })?;
+        for record in batch {
+            samples.entry(record.depth).or_default().add(
+                (sequence, game, record),
+                MAX_RECORDS_PER_DEPTH,
+                &mut rng,
+            );
+            sequence += 1;
+        }
         if index.is_multiple_of(50) {
             eprintln!("Traced {index}/{} roots", root_boards.len());
         }
     }
     probcut::midgame_trace::set_sampling(0, 0..=0);
+    let mut traced = Vec::new();
+    for (depth, sample) in samples {
+        if sample.seen > sample.records.len() {
+            eprintln!(
+                "depth {depth}: sampled {} of {} attempts across roots",
+                sample.records.len(),
+                sample.seen
+            );
+        }
+        traced.extend(sample.records);
+    }
     eprintln!(
         "Traced {} midgame ProbCut attempts from {} roots",
         traced.len(),
@@ -361,9 +386,10 @@ pub(crate) fn trace(
     );
 
     // Keep strictly midgame nodes where the deep target stays before game end.
-    traced.retain(|(_, r)| r.board.empty_count() > r.depth + 1 && r.board.has_legal_moves());
+    traced.retain(|(_, _, r)| r.board.empty_count() > r.depth + 1 && r.board.has_legal_moves());
 
-    let mut unique: Vec<(Board, Depth)> = traced.iter().map(|(_, r)| (r.board, r.depth)).collect();
+    let mut unique: Vec<(Board, Depth)> =
+        traced.iter().map(|(_, _, r)| (r.board, r.depth)).collect();
     unique.sort_unstable_by_key(|&(b, d)| (d, b.hash(), b.player().bits(), b.opponent().bits()));
     unique.dedup();
     let unique: Vec<(Board, Depth)> = unique
@@ -371,7 +397,8 @@ pub(crate) fn trace(
         .flat_map(|items| items.iter().take(options.max_per_depth).copied())
         .collect();
     let kept: HashSet<(Board, Depth)> = unique.iter().copied().collect();
-    traced.retain(|(_, r)| kept.contains(&(r.board, r.depth)));
+    traced.retain(|(_, _, r)| kept.contains(&(r.board, r.depth)));
+    traced.sort_unstable_by_key(|&(sequence, ..)| sequence);
 
     type LabelMap = HashMap<(Board, Depth), (Option<Score>, Score)>;
     let eval = engine.eval().clone();
@@ -406,7 +433,7 @@ pub(crate) fn trace(
 
     let mut writer = MidgameTraceCsvWriter::create(output)?;
     let mut mismatches = 0;
-    for (game, record) in &traced {
+    for (_, game, record) in &traced {
         let (verify, deep) = labels[&(record.board, record.depth)];
         let score = verify.unwrap_or(record.static_eval);
         let ply = INITIAL_EMPTY_COUNT - record.board.empty_count() as usize;
