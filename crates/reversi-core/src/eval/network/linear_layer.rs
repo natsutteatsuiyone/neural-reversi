@@ -1056,6 +1056,31 @@ impl<
         }
     }
 
+    /// Returns the base pointer to the packed `i8` weight matrix.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn weights_ptr(&self) -> *const i8 {
+        self.weights.0.as_ptr().cast::<i8>()
+    }
+
+    /// Returns the base pointer to the `i32` bias vector.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    pub(super) fn biases_ptr(&self) -> *const i32 {
+        self.biases.as_ptr()
+    }
+
+    /// Returns the base pointer to the `SDOT`-adjusted `i32` bias vector.
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        any(test, not(target_feature = "i8mm"))
+    ))]
+    #[inline(always)]
+    pub(super) fn biases_sdot_ptr(&self) -> *const i32 {
+        self.biases_sdot.as_ptr()
+    }
+
     /// Computes a 64->16 ARM NEON+I8MM forward pass directly from four `uint8x16_t`
     /// input registers, returning the 16 `i32` outputs in four `int32x4_t` registers.
     ///
@@ -1067,35 +1092,27 @@ impl<
     pub(super) fn forward_neon_i8mm_16_regs(
         &self,
         input: [std::arch::aarch64::uint8x16_t; 4],
+        weights_base: *const i8,
+        bias_ptr: *const i32,
     ) -> [std::arch::aarch64::int32x4_t; 4] {
         use std::arch::aarch64::*;
 
         const { assert!(INPUT_DIMS == 64 && OUTPUT_DIMS == 16) };
 
         unsafe {
-            let weights_base = self.weights.0.as_ptr().cast::<i8>();
-            let bias_ptr = self.biases.as_ptr();
-
-            let mut p0 = [
-                vld1q_s32(bias_ptr),
-                vld1q_s32(bias_ptr.add(4)),
-                vld1q_s32(bias_ptr.add(8)),
-                vld1q_s32(bias_ptr.add(12)),
-            ];
+            let b = vld1q_s32_x4(bias_ptr);
+            let mut p0 = [b.0, b.1, b.2, b.3];
             let mut p1 = [vdupq_n_s32(0); 4];
             let mut p2 = [vdupq_n_s32(0); 4];
             let mut p3 = [vdupq_n_s32(0); 4];
 
             macro_rules! accum_chunk {
                 ($col:expr, $acc:ident, $inp:expr, $lane:literal) => {{
-                    let w0 = vld1q_s8($col);
-                    let w1 = vld1q_s8($col.add(16));
-                    let w2 = vld1q_s8($col.add(32));
-                    let w3 = vld1q_s8($col.add(48));
-                    $acc[0] = vsudotq_laneq_s32::<$lane>($acc[0], w0, $inp);
-                    $acc[1] = vsudotq_laneq_s32::<$lane>($acc[1], w1, $inp);
-                    $acc[2] = vsudotq_laneq_s32::<$lane>($acc[2], w2, $inp);
-                    $acc[3] = vsudotq_laneq_s32::<$lane>($acc[3], w3, $inp);
+                    let w = vld1q_s8_x4($col);
+                    $acc[0] = vsudotq_laneq_s32::<$lane>($acc[0], w.0, $inp);
+                    $acc[1] = vsudotq_laneq_s32::<$lane>($acc[1], w.1, $inp);
+                    $acc[2] = vsudotq_laneq_s32::<$lane>($acc[2], w.2, $inp);
+                    $acc[3] = vsudotq_laneq_s32::<$lane>($acc[3], w.3, $inp);
                 }};
             }
 
@@ -1125,6 +1142,7 @@ impl<
         &self,
         in0: std::arch::aarch64::uint8x16_t,
         in1: std::arch::aarch64::uint8x16_t,
+        bias_ptr: *const i32,
     ) -> [std::arch::aarch64::int32x4_t; 8] {
         use std::arch::aarch64::*;
 
@@ -1132,18 +1150,10 @@ impl<
 
         unsafe {
             let weights_base = self.weights.0.as_ptr().cast::<i8>();
-            let bias_ptr = self.biases.as_ptr();
 
-            let mut p0 = [
-                vld1q_s32(bias_ptr),
-                vld1q_s32(bias_ptr.add(4)),
-                vld1q_s32(bias_ptr.add(8)),
-                vld1q_s32(bias_ptr.add(12)),
-                vld1q_s32(bias_ptr.add(16)),
-                vld1q_s32(bias_ptr.add(20)),
-                vld1q_s32(bias_ptr.add(24)),
-                vld1q_s32(bias_ptr.add(28)),
-            ];
+            let b0 = vld1q_s32_x4(bias_ptr);
+            let b1 = vld1q_s32_x4(bias_ptr.add(16));
+            let mut p0 = [b0.0, b0.1, b0.2, b0.3, b1.0, b1.1, b1.2, b1.3];
             let mut p1 = [vdupq_n_s32(0); 8];
 
             macro_rules! accum_chunk {
@@ -1155,14 +1165,16 @@ impl<
                 }};
             }
 
-            accum_chunk!(weights_base, p0, in0, 0);
-            accum_chunk!(weights_base.add(128), p1, in0, 1);
-            accum_chunk!(weights_base.add(256), p0, in0, 2);
-            accum_chunk!(weights_base.add(384), p1, in0, 3);
+            // Accumulate `in1` (`a1_relu`) first: it finishes before `in0` (`a1_sqr`),
+            // which waits on `vqdmulhq_s16`, so `L2` can start ~3-4 cycles earlier.
             accum_chunk!(weights_base.add(512), p0, in1, 0);
             accum_chunk!(weights_base.add(640), p1, in1, 1);
             accum_chunk!(weights_base.add(768), p0, in1, 2);
             accum_chunk!(weights_base.add(896), p1, in1, 3);
+            accum_chunk!(weights_base, p0, in0, 0);
+            accum_chunk!(weights_base.add(128), p1, in0, 1);
+            accum_chunk!(weights_base.add(256), p0, in0, 2);
+            accum_chunk!(weights_base.add(384), p1, in0, 3);
 
             [
                 vaddq_s32(p0[0], p1[0]),
@@ -1189,36 +1201,29 @@ impl<
     pub(super) fn forward_neon_dotprod_16_regs(
         &self,
         input: [std::arch::aarch64::uint8x16_t; 4],
+        weights_base: *const i8,
+        bias_ptr: *const i32,
     ) -> [std::arch::aarch64::int32x4_t; 4] {
         use std::arch::aarch64::*;
 
         const { assert!(INPUT_DIMS == 64 && OUTPUT_DIMS == 16) };
 
         unsafe {
-            let weights_base = self.weights.0.as_ptr().cast::<i8>();
-            let bias_ptr = self.biases_sdot.as_ptr();
             let sign_bit = vdupq_n_u8(0x80);
 
-            let mut p0 = [
-                vld1q_s32(bias_ptr),
-                vld1q_s32(bias_ptr.add(4)),
-                vld1q_s32(bias_ptr.add(8)),
-                vld1q_s32(bias_ptr.add(12)),
-            ];
+            let b = vld1q_s32_x4(bias_ptr);
+            let mut p0 = [b.0, b.1, b.2, b.3];
             let mut p1 = [vdupq_n_s32(0); 4];
             let mut p2 = [vdupq_n_s32(0); 4];
             let mut p3 = [vdupq_n_s32(0); 4];
 
             macro_rules! accum_chunk {
                 ($col:expr, $acc:ident, $inp:expr, $lane:literal) => {{
-                    let w0 = vld1q_s8($col);
-                    let w1 = vld1q_s8($col.add(16));
-                    let w2 = vld1q_s8($col.add(32));
-                    let w3 = vld1q_s8($col.add(48));
-                    $acc[0] = vdotq_laneq_s32::<$lane>($acc[0], w0, $inp);
-                    $acc[1] = vdotq_laneq_s32::<$lane>($acc[1], w1, $inp);
-                    $acc[2] = vdotq_laneq_s32::<$lane>($acc[2], w2, $inp);
-                    $acc[3] = vdotq_laneq_s32::<$lane>($acc[3], w3, $inp);
+                    let w = vld1q_s8_x4($col);
+                    $acc[0] = vdotq_laneq_s32::<$lane>($acc[0], w.0, $inp);
+                    $acc[1] = vdotq_laneq_s32::<$lane>($acc[1], w.1, $inp);
+                    $acc[2] = vdotq_laneq_s32::<$lane>($acc[2], w.2, $inp);
+                    $acc[3] = vdotq_laneq_s32::<$lane>($acc[3], w.3, $inp);
                 }};
             }
 
@@ -1253,6 +1258,7 @@ impl<
         &self,
         in0: std::arch::aarch64::uint8x16_t,
         in1: std::arch::aarch64::uint8x16_t,
+        bias_ptr: *const i32,
     ) -> [std::arch::aarch64::int32x4_t; 8] {
         use std::arch::aarch64::*;
 
@@ -1260,21 +1266,13 @@ impl<
 
         unsafe {
             let weights_base = self.weights.0.as_ptr().cast::<i8>();
-            let bias_ptr = self.biases_sdot.as_ptr();
             let sign_bit = vdupq_n_u8(0x80);
             let in0_s8 = vreinterpretq_s8_u8(veorq_u8(in0, sign_bit));
             let in1_s8 = vreinterpretq_s8_u8(veorq_u8(in1, sign_bit));
 
-            let mut p0 = [
-                vld1q_s32(bias_ptr),
-                vld1q_s32(bias_ptr.add(4)),
-                vld1q_s32(bias_ptr.add(8)),
-                vld1q_s32(bias_ptr.add(12)),
-                vld1q_s32(bias_ptr.add(16)),
-                vld1q_s32(bias_ptr.add(20)),
-                vld1q_s32(bias_ptr.add(24)),
-                vld1q_s32(bias_ptr.add(28)),
-            ];
+            let b0 = vld1q_s32_x4(bias_ptr);
+            let b1 = vld1q_s32_x4(bias_ptr.add(16));
+            let mut p0 = [b0.0, b0.1, b0.2, b0.3, b1.0, b1.1, b1.2, b1.3];
             let mut p1 = [vdupq_n_s32(0); 8];
 
             macro_rules! accum_chunk {
@@ -1286,14 +1284,16 @@ impl<
                 }};
             }
 
-            accum_chunk!(weights_base, p0, in0_s8, 0);
-            accum_chunk!(weights_base.add(128), p1, in0_s8, 1);
-            accum_chunk!(weights_base.add(256), p0, in0_s8, 2);
-            accum_chunk!(weights_base.add(384), p1, in0_s8, 3);
+            // Accumulate `in1_s8` (`a1_relu`) first so `L2` starts before `a1_sqr`
+            // finishes its `vqdmulhq_s16` + narrowing chain.
             accum_chunk!(weights_base.add(512), p0, in1_s8, 0);
             accum_chunk!(weights_base.add(640), p1, in1_s8, 1);
             accum_chunk!(weights_base.add(768), p0, in1_s8, 2);
             accum_chunk!(weights_base.add(896), p1, in1_s8, 3);
+            accum_chunk!(weights_base, p0, in0_s8, 0);
+            accum_chunk!(weights_base.add(128), p1, in0_s8, 1);
+            accum_chunk!(weights_base.add(256), p0, in0_s8, 2);
+            accum_chunk!(weights_base.add(384), p1, in0_s8, 3);
 
             [
                 vaddq_s32(p0[0], p1[0]),
@@ -1416,14 +1416,14 @@ impl<
                 }};
             }
 
-            accum_lane!(weights_base, in0_s32, 0);
-            accum_lane!(weights_base.add(128), in0_s32, 1);
-            accum_lane!(weights_base.add(256), in0_s32, 2);
-            accum_lane!(weights_base.add(384), in0_s32, 3);
             accum_lane!(weights_base.add(512), in1_s32, 0);
             accum_lane!(weights_base.add(640), in1_s32, 1);
             accum_lane!(weights_base.add(768), in1_s32, 2);
             accum_lane!(weights_base.add(896), in1_s32, 3);
+            accum_lane!(weights_base, in0_s32, 0);
+            accum_lane!(weights_base.add(128), in0_s32, 1);
+            accum_lane!(weights_base.add(256), in0_s32, 2);
+            accum_lane!(weights_base.add(384), in0_s32, 3);
 
             acc
         }

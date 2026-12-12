@@ -184,12 +184,10 @@ impl NetworkSmall {
             let w0 = vld1q_s16(w_ptr);
             let w1 = vld1q_s16(w_ptr.add(8));
 
-            let mut acc0 = vmull_s16(vget_low_s16(x0), vget_low_s16(w0));
-            let mut acc1 = vmull_high_s16(x0, w0);
-            acc0 = vmlal_s16(acc0, vget_low_s16(x1), vget_low_s16(w1));
-            acc1 = vmlal_high_s16(acc1, x1, w1);
+            let acc0 = vmlal_high_s16(vmull_s16(vget_low_s16(x0), vget_low_s16(w0)), x0, w0);
+            let acc1 = vmlal_high_s16(vmull_s16(vget_low_s16(x1), vget_low_s16(w1)), x1, w1);
 
-            let sum = vaddvq_s32(vaddq_s32(acc0, acc1));
+            let sum = vaddvq_s32(acc0).wrapping_add(vaddvq_s32(acc1));
             Self::finalize_score(sum, self.output_biases[ply_offset])
         }
     }

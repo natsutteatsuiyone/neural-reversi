@@ -217,22 +217,59 @@ impl LayerStack {
         }
     }
 
+    /// Materializes four layer base pointers in scratch GPRs in a single `asm!`
+    /// barrier without letting LLVM fold their constant offsets back into
+    /// `&LayerStack`, so the AArch64 load/store optimizer pairs adjacent 16-byte
+    /// loads into `ldp q, q` (whose signed scaled immediate is limited to
+    /// `[-1024, +1008]`).
+    ///
+    /// Called once at the entry of `forward_neon_*_regs` (omitting `pure` so it is
+    /// not hoisted above the feature transformer) so it introduces no scheduling
+    /// barriers between `L1`, `A1`, `L2`, `A2`, and `OutputLayer`.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    unsafe fn anchor_layer_ptrs(
+        mut l1_w: *const i8,
+        mut l1_b: *const i32,
+        mut l2_b: *const i32,
+        mut lo: *const FinalOutputLayer,
+    ) -> (*const i8, *const i32, *const i32, *const FinalOutputLayer) {
+        unsafe {
+            std::arch::asm!(
+                "/* {0} {1} {2} {3} */",
+                inout(reg) l1_w,
+                inout(reg) l1_b,
+                inout(reg) l2_b,
+                inout(reg) lo,
+                options(nostack, readonly),
+            );
+        }
+        (l1_w, l1_b, l2_b, lo)
+    }
+
     /// Fused register-resident NEON+I8MM layer stack forward pass.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon,dotprod,i8mm")]
-    #[inline]
+    #[inline(always)]
     pub(super) fn forward_neon_i8mm_regs(
         &self,
         l1_input: [std::arch::aarch64::uint8x16_t; 4],
     ) -> Score {
-        let l1 = self.l1.forward_neon_i8mm_16_regs(l1_input);
+        let (l1_w, l1_b, l2_b, lo) = unsafe {
+            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
+                self.l1.weights_ptr(),
+                self.l1.biases_ptr(),
+                self.l2.biases_ptr(),
+                &self.lo,
+            );
+            (l1_w, l1_b, l2_b, &*lo_ptr)
+        };
+        let l1 = self.l1.forward_neon_i8mm_16_regs(l1_input, l1_w, l1_b);
         let (a1_sqr, a1_relu) =
             sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
-        let l2 = self.l2.forward_neon_i8mm_32_regs(a1_sqr, a1_relu);
+        let l2 = self.l2.forward_neon_i8mm_32_regs(a1_sqr, a1_relu, l2_b);
         let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
-        let lo_raw = self
-            .lo
-            .forward_neon_i8mm_with_regs([a1_sqr, a1_relu], a2, l1_input);
+        let lo_raw = lo.forward_neon_i8mm_with_regs([a1_sqr, a1_relu], a2, l1_input);
         Self::finalize_score(lo_raw)
     }
 
@@ -243,19 +280,26 @@ impl LayerStack {
         any(test, not(target_feature = "i8mm"))
     ))]
     #[target_feature(enable = "neon,dotprod")]
-    #[inline]
+    #[inline(always)]
     pub(super) fn forward_neon_dotprod_regs(
         &self,
         l1_input: [std::arch::aarch64::uint8x16_t; 4],
     ) -> Score {
-        let l1 = self.l1.forward_neon_dotprod_16_regs(l1_input);
+        let (l1_w, l1_b, l2_b, lo) = unsafe {
+            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
+                self.l1.weights_ptr(),
+                self.l1.biases_sdot_ptr(),
+                self.l2.biases_sdot_ptr(),
+                &self.lo,
+            );
+            (l1_w, l1_b, l2_b, &*lo_ptr)
+        };
+        let l1 = self.l1.forward_neon_dotprod_16_regs(l1_input, l1_w, l1_b);
         let (a1_sqr, a1_relu) =
             sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
-        let l2 = self.l2.forward_neon_dotprod_32_regs(a1_sqr, a1_relu);
+        let l2 = self.l2.forward_neon_dotprod_32_regs(a1_sqr, a1_relu, l2_b);
         let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
-        let lo_raw = self
-            .lo
-            .forward_neon_dotprod_with_regs([a1_sqr, a1_relu], a2, l1_input);
+        let lo_raw = lo.forward_neon_dotprod_with_regs([a1_sqr, a1_relu], a2, l1_input);
         Self::finalize_score(lo_raw)
     }
 

@@ -9,7 +9,12 @@ use crate::eval::nrw1::NrwReader;
 use crate::util::align::Align64;
 
 /// Output layer with 16-bit weights for computing a single scalar output.
+#[repr(C)]
 pub struct OutputLayer<const INPUT_DIMS: usize> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    weights_lo: Align64<[u8; INPUT_DIMS]>,
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    weights_hi: Align64<[i8; INPUT_DIMS]>,
     bias: i32,
     #[cfg(all(
         target_arch = "aarch64",
@@ -19,10 +24,6 @@ pub struct OutputLayer<const INPUT_DIMS: usize> {
     bias_sdot: i32,
     #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "dotprod"))))]
     weights: Align64<[i16; INPUT_DIMS]>,
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    weights_lo: Align64<[u8; INPUT_DIMS]>,
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    weights_hi: Align64<[i8; INPUT_DIMS]>,
 }
 
 impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
@@ -225,46 +226,46 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         unsafe {
             let lo_ptr = self.weights_lo.0.as_ptr();
             let hi_ptr = self.weights_hi.0.as_ptr();
-            let xs = [
-                a1[0],
-                a1[1],
-                a2[0],
-                a2[1],
-                a2[2],
-                a2[3],
-                l1_input[0],
-                l1_input[1],
-                l1_input[2],
-                l1_input[3],
-            ];
 
-            let mut acc_lo0 = vdotq_u32(vdupq_n_u32(0), xs[0], vld1q_u8(lo_ptr));
-            let mut acc_lo1 = vdotq_u32(vdupq_n_u32(0), xs[1], vld1q_u8(lo_ptr.add(16)));
-            let mut acc_hi0 = vusdotq_s32(vdupq_n_s32(0), xs[0], vld1q_s8(hi_ptr));
-            let mut acc_hi1 = vusdotq_s32(vdupq_n_s32(0), xs[1], vld1q_s8(hi_ptr.add(16)));
+            // Accumulate already-ready skip inputs (`l1_input` and `a1`) first so
+            // out-of-order execution overlaps them with `L2`/`A2`, then consume
+            // `a2[2..4]` (`a2_relu`, ready ahead of `a2_sqr`) and finally `a2[0..2]`.
+            let wlo_in = vld1q_u8_x4(lo_ptr.add(96));
+            let whi_in = vld1q_s8_x4(hi_ptr.add(96));
+            let mut acc_lo0 = vdotq_u32(vdupq_n_u32(0), l1_input[0], wlo_in.0);
+            let mut acc_lo1 = vdotq_u32(vdupq_n_u32(0), l1_input[1], wlo_in.1);
+            let mut acc_hi0 = vusdotq_s32(vdupq_n_s32(0), l1_input[0], whi_in.0);
+            let mut acc_hi1 = vusdotq_s32(vdupq_n_s32(0), l1_input[1], whi_in.1);
 
-            macro_rules! pair_step {
-                ($idx:literal) => {{
-                    let wlo0 = vld1q_u8(lo_ptr.add($idx * 16));
-                    let wlo1 = vld1q_u8(lo_ptr.add(($idx + 1) * 16));
-                    let whi0 = vld1q_s8(hi_ptr.add($idx * 16));
-                    let whi1 = vld1q_s8(hi_ptr.add(($idx + 1) * 16));
-                    acc_lo0 = vdotq_u32(acc_lo0, xs[$idx], wlo0);
-                    acc_lo1 = vdotq_u32(acc_lo1, xs[$idx + 1], wlo1);
-                    acc_hi0 = vusdotq_s32(acc_hi0, xs[$idx], whi0);
-                    acc_hi1 = vusdotq_s32(acc_hi1, xs[$idx + 1], whi1);
-                }};
-            }
+            acc_lo0 = vdotq_u32(acc_lo0, l1_input[2], wlo_in.2);
+            acc_lo1 = vdotq_u32(acc_lo1, l1_input[3], wlo_in.3);
+            acc_hi0 = vusdotq_s32(acc_hi0, l1_input[2], whi_in.2);
+            acc_hi1 = vusdotq_s32(acc_hi1, l1_input[3], whi_in.3);
 
-            pair_step!(2);
-            pair_step!(4);
-            pair_step!(6);
-            pair_step!(8);
+            let wlo_a1 = vld1q_u8_x2(lo_ptr);
+            let whi_a1 = vld1q_s8_x2(hi_ptr);
+            acc_lo0 = vdotq_u32(acc_lo0, a1[0], wlo_a1.0);
+            acc_lo1 = vdotq_u32(acc_lo1, a1[1], wlo_a1.1);
+            acc_hi0 = vusdotq_s32(acc_hi0, a1[0], whi_a1.0);
+            acc_hi1 = vusdotq_s32(acc_hi1, a1[1], whi_a1.1);
 
-            let sum_lo = vreinterpretq_s32_u32(vaddq_u32(acc_lo0, acc_lo1));
-            let sum_hi = vaddq_s32(acc_hi0, acc_hi1);
-            let total = vaddq_s32(sum_lo, vshlq_n_s32::<8>(sum_hi));
-            self.bias.wrapping_add(vaddvq_s32(total))
+            let wlo_a2 = vld1q_u8_x4(lo_ptr.add(32));
+            let whi_a2 = vld1q_s8_x4(hi_ptr.add(32));
+            acc_lo0 = vdotq_u32(acc_lo0, a2[2], wlo_a2.2);
+            acc_lo1 = vdotq_u32(acc_lo1, a2[3], wlo_a2.3);
+            acc_hi0 = vusdotq_s32(acc_hi0, a2[2], whi_a2.2);
+            acc_hi1 = vusdotq_s32(acc_hi1, a2[3], whi_a2.3);
+
+            acc_lo0 = vdotq_u32(acc_lo0, a2[0], wlo_a2.0);
+            acc_lo1 = vdotq_u32(acc_lo1, a2[1], wlo_a2.1);
+            acc_hi0 = vusdotq_s32(acc_hi0, a2[0], whi_a2.0);
+            acc_hi1 = vusdotq_s32(acc_hi1, a2[1], whi_a2.1);
+
+            let sum_lo = vaddvq_u32(vaddq_u32(acc_lo0, acc_lo1)) as i32;
+            let sum_hi = vaddvq_s32(vaddq_s32(acc_hi0, acc_hi1));
+            self.bias
+                .wrapping_add(sum_lo)
+                .wrapping_add(sum_hi.wrapping_shl(8))
         }
     }
 
@@ -294,56 +295,49 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
             let lo_ptr = self.weights_lo.0.as_ptr();
             let hi_ptr = self.weights_hi.0.as_ptr();
             let sign_bit = vdupq_n_u8(0x80);
-            let xs = [
-                a1[0],
-                a1[1],
-                a2[0],
-                a2[1],
-                a2[2],
-                a2[3],
-                l1_input[0],
-                l1_input[1],
-                l1_input[2],
-                l1_input[3],
-            ];
 
-            let mut acc_lo0 = vdotq_u32(vdupq_n_u32(0), xs[0], vld1q_u8(lo_ptr));
-            let mut acc_lo1 = vdotq_u32(vdupq_n_u32(0), xs[1], vld1q_u8(lo_ptr.add(16)));
-            let mut acc_hi0 = vdotq_s32(
-                vdupq_n_s32(0),
-                vreinterpretq_s8_u8(veorq_u8(xs[0], sign_bit)),
-                vld1q_s8(hi_ptr),
-            );
-            let mut acc_hi1 = vdotq_s32(
-                vdupq_n_s32(0),
-                vreinterpretq_s8_u8(veorq_u8(xs[1], sign_bit)),
-                vld1q_s8(hi_ptr.add(16)),
-            );
-
-            macro_rules! pair_step {
-                ($idx:literal) => {{
-                    let wlo0 = vld1q_u8(lo_ptr.add($idx * 16));
-                    let wlo1 = vld1q_u8(lo_ptr.add(($idx + 1) * 16));
-                    let whi0 = vld1q_s8(hi_ptr.add($idx * 16));
-                    let whi1 = vld1q_s8(hi_ptr.add(($idx + 1) * 16));
-                    let s0 = vreinterpretq_s8_u8(veorq_u8(xs[$idx], sign_bit));
-                    let s1 = vreinterpretq_s8_u8(veorq_u8(xs[$idx + 1], sign_bit));
-                    acc_lo0 = vdotq_u32(acc_lo0, xs[$idx], wlo0);
-                    acc_lo1 = vdotq_u32(acc_lo1, xs[$idx + 1], wlo1);
-                    acc_hi0 = vdotq_s32(acc_hi0, s0, whi0);
-                    acc_hi1 = vdotq_s32(acc_hi1, s1, whi1);
-                }};
+            macro_rules! s8_of {
+                ($x:expr) => {
+                    vreinterpretq_s8_u8(veorq_u8($x, sign_bit))
+                };
             }
 
-            pair_step!(2);
-            pair_step!(4);
-            pair_step!(6);
-            pair_step!(8);
+            let wlo_in = vld1q_u8_x4(lo_ptr.add(96));
+            let whi_in = vld1q_s8_x4(hi_ptr.add(96));
+            let mut acc_lo0 = vdotq_u32(vdupq_n_u32(0), l1_input[0], wlo_in.0);
+            let mut acc_lo1 = vdotq_u32(vdupq_n_u32(0), l1_input[1], wlo_in.1);
+            let mut acc_hi0 = vdotq_s32(vdupq_n_s32(0), s8_of!(l1_input[0]), whi_in.0);
+            let mut acc_hi1 = vdotq_s32(vdupq_n_s32(0), s8_of!(l1_input[1]), whi_in.1);
 
-            let sum_lo = vreinterpretq_s32_u32(vaddq_u32(acc_lo0, acc_lo1));
-            let sum_hi = vaddq_s32(acc_hi0, acc_hi1);
-            let total = vaddq_s32(sum_lo, vshlq_n_s32::<8>(sum_hi));
-            self.bias_sdot.wrapping_add(vaddvq_s32(total))
+            acc_lo0 = vdotq_u32(acc_lo0, l1_input[2], wlo_in.2);
+            acc_lo1 = vdotq_u32(acc_lo1, l1_input[3], wlo_in.3);
+            acc_hi0 = vdotq_s32(acc_hi0, s8_of!(l1_input[2]), whi_in.2);
+            acc_hi1 = vdotq_s32(acc_hi1, s8_of!(l1_input[3]), whi_in.3);
+
+            let wlo_a1 = vld1q_u8_x2(lo_ptr);
+            let whi_a1 = vld1q_s8_x2(hi_ptr);
+            acc_lo0 = vdotq_u32(acc_lo0, a1[0], wlo_a1.0);
+            acc_lo1 = vdotq_u32(acc_lo1, a1[1], wlo_a1.1);
+            acc_hi0 = vdotq_s32(acc_hi0, s8_of!(a1[0]), whi_a1.0);
+            acc_hi1 = vdotq_s32(acc_hi1, s8_of!(a1[1]), whi_a1.1);
+
+            let wlo_a2 = vld1q_u8_x4(lo_ptr.add(32));
+            let whi_a2 = vld1q_s8_x4(hi_ptr.add(32));
+            acc_lo0 = vdotq_u32(acc_lo0, a2[2], wlo_a2.2);
+            acc_lo1 = vdotq_u32(acc_lo1, a2[3], wlo_a2.3);
+            acc_hi0 = vdotq_s32(acc_hi0, s8_of!(a2[2]), whi_a2.2);
+            acc_hi1 = vdotq_s32(acc_hi1, s8_of!(a2[3]), whi_a2.3);
+
+            acc_lo0 = vdotq_u32(acc_lo0, a2[0], wlo_a2.0);
+            acc_lo1 = vdotq_u32(acc_lo1, a2[1], wlo_a2.1);
+            acc_hi0 = vdotq_s32(acc_hi0, s8_of!(a2[0]), whi_a2.0);
+            acc_hi1 = vdotq_s32(acc_hi1, s8_of!(a2[1]), whi_a2.1);
+
+            let sum_lo = vaddvq_u32(vaddq_u32(acc_lo0, acc_lo1)) as i32;
+            let sum_hi = vaddvq_s32(vaddq_s32(acc_hi0, acc_hi1));
+            self.bias_sdot
+                .wrapping_add(sum_lo)
+                .wrapping_add(sum_hi.wrapping_shl(8))
         }
     }
 
