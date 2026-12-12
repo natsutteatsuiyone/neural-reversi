@@ -26,7 +26,7 @@ fn write_edge_cases(out: &mut impl Write) -> io::Result<()> {
         }
     }
     for x in 0..=u8::MAX {
-        writeln!(out, "unpack {x} {} {}", unpack_a2a7(x), unpack_h2h7(x))?;
+        writeln!(out, "unpack {x} {} {}", unpack_file_a(x), unpack_file_h(x))?;
     }
     Ok(())
 }

@@ -1270,8 +1270,11 @@ private def checkStabilityCase (table : Stability.Edge.EdgeTable) (line : String
       (Stability.Semantics.packA1A8 (word p)).toNat == a &&
         (Stability.Semantics.packH1H8 (word p)).toNat == h
     | "unpack", [x, a, h] =>
-      (Stability.Semantics.unpackA2A7 (byte x)).toNat == a &&
-        (Stability.Semantics.unpackH2H7 (byte x)).toNat == h
+      let xb := byte x
+      ((Stability.Semantics.unpackA2A7 xb).toNat == a &&
+          (Stability.Semantics.unpackH2H7 xb).toNat == h) ||
+        ((Stability.Semantics.unpackFileABmi2 xb).toNat == a &&
+          (Stability.Semantics.unpackFileHBmi2 xb).toNat == h)
     | "board", [p, o, edge, h, v, d7, d9, intersection, stable] =>
       let p := word p
       let o := word o

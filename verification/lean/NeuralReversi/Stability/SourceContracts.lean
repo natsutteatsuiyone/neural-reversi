@@ -66,7 +66,12 @@ def EdgePackingContract : Prop :=
   (∀ board, packA1A8Bmi2Word board = (packA1A8 board).setWidth 64 ∧
     packH1H8Bmi2Word board = (packH1H8 board).setWidth 64 ∧
     packA1A8 board = columnBits board 0 ∧ packH1H8 board = columnBits board 7) ∧
-  (∀ x, unpackA2A7Bmi2 x = unpackA2A7 x ∧ unpackH2H7Bmi2 x = unpackH2H7 x) ∧
+  (∀ x, unpackFileABmi2 x &&& fileAInner = unpackA2A7 x ∧
+    unpackFileHBmi2 x &&& fileHInner = unpackH2H7 x) ∧
+  (∀ x (r c : Fin 8), (unpackFileABmi2 x).getLsbD (8 * r.val + c.val) =
+    (decide (c.val = 0) && x.getLsbD r.val) ∧
+    (unpackFileHBmi2 x).getLsbD (8 * r.val + c.val) =
+    (decide (c.val = 7) && x.getLsbD r.val)) ∧
   (∀ x (r c : Fin 8), (unpackA2A7 x).getLsbD (8 * r.val + c.val) =
     (decide (c.val = 0 ∧ 0 < r.val ∧ r.val < 7) && x.getLsbD r.val) ∧
     (unpackH2H7 x).getLsbD (8 * r.val + c.val) =
@@ -75,7 +80,8 @@ def EdgePackingContract : Prop :=
 theorem edgePackingContract_proven : EdgePackingContract :=
   ⟨fun board => ⟨packA1A8Bmi2Word_eq board, packH1H8Bmi2Word_eq board,
       packA_eq_column board, packH_eq_column board⟩,
-    fun x => ⟨unpackA2A7Bmi2_eq_unpackA2A7 x, unpackH2H7Bmi2_eq_unpackH2H7 x⟩,
+    fun x => ⟨unpackFileABmi2_inner x, unpackFileHBmi2_inner x⟩,
+    fun x r c => ⟨unpackFileABmi2_bit x r c, unpackFileHBmi2_bit x r c⟩,
     fun x r c => ⟨unpackA_bit x r c, unpackH_bit x r c⟩⟩
 
 def FullLineContract : Prop :=

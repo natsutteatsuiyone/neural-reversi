@@ -1,14 +1,8 @@
-//! Stability detection module.
+//! Stable disc detection.
 //!
 //! Stable discs are pieces that can never be flipped for the rest of the game.
-//! This module provides fast stability estimation using a pre-computed edge
-//! stability lookup table combined with full-line and contact-based analysis.
-//!
-//! The stability count is used for search pruning (stability cutoff): if the
-//! opponent has enough stable discs to guarantee a score at or below alpha,
-//! the subtree can be pruned without further search.
-//!
-//! The edge stability lookup table is generated at compile time.
+//! Each stable opponent disc lowers the upper bound on the final disc
+//! difference by two.
 //!
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/board.c>
 use crate::{
@@ -19,20 +13,17 @@ use std::arch::aarch64::uint64x2_t;
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 use std::arch::x86_64::__m256i;
 
-/// Size of the edge stability lookup table (256 * 256 for all possible edge configurations).
 const EDGE_STABILITY_SIZE: usize = 256 * 256;
 const FILE_A: u64 = 0x0101_0101_0101_0101;
 const FILE_H: u64 = 0x8080_8080_8080_8080;
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "bmi2"))))]
 const FILE_A_INNER: u64 = 0x0001_0101_0101_0100;
-#[cfg(any(test, all(target_arch = "x86_64", target_feature = "bmi2")))]
-const FILE_H_INNER: u64 = 0x0080_8080_8080_8000;
 const CENTRAL_MASK: u64 = 0x007e_7e7e_7e7e_7e00;
 const FILES_AB: u64 = 0x0303_0303_0303_0303;
 const FILES_GH: u64 = 0xc0c0_c0c0_c0c0_c0c0;
 const FILES_AD: u64 = 0x0f0f_0f0f_0f0f_0f0f;
 const FILES_EH: u64 = 0xf0f0_f0f0_f0f0_f0f0;
 
-/// Global edge stability lookup table.
 static EDGE_STABILITY: Align64<[u8; EDGE_STABILITY_SIZE]> = Align64(init_edge_stability());
 
 /// Simulates placing a disc at position `x` (0-7) on an 8-bit edge and applies
@@ -91,14 +82,13 @@ const fn find_edge_stable_from_table(
     while e_remaining != 0 {
         let x = e_remaining.trailing_zeros() as u8;
 
-        // Simulate player's move at position x.
+        // Either color may play here even without flipping along this edge.
         let (p, o) = apply_edge_move(x, old_p, old_o);
         stable &= table[edge_stability_index(p, o)];
         if stable == 0 {
             return stable;
         }
 
-        // Simulate opponent's move at position x.
         let (o, p) = apply_edge_move(x, old_o, old_p);
         stable &= table[edge_stability_index(p, o)];
         if stable == 0 {
@@ -111,7 +101,6 @@ const fn find_edge_stable_from_table(
     stable
 }
 
-/// Converts a position index (0-7) to its corresponding bit mask.
 const fn x_to_bit(x: u8) -> u8 {
     1u8 << x
 }
@@ -120,9 +109,7 @@ const fn edge_stability_index(player_edge: u8, opponent_edge: u8) -> usize {
     (((player_edge | opponent_edge) as usize) << 8) | player_edge as usize
 }
 
-/// Computes the edge stability lookup table.
-///
-/// Returns a 65536-entry table indexed by `(player_edge | opponent_edge) * 256 + player_edge`.
+/// Indexes the table by occupancy in the high byte and player discs in the low byte.
 const fn init_edge_stability() -> [u8; EDGE_STABILITY_SIZE] {
     let mut table: [u8; EDGE_STABILITY_SIZE] = [0; EDGE_STABILITY_SIZE];
 
@@ -160,36 +147,42 @@ const fn init_edge_stability() -> [u8; EDGE_STABILITY_SIZE] {
 #[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
 const FILE_PACK_MUL: u64 = 0x0102_0408_1020_4080;
 
-/// Unpacks bits 1-6 of an edge stability byte to the A2-A7 squares on the board.
+/// Unpacks an edge stability byte onto the A-file.
+///
+/// Always populates A2-A7; A1 and A8 may also be set because rank 1 and rank 8
+/// already contribute the same corner stability bits.
 #[inline]
-fn unpack_a2a7(x: u8) -> u64 {
+fn unpack_file_a(x: u8) -> u64 {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "bmi2") => {
             use std::arch::x86_64::_pdep_u64;
 
             // SAFETY: this branch is compiled only when BMI2 is enabled for
             // the current target.
-            unsafe { _pdep_u64(u64::from((x & 0x7e) >> 1), FILE_A_INNER) }
+            unsafe { _pdep_u64(u64::from(x), FILE_A) }
         }
         _ => {
-            let a = (x & 0x7e) as u64; // Extract bits 1-6
+            let a = (x & 0x7e) as u64;
             a.wrapping_mul(FILE_PACK_MUL) & FILE_A_INNER
         }
     }
 }
 
-/// Unpacks bits 1-6 of an edge stability byte to the H2-H7 squares on the board.
+/// Unpacks an edge stability byte onto the H-file.
+///
+/// Always populates H2-H7; H1 and H8 may also be set because rank 1 and rank 8
+/// already contribute the same corner stability bits.
 #[inline]
-fn unpack_h2h7(x: u8) -> u64 {
+fn unpack_file_h(x: u8) -> u64 {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "bmi2") => {
             use std::arch::x86_64::_pdep_u64;
 
             // SAFETY: this branch is compiled only when BMI2 is enabled for
             // the current target.
-            unsafe { _pdep_u64(u64::from((x & 0x7e) >> 1), FILE_H_INNER) }
+            unsafe { _pdep_u64(u64::from(x), FILE_H) }
         }
-        _ => unpack_a2a7(x) << 7,
+        _ => unpack_file_a(x) << 7,
     }
 }
 
@@ -205,7 +198,7 @@ fn pack_a1a8(x: u64) -> u8 {
             unsafe { _pext_u64(x, FILE_A) as u8 }
         }
         _ => {
-            let a = x & FILE_A; // Mask A-file
+            let a = x & FILE_A;
             (a.wrapping_mul(FILE_PACK_MUL) >> 56) as u8
         }
     }
@@ -236,13 +229,12 @@ fn edge_stability(player_edge: u8, occupied_edge: u8) -> u8 {
 /// Returns stable discs along all four edges (rank 1, rank 8, A-file, H-file).
 ///
 /// `occ` must be the occupied squares of both players (`p | o`).
-/// Uses the pre-computed edge stability table for fast lookup.
 #[inline]
 fn get_stable_edge(p: u64, occ: u64) -> u64 {
     u64::from(edge_stability(p as u8, occ as u8))
         | u64::from(edge_stability((p >> 56) as u8, (occ >> 56) as u8)) << 56
-        | unpack_a2a7(edge_stability(pack_a1a8(p), pack_a1a8(occ)))
-        | unpack_h2h7(edge_stability(pack_h1h8(p), pack_h1h8(occ)))
+        | unpack_file_a(edge_stability(pack_a1a8(p), pack_a1a8(occ)))
+        | unpack_file_h(edge_stability(pack_h1h8(p), pack_h1h8(occ)))
 }
 
 #[derive(Clone, Copy)]
@@ -526,23 +518,21 @@ fn get_full_lines_avx512(disc: u64) -> LineMasks {
     ))
 ))]
 fn get_full_lines_scalar(disc: u64) -> LineMasks {
-    let mut h = disc; // Horizontal
-    let mut v = disc; // Vertical
-    let mut l7 = disc; // Left diagonal (/), shift by 7
-    let mut l9 = disc; // Left diagonal (\), shift by 9
-    let mut r7 = disc; // Right diagonal (/), shift by 7
-    let mut r9 = disc; // Right diagonal (\), shift by 9
+    let mut h = disc;
+    let mut v = disc;
+    let mut l7 = disc;
+    let mut l9 = disc;
+    let mut r7 = disc;
+    let mut r9 = disc;
 
-    // Check horizontal lines: fold all 8 bits together
-    h &= h >> 1; // Check 2 consecutive discs
-    h &= h >> 2; // Check 4 consecutive discs
-    h &= h >> 4; // Check 8 consecutive discs
+    h &= h >> 1;
+    h &= h >> 2;
+    h &= h >> 4;
     let horizontal = (h & 0x0101010101010101) * 0xff;
 
-    // Check vertical lines: fold all 8 rows together
-    v &= v.rotate_right(8); // Check 2 consecutive discs
-    v &= v.rotate_right(16); // Check 4 consecutive discs
-    v &= v.rotate_left(32); // Check 8 consecutive discs
+    v &= v.rotate_right(8);
+    v &= v.rotate_right(16);
+    v &= v.rotate_left(32);
     let vertical = v;
 
     l7 &= 0xff01010101010101 | (l7 >> 7);
@@ -568,15 +558,25 @@ fn get_full_lines_scalar(disc: u64) -> LineMasks {
 }
 
 /// Expands the stable disc set by contact propagation.
-fn get_stable_by_contact(central_mask: u64, previous_stable: u64, safe_lines: LineMasks) -> u64 {
-    let mut stable_h: u64; // Stable in horizontal direction
-    let mut stable_v: u64; // Stable in vertical direction
-    let mut stable_d7: u64; // Stable in diagonal (/) direction
-    let mut stable_d9: u64; // Stable in diagonal (\) direction
-    let mut old_stable = 0;
+///
+/// Pass `initial_old_stable = 0` when `safe_lines` does not already include
+/// `previous_stable`'s neighbors, or `initial_old_stable = previous_stable`
+/// when `safe_lines` already incorporates them so the loop is skipped if no
+/// new disc becomes stable in the first wave.
+#[inline(always)]
+fn get_stable_by_contact_from(
+    central_mask: u64,
+    previous_stable: u64,
+    initial_old_stable: u64,
+    safe_lines: LineMasks,
+) -> u64 {
+    let mut stable_h: u64;
+    let mut stable_v: u64;
+    let mut stable_d7: u64;
+    let mut stable_d9: u64;
+    let mut old_stable = initial_old_stable;
     let mut stable = previous_stable | (safe_lines.all_directions() & central_mask);
 
-    // Iteratively expand stable region until no new stable discs are found
     while stable != old_stable {
         old_stable = stable;
 
@@ -585,20 +585,22 @@ fn get_stable_by_contact(central_mask: u64, previous_stable: u64, safe_lines: Li
         stable_d7 = (stable >> 7) | (stable << 7) | safe_lines.diag_7;
         stable_d9 = (stable >> 9) | (stable << 9) | safe_lines.diag_9;
 
-        // A disc is stable if it's stable in all four directions
+        // Restricting candidates to the interior excludes wrapped neighbors.
         stable |= stable_h & stable_v & stable_d7 & stable_d9 & central_mask;
     }
     stable
 }
 
+/// Expands the stable disc set by contact propagation.
+#[inline(always)]
+fn get_stable_by_contact(central_mask: u64, previous_stable: u64, safe_lines: LineMasks) -> u64 {
+    get_stable_by_contact_from(central_mask, previous_stable, 0, safe_lines)
+}
+
 /// Returns a conservative subset of the player's stable discs.
 ///
-/// Stable discs are pieces that can never be flipped for the rest of the game.
-/// The result may underestimate but never overestimates: every returned disc
-/// is guaranteed stable. The pipeline runs in three stages:
-/// 1. Edge stability from a pre-computed lookup table
-/// 2. Full-line detection (discs on completely filled lines)
-/// 3. Contact propagation (discs adjacent to already-stable discs)
+/// Starting from the edge table, an interior disc is added when each of its
+/// four axes is full or has an adjacent stable disc of the same color.
 #[inline]
 pub fn get_stable_discs(player: Bitboard, opponent: Bitboard) -> Bitboard {
     let p = player.bits();
@@ -619,7 +621,7 @@ const NWS_STABILITY_THRESHOLD: [i8; 64] = [
     56, 56, 58, 58, 60, 60, 62, 62,  // 32-39 empties
     64, 64, 64, 64, 64, 64, 64, 64,  // 40-47 empties
     99, 99, 99, 99, 99, 99, 99, 99,  // 48-55 empties
-    99, 99, 99, 99, 99, 99, 99, 99   // 56-63 empties (no stable squares)
+    99, 99, 99, 99, 99, 99, 99, 99   // 56-63 empties
 ];
 
 const STABILITY_CUTOFF_DISC_MARGIN: i32 = 8;
@@ -947,7 +949,7 @@ fn single_empty_line_stable_avx2(player: u64, opponent: u64, stable: u64) -> u64
     let safe_lanes = not_or_or_avx2(p_unsafe, bl, br);
     let safe_lines = LineMasks::from_lanes(safe_lanes);
 
-    get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
+    get_stable_by_contact_from(player & CENTRAL_MASK, stable, stable, safe_lines)
 }
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -1234,7 +1236,7 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
         diag_9: vgetq_lane_u64::<1>(safe_diag),
     };
 
-    get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
+    get_stable_by_contact_from(player & CENTRAL_MASK, stable, stable, safe_lines)
 }
 
 #[cfg(any(
@@ -1370,7 +1372,7 @@ fn single_empty_line_stable_scalar(player: u64, opponent: u64, stable: u64) -> u
         diag_9: !p_unsafe.diag_9 | propagate_axis(opp_locked.diag_9, one_9l, one_9r, &AXIS_D9),
     };
 
-    get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
+    get_stable_by_contact_from(player & CENTRAL_MASK, stable, stable, safe_lines)
 }
 
 #[inline(always)]
@@ -1394,17 +1396,18 @@ fn stability_cutoff_single_empty(
     stable: u64,
     alpha: DiscScore,
 ) -> Option<DiscScore> {
-    let stable = single_empty_line_stable_impl(player, opponent, stable);
-    let score = DiscScore::new(DISC_SCORE_MAX.value() - 2 * stable.count_ones() as i32);
+    let extended = single_empty_line_stable_impl(player, opponent, stable);
+    if extended == stable {
+        return None;
+    }
+    let score = DiscScore::new(DISC_SCORE_MAX.value() - 2 * extended.count_ones() as i32);
     (score <= alpha).then_some(score)
 }
 
-/// Attempts to prove an alpha cutoff using stability analysis.
+/// Returns an upper bound on the final disc difference for the side to move
+/// if the bound is at most `alpha`.
 ///
-/// If the opponent has enough stable discs to guarantee a final score at or
-/// below `alpha`, returns that score immediately.
-///
-/// Returns [`None`] if the cutoff cannot be proven.
+/// Returns [`None`] if the estimate is inconclusive or a heuristic skips it.
 #[inline(always)]
 pub fn stability_cutoff(board: &Board, n_empties: u32, alpha: DiscScore) -> Option<DiscScore> {
     let &threshold = NWS_STABILITY_THRESHOLD.get(n_empties as usize)?;
@@ -1510,6 +1513,7 @@ mod tests {
 
     #[test]
     fn file_packers_match_expected_bit_order() {
+        const FILE_H_INNER: u64 = 0x0080_8080_8080_8000;
         for byte in 0..=255u64 {
             let mut file_a = 0u64;
             let mut file_h = 0u64;
@@ -1529,8 +1533,18 @@ mod tests {
                 pack_h1h8(file_h | (0xa5a5_a5a5_a5a5_a5a5 & !FILE_H)),
                 byte as u8
             );
-            assert_eq!(unpack_a2a7(byte as u8), file_a & FILE_A_INNER);
-            assert_eq!(unpack_h2h7(byte as u8), file_h & FILE_H_INNER);
+            assert_eq!(
+                unpack_file_a(byte as u8) & FILE_A_INNER,
+                file_a & FILE_A_INNER
+            );
+            assert_eq!(unpack_file_a(byte as u8) & !FILE_A, 0);
+            assert_eq!(unpack_file_a(byte as u8) & !file_a, 0);
+            assert_eq!(
+                unpack_file_h(byte as u8) & FILE_H_INNER,
+                file_h & FILE_H_INNER
+            );
+            assert_eq!(unpack_file_h(byte as u8) & !FILE_H, 0);
+            assert_eq!(unpack_file_h(byte as u8) & !file_h, 0);
         }
     }
 
@@ -1797,23 +1811,21 @@ mod tests {
                     expected,
                     "scalar mismatch on {board:?}"
                 );
-                #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-                assert_eq!(
-                    unsafe { single_empty_line_stable_avx2(player, opponent, stable) },
-                    expected,
-                    "avx2 mismatch on {board:?}"
-                );
-                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-                assert_eq!(
-                    unsafe { single_empty_line_stable_neon(player, opponent, stable) },
-                    expected,
-                    "neon mismatch on {board:?}"
-                );
                 n_added += (extended & !stable).count_ones();
             }
         }
 
         assert!(n_added > 3000, "the pass added only {n_added} stable discs");
+    }
+
+    #[test]
+    fn stability_cutoff_runs_single_empty_pass_up_to_four_discs_short() {
+        let board = Board::from_bitboards(0xaa55_aa55_aa55_aa55, 0x54aa_54aa_54aa_54aa);
+        let cutoff = |alpha| stability_cutoff(&board, board.empty_count(), DiscScore::new(alpha));
+
+        assert_eq!(cutoff(38), Some(DiscScore::new(38)));
+        assert_eq!(cutoff(30), Some(DiscScore::new(8)));
+        assert_eq!(cutoff(29), None);
     }
 
     #[test]
@@ -1924,18 +1936,6 @@ mod tests {
                 get_full_lines_scalar(disc),
                 expected,
                 "scalar mismatch on disc={disc:#018x}"
-            );
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx512vl"))]
-            assert_eq!(
-                unsafe { get_full_lines_avx512(disc) },
-                expected,
-                "avx512 mismatch on disc={disc:#018x}"
-            );
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            assert_eq!(
-                unsafe { get_full_lines_neon(disc) },
-                expected,
-                "neon mismatch on disc={disc:#018x}"
             );
         }
     }

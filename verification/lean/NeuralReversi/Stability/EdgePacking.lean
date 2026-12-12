@@ -250,11 +250,11 @@ def packH1H8Bmi2Word (x : Word) : Word := pext64 x fileH
 def packA1A8Bmi2 (x : Word) : Byte := (packA1A8Bmi2Word x).setWidth 8
 def packH1H8Bmi2 (x : Word) : Byte := (packH1H8Bmi2Word x).setWidth 8
 
-def unpackA2A7Bmi2 (x : Byte) : Word :=
-  pdep64 (((x &&& 0x7e) >>> 1).setWidth 64) fileAInner
+def unpackFileABmi2 (x : Byte) : Word :=
+  pdep64 (x.setWidth 64) fileA
 
-def unpackH2H7Bmi2 (x : Byte) : Word :=
-  pdep64 (((x &&& 0x7e) >>> 1).setWidth 64) fileHInner
+def unpackFileHBmi2 (x : Byte) : Word :=
+  pdep64 (x.setWidth 64) fileH
 
 theorem pextAux_and_mask (src mask : Word) (rem k : Nat) (acc : Word) :
     pextAux src mask rem k acc = pextAux (src &&& mask) mask rem k acc := by
@@ -335,8 +335,6 @@ private theorem pextList_getLsbD (src : Word) (bits : List Nat) (k : Nat) (acc :
 
 private theorem maskBits_fileA : maskBits fileA 64 = [0, 8, 16, 24, 32, 40, 48, 56] := by decide +kernel
 private theorem maskBits_fileH : maskBits fileH 64 = [7, 15, 23, 31, 39, 47, 55, 63] := by decide +kernel
-private theorem maskBits_fileAInner : maskBits fileAInner 64 = [8, 16, 24, 32, 40, 48] := by decide +kernel
-private theorem maskBits_fileHInner : maskBits fileHInner 64 = [15, 23, 31, 39, 47, 55] := by decide +kernel
 
 theorem packA1A8Bmi2Word_eq (x : Word) :
     packA1A8Bmi2Word x = (packA1A8 x).setWidth 64 := by
@@ -399,39 +397,124 @@ private theorem pdepAux_eq_pdepList (src mask : Word) (rem k : Nat) (acc : Word)
     · simp only [pdepList]; exact ih _ _
     · exact ih _ _
 
-private theorem pdep_shift_bit (x : Byte) (k : Fin 6) :
-    (((x &&& 0x7e) >>> 1).setWidth 64).getLsbD k.val = x.getLsbD (k.val + 1) := by
-  rw [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_and]
-  have hk64 : k.val < 64 := by omega
-  have hbit : ∀ j : Fin 6, (0x7e : Byte).getLsbD (j.val + 1) = true := by decide +kernel
-  have hadd : 1 + k.val = k.val + 1 := Nat.add_comm 1 k.val
-  rw [hadd, hbit k]
-  simp [hk64]
+private theorem pdep_step_getLsbD (src : Word) (bit k : Nat) (acc : Word) (i : Nat) (hi : i < 64) :
+    (if src.getLsbD k then acc ||| (1#64 <<< bit) else acc).getLsbD i =
+      (acc.getLsbD i || (decide (i = bit) && src.getLsbD k)) := by
+  cases src.getLsbD k with
+  | false => simp
+  | true =>
+    simp only [↓reduceIte, Bool.and_true, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, hi,
+      decide_true, Bool.true_and]
+    by_cases heq : i = bit
+    · subst heq; simp
+    · by_cases hlt : i < bit
+      · simp [hlt, heq]
+      · have hne : i - bit ≠ 0 := by omega
+        simp [hlt, heq, BitVec.getLsbD_one, hne]
 
-theorem unpackA2A7Bmi2_eq_unpackA2A7 (x : Byte) :
-    unpackA2A7Bmi2 x = unpackA2A7 x := by
-  rw [unpackA_eq_spec]
-  unfold unpackA2A7Bmi2 pdep64
-  rw [pdepAux_eq_pdepList, maskBits_fileAInner]
-  simp only [pdepList, pdep_shift_bit x ⟨0, by decide⟩, pdep_shift_bit x ⟨1, by decide⟩,
-    pdep_shift_bit x ⟨2, by decide⟩, pdep_shift_bit x ⟨3, by decide⟩,
-    pdep_shift_bit x ⟨4, by decide⟩, pdep_shift_bit x ⟨5, by decide⟩, unpackASpec]
+private theorem pdepList_getLsbD (src : Word) (bits : List Nat) (k : Nat) (acc : Word)
+    (i : Nat) (hi : i < 64) :
+    (pdepList src bits k acc).getLsbD i =
+      (acc.getLsbD i || (pdepList src bits k 0).getLsbD i) := by
+  induction bits generalizing k acc with
+  | nil => simp [pdepList]
+  | cons bit rest ih =>
+    rw [pdepList, pdepList, ih, ih (acc := if src.getLsbD k then 0 ||| (1#64 <<< bit) else 0)]
+    rw [pdep_step_getLsbD src bit k acc i hi, pdep_step_getLsbD src bit k 0 i hi]
+    simp [Bool.or_assoc]
+
+private theorem pdepList_cons_getLsbD (src : Word) (bit : Nat) (rest : List Nat) (k : Nat) (acc : Word)
+    (i : Nat) (hi : i < 64) :
+    (pdepList src (bit :: rest) k acc).getLsbD i =
+      ((acc.getLsbD i || (decide (i = bit) && src.getLsbD k)) ||
+        (pdepList src rest (k + 1) 0).getLsbD i) := by
+  rw [pdepList, pdepList_getLsbD _ _ _ _ _ hi, pdep_step_getLsbD src bit k acc i hi]
+
+private theorem pdepList_nil_getLsbD (src : Word) (k : Nat) (acc : Word) (i : Nat) :
+    (pdepList src [] k acc).getLsbD i = acc.getLsbD i := rfl
+
+theorem unpackFileABmi2_bit (x : Byte) (r c : Fin 8) :
+    (unpackFileABmi2 x).getLsbD (8 * r.val + c.val) =
+      (decide (c.val = 0) && x.getLsbD r.val) := by
+  have hi : 8 * r.val + c.val < 64 := by omega
+  unfold unpackFileABmi2 pdep64
+  rw [pdepAux_eq_pdepList, maskBits_fileA]
+  simp only [pdepList_cons_getLsbD _ _ _ _ _ _ hi, pdepList_nil_getLsbD, BitVec.getLsbD_zero,
+    BitVec.getLsbD_setWidth, show (0 : Nat) < 64 by decide, show (1 : Nat) < 64 by decide,
+    show (2 : Nat) < 64 by decide, show (3 : Nat) < 64 by decide,
+    show (4 : Nat) < 64 by decide, show (5 : Nat) < 64 by decide,
+    show (6 : Nat) < 64 by decide, show (7 : Nat) < 64 by decide,
+    decide_true, Bool.true_and, Bool.false_or, Bool.or_false]
+  rcases r with ⟨r, hr⟩
+  rcases c with ⟨c, hc⟩
+  by_cases hc0 : c = 0
+  · subst hc0
+    match r with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => simp
+    | _ + 8 => omega
+  · simp [hc0]
+    refine ⟨fun h => by omega, fun h => by omega, fun h => by omega, fun h => by omega,
+      fun h => by omega, fun h => by omega, fun h => by omega⟩
+
+theorem unpackFileHBmi2_bit (x : Byte) (r c : Fin 8) :
+    (unpackFileHBmi2 x).getLsbD (8 * r.val + c.val) =
+      (decide (c.val = 7) && x.getLsbD r.val) := by
+  have hi : 8 * r.val + c.val < 64 := by omega
+  unfold unpackFileHBmi2 pdep64
+  rw [pdepAux_eq_pdepList, maskBits_fileH]
+  simp only [pdepList_cons_getLsbD _ _ _ _ _ _ hi, pdepList_nil_getLsbD, BitVec.getLsbD_zero,
+    BitVec.getLsbD_setWidth, show (0 : Nat) < 64 by decide, show (1 : Nat) < 64 by decide,
+    show (2 : Nat) < 64 by decide, show (3 : Nat) < 64 by decide,
+    show (4 : Nat) < 64 by decide, show (5 : Nat) < 64 by decide,
+    show (6 : Nat) < 64 by decide, show (7 : Nat) < 64 by decide,
+    decide_true, Bool.true_and, Bool.false_or, Bool.or_false]
+  rcases r with ⟨r, hr⟩
+  rcases c with ⟨c, hc⟩
+  by_cases hc7 : c = 7
+  · subst hc7
+    match r with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => simp
+    | _ + 8 => omega
+  · simp [hc7]
+    refine ⟨fun h => by omega, fun h => by omega, fun h => by omega, fun h => by omega,
+      fun h => by omega, fun h => by omega, fun h => by omega, fun h => by omega⟩
+
+private theorem fileAInner_bit : ∀ r c : Fin 8,
+    fileAInner.getLsbD (8 * r.val + c.val) = decide (c.val = 0 ∧ 0 < r.val ∧ r.val < 7) := by
+  decide +kernel
+
+private theorem fileHInner_bit : ∀ r c : Fin 8,
+    fileHInner.getLsbD (8 * r.val + c.val) = decide (c.val = 7 ∧ 0 < r.val ∧ r.val < 7) := by
+  decide +kernel
+
+theorem unpackFileABmi2_inner (x : Byte) :
+    unpackFileABmi2 x &&& fileAInner = unpackA2A7 x := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
-  cases x.getLsbD 1 <;> cases x.getLsbD 2 <;> cases x.getLsbD 3 <;>
-    cases x.getLsbD 4 <;> cases x.getLsbD 5 <;> cases x.getLsbD 6 <;> simp
+  have hrc : i = 8 * (i / 8) + (i % 8) := by omega
+  let r : Fin 8 := ⟨i / 8, by omega⟩
+  let c : Fin 8 := ⟨i % 8, by omega⟩
+  change (unpackFileABmi2 x &&& fileAInner).getLsbD i = (unpackA2A7 x).getLsbD i
+  rw [hrc]
+  change (unpackFileABmi2 x &&& fileAInner).getLsbD (8 * r.val + c.val) =
+    (unpackA2A7 x).getLsbD (8 * r.val + c.val)
+  rw [BitVec.getLsbD_and, unpackFileABmi2_bit, fileAInner_bit, unpackA_bit]
+  by_cases hc0 : c.val = 0 <;> by_cases hr0 : 0 < r.val <;> by_cases hr7 : r.val < 7 <;>
+    simp [hc0, hr0, hr7]
 
-theorem unpackH2H7Bmi2_eq_unpackH2H7 (x : Byte) :
-    unpackH2H7Bmi2 x = unpackH2H7 x := by
-  rw [unpackH_eq_spec]
-  unfold unpackH2H7Bmi2 pdep64
-  rw [pdepAux_eq_pdepList, maskBits_fileHInner]
-  simp only [pdepList, pdep_shift_bit x ⟨0, by decide⟩, pdep_shift_bit x ⟨1, by decide⟩,
-    pdep_shift_bit x ⟨2, by decide⟩, pdep_shift_bit x ⟨3, by decide⟩,
-    pdep_shift_bit x ⟨4, by decide⟩, pdep_shift_bit x ⟨5, by decide⟩, unpackHSpec]
+theorem unpackFileHBmi2_inner (x : Byte) :
+    unpackFileHBmi2 x &&& fileHInner = unpackH2H7 x := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
-  cases x.getLsbD 1 <;> cases x.getLsbD 2 <;> cases x.getLsbD 3 <;>
-    cases x.getLsbD 4 <;> cases x.getLsbD 5 <;> cases x.getLsbD 6 <;> simp
+  have hrc : i = 8 * (i / 8) + (i % 8) := by omega
+  let r : Fin 8 := ⟨i / 8, by omega⟩
+  let c : Fin 8 := ⟨i % 8, by omega⟩
+  change (unpackFileHBmi2 x &&& fileHInner).getLsbD i = (unpackH2H7 x).getLsbD i
+  rw [hrc]
+  change (unpackFileHBmi2 x &&& fileHInner).getLsbD (8 * r.val + c.val) =
+    (unpackH2H7 x).getLsbD (8 * r.val + c.val)
+  rw [BitVec.getLsbD_and, unpackFileHBmi2_bit, fileHInner_bit, unpackH_bit]
+  by_cases hc7 : c.val = 7 <;> by_cases hr0 : 0 < r.val <;> by_cases hr7 : r.val < 7 <;>
+    simp [hc7, hr0, hr7]
 
 end NeuralReversi.Stability.Semantics
