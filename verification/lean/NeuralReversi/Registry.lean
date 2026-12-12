@@ -11,6 +11,7 @@ public import NeuralReversi.Obf
 public import NeuralReversi.Threading.StopToken
 public import NeuralReversi.Threading.StopTokenLifecycle
 public import NeuralReversi.Threading.Placement
+public import NeuralReversi.Engine.Admission
 public import NeuralReversi.Engine.Turn
 public import NeuralReversi.Engine.SharedTable
 public import NeuralReversi.RootDispatch

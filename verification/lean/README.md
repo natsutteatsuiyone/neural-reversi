@@ -35,7 +35,7 @@ cargo make verify-lean                             # wrapper around check.py
 3. Runs `lake build NeuralReversi revmodel` (with `-DwarningAsError=true -M4096`), including [`Audit.lean`](Audit.lean), [`CSimpAuditRegression.lean`](CSimpAuditRegression.lean), and [`AuditOwnershipRegression.lean`](AuditOwnershipRegression.lean).
 4. Runs [`scripts/check_policy_lean_regression.py`](scripts/check_policy_lean_regression.py) alongside the Rust differential checks.
 5. Unless `--lean-only` is set, builds and runs [`difftest/`](difftest/Cargo.toml) (without neural weight files; the NRW1, feature-transformer and network fixtures build synthetic tensors) and checks its outputs against [`revmodel`](DiffMain.lean), then runs `crates/reversi-core/build.rs` for little- and big-endian targets to verify generated pattern-table bytes and stale-output cleanup.
-   This also runs the [engine source harness](scripts/check_engine_turn.py), rejects its 18 control-flow mutations, and compares all 128 shared-table split cases with the Lean model.
+   This also runs the [engine source harness](scripts/check_engine_turn.py), rejects its 18 turn and shared-table mutations, and compares 128 shared-table split cases and 118 engine admission cases with Lean.
 
 ### CI and platform-specific checks
 
@@ -54,7 +54,9 @@ With Cargo dependencies available, regenerate and compare all MIR proof inputs a
 python3 verification/lean/scripts/check_endgame_mir.py
 ```
 
-After a deliberate change, `--write` regenerates the affected proof inputs. The gate checks root row construction, completion stamps, result publication, shallow endgame recursion, move ordering and TT reads and writes against the compiler output. Its mutants must be rejected.
+After a deliberate change, `--write` regenerates the affected proof inputs. The gate checks timed root dispatch, endgame tracking, root row construction, completion stamps, result publication, shallow endgame recursion, move ordering and TT reads and writes against the compiler output. Its mutants must be rejected.
+
+[`RootDispatch/Program.lean`](NeuralReversi/RootDispatch/Program.lean) uses the compiled empty-count cutoff and selectivity discriminants. The extractor checks both tracking comparisons and every combination of branch outcomes in `timed_root_phase` and `update_endgame_tracking`. It treats the result accessors as inputs and assumes standard option operations and derived selectivity ordering. The fixed-level dispatch and the choice of when to update tracking remain outside this MIR check.
 
 [`Cancellation.lean`](NeuralReversi/EndgameSearch/Cancellation.lean) models the endgame cache store guard. A job may observe any finite number of matching epoch reads before the first mismatch. Once that mismatch is observed, subsequent polls for the same job remain stopped. The model assumes the bound epoch is not reused during that job. The shared history proof uses this cancellation boundary when incorporating a returned endgame solver score.
 
@@ -78,7 +80,7 @@ After a deliberate change, `--write` regenerates the affected proof inputs. The 
   python3 verification/lean/check.py --move-bound-certificate target/verify-lean/mobility-bound-35.lrat
   ```
 
-## Engine turn, shared-table and stop-token lifetimes
+## Engine admission, turns, shared tables and stop tokens
 
 The engine's games share a thread pool and may temporarily share a transposition
 table. `SharedTable::split_off` calls the table's non-atomic `duplicate` operation
@@ -88,6 +90,7 @@ control protocol on which those conditions depend.
 
 | Module | Proven property |
 | --- | --- |
+| [`Engine/Admission.lean`](NeuralReversi/Engine/Admission.lean) | The asynchronous search guard accepts exactly the disjoint boards with at least four discs. A positive CPU count bounds the pool size together with the 64-thread limit. A single checked counter issues distinct game IDs across engines for every finite history and rejects allocation at `u64::MAX`. |
 | [`Engine/Turn.lean`](NeuralReversi/Engine/Turn.lean) | For every accepted finite history and arbitrary request identities, `busy` is true exactly when a turn is held, and at most one request holds it. Cancellation and wakeups do not grant a turn. A second acquisition requires an intervening release by the previous holder. |
 | [`Engine/SharedTable.lean`](NeuralReversi/Engine/SharedTable.lean) | Any finite operation history preserves the two-member admission bound. Divergence is permanent and invokes duplication at most once, even if the weak source expires. Foreign-engine turns are rejected. |
 | [`Threading/StopTokenLifecycle.lean`](NeuralReversi/Threading/StopTokenLifecycle.lean) | Token registrations correspond to live attachments through arbitrary serialized-run histories. After detachment, an old token cannot change the pool's abort word until explicitly attached there again, including when the actual 32-bit generation wraps or repeats. |
@@ -100,6 +103,22 @@ Its natural-number member counter is proved to remain at most two, so the modele
 increment cannot overflow the production `u32` field.
 
 ### Connection to the source
+
+The [admission harness](scripts/engine_admission_harness.rs) compiles the Rust
+engine, game registry, turn and stop code. It supplies a counted CPU source,
+an empty-square count, and substitutes for the pool, evaluator, table and search.
+`revmodel engine-admission-cases` checks the ordered output for 48 pool inputs,
+65 empty counts, three game openings across two engines and two attempts from
+a counter seeded at `u64::MAX - 1`. Only the second binary changes the seed.
+The harness also checks that each construction reads the CPU count once, a
+foreign close leaves the local game open, and rejected boards return
+`InvalidInput` without a callback.
+
+The harness checks the game line and engine turn during `begin`, calls both
+same-game queries, and observes the game line during `resize_tt`. The
+[TLA+ suite](../tla/engine-games/README.md) explores their interleavings.
+The Lean ID proof assumes one atomic modification order for the shared counter.
+Its history includes IDs of closed games.
 
 [`check_engine_turn.py`](scripts/check_engine_turn.py) compiles the actual
 `engine/turn.rs` and `engine/shared_table.rs` method bodies in a temporary

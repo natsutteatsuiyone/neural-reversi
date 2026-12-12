@@ -2,18 +2,20 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use std::sync::MutexGuard;
-
 use super::{Engine, SearchTurn, SharedTable, TurnState};
 use crate::board::Board;
+use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::search::result::SearchResult;
 use crate::search::{Search, SearchRunOptions, StopToken};
 
-/// Names an open game of one [`Engine`]. An id is never reused.
+/// Names an open game of one [`Engine`]. IDs are unique across engines
+/// in the process and are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GameId(u64);
 
@@ -51,16 +53,14 @@ pub struct Finished {
 /// The open games of an engine.
 #[derive(Default)]
 pub(super) struct Games {
-    next_id: u64,
     next_ticket: u64,
     open: HashMap<GameId, Slot>,
 }
 
 struct Slot {
     search: Arc<Mutex<Search>>,
-    /// Passed from one search or reset of the game to the next. Each takes it
-    /// before locking `search`, so one that waits behind another can still
-    /// be stopped.
+    /// Serializes searches, resets and table resizes for this game.
+    /// Waiting here before locking `search` lets a queued search be stopped.
     line: Arc<TurnState>,
     /// Set while the game shares its table; another game can join it.
     shared: Option<SharedTable>,
@@ -99,9 +99,12 @@ impl Engine {
     }
 
     fn insert(&self, search: Search, shared: Option<SharedTable>) -> GameId {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("game IDs exhausted");
+        let id = GameId(id);
         let mut games = self.games.lock().unwrap();
-        let id = GameId(games.next_id);
-        games.next_id += 1;
         let slot = Slot {
             search: Arc::new(Mutex::new(search)),
             line: Arc::default(),
@@ -130,11 +133,12 @@ impl Engine {
     /// # Panics
     ///
     /// Panics if `game` is not open or `board` has fewer than 4 discs.
+    /// Propagates a panic from the root search or its progress callback.
     pub fn search(&self, game: GameId, board: &Board, options: &SearchRunOptions) -> SearchResult {
         let (record, line) = self.record(game);
         let _place = line.wait();
-        let mut search = record.lock().unwrap();
-        search.run(board, options)
+        let turn = self.turn.wait();
+        Search::run_in_turn(&record, &turn, board, options)
     }
 
     /// Starts a search of `board` for `game`, requested at `queued_at`, in a
@@ -143,16 +147,22 @@ impl Engine {
     /// Once the search has the engine's turn, `begin` chooses its options from
     /// the time it waited; the stop token of the options is replaced. `done`
     /// receives the outcome after the turn is given up, or [`None`] when
-    /// [`Engine::stop`] or [`Engine::close`] came before the turn. Neither
-    /// stops an earlier search of the game: the new one waits for it.
+    /// [`Engine::stop`] or [`Engine::close`] came before the turn or the search
+    /// unwound, including a panic in its progress callback. Starting a new
+    /// search does not stop an earlier one.
+    ///
+    /// `begin` may call [`Engine::timed_out`] and [`Engine::tt_usage_rate`] for
+    /// this game while it is open. It holds the game's place and the engine's
+    /// turn, so defer operations that wait for either to `done`.
     ///
     /// # Errors
     ///
-    /// Returns the error of spawning the thread; `done` is not called then.
+    /// Returns [`io::ErrorKind::InvalidInput`] if `board` has fewer than 4 discs,
+    /// or the error of spawning the thread. On error, `done` is not called.
     ///
     /// # Panics
     ///
-    /// Panics if `game` is not open.
+    /// Panics if the board passes validation but `game` is not open.
     pub fn start(
         &self,
         game: GameId,
@@ -162,6 +172,12 @@ impl Engine {
         begin: impl FnOnce(&SearchStart) -> SearchRunOptions + Send + 'static,
         done: impl FnOnce(Option<Finished>) + Send + 'static,
     ) -> io::Result<()> {
+        if board.empty_count() as usize > INITIAL_EMPTY_COUNT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a search needs at least 4 discs",
+            ));
+        }
         let stop = StopToken::new();
         let (record, line, ticket) = {
             let mut games = self.games.lock().unwrap();
@@ -175,9 +191,12 @@ impl Engine {
         let turn = Arc::clone(&self.turn);
         let games = Arc::clone(&self.games);
         let spawned = thread::Builder::new().spawn(move || {
-            let outcome = admit(&line, &record, &turn, &stop).map(|(_place, mut search, turn)| {
-                let split_table =
-                    kind == SearchKind::Move && search.split_table_if_diverged(&turn, &board);
+            let outcome = admit(&line, &turn, &stop).and_then(|(_place, turn)| {
+                let split_table = kind == SearchKind::Move
+                    && record
+                        .lock()
+                        .unwrap()
+                        .split_table_if_diverged(&turn, &board);
                 // Measured after the copy: the game's clock ran through both.
                 let waited = queued_at.elapsed();
                 let options = begin(&SearchStart {
@@ -186,19 +205,23 @@ impl Engine {
                 })
                 .stop_token(stop);
                 let started = Instant::now();
-                let result = search.run_in_turn(&turn, &board, &options);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    Search::run_in_turn(&record, &turn, &board, &options)
+                }))
+                .ok()?;
                 let elapsed = started.elapsed();
+                let search = record.lock().unwrap();
                 if kind == SearchKind::Move
                     && let Some(sq) = result.best_move()
                 {
                     search.record_move(board.make_move(sq));
                 }
-                Finished {
+                Some(Finished {
                     result,
                     waited,
                     elapsed,
                     timed_out: search.timed_out(),
-                }
+                })
             });
             forget(&games, game, ticket);
             drop((record, line));
@@ -236,17 +259,21 @@ impl Engine {
     pub fn reset(&self, game: GameId) {
         let (record, line) = self.record(game);
         let _place = line.wait();
-        record.lock().unwrap().init();
+        // The current search's callback may query this record while we wait.
+        let turn = self.turn.wait();
+        record.lock().unwrap().reset(&turn);
     }
 
     /// Gives `game` a transposition table of `mb_size` MiB unless its table
-    /// has that size already. A game that shared its table stops sharing it.
+    /// has that size already. Waits for the game's current search to finish.
+    /// Replacing the table ends sharing.
     ///
     /// # Panics
     ///
     /// Panics if `game` is not open.
     pub fn resize_tt(&self, game: GameId, mb_size: usize) {
-        let (record, _) = self.record(game);
+        let (record, line) = self.record(game);
+        let _place = line.wait();
         let replaced = record.lock().unwrap().resize_tt(mb_size);
         if replaced && let Some(slot) = self.games.lock().unwrap().open.get_mut(&game) {
             slot.shared = None;
@@ -283,16 +310,14 @@ impl Engine {
 
 /// Waits for the place of a started search in the line of its game and then
 /// for the engine's turn. Returns [`None`] once `stop` is stopped.
-fn admit<'a>(
+fn admit(
     line: &Arc<TurnState>,
-    record: &'a Mutex<Search>,
     turn: &Arc<TurnState>,
     stop: &StopToken,
-) -> Option<(SearchTurn, MutexGuard<'a, Search>, SearchTurn)> {
+) -> Option<(SearchTurn, SearchTurn)> {
     let place = line.wait_unless_stopped(stop)?;
-    let search = record.lock().unwrap();
     let turn = turn.wait_unless_stopped(stop)?;
-    Some((place, search, turn))
+    Some((place, turn))
 }
 
 /// Drops the stop handle of a started search that has ended.
@@ -337,7 +362,7 @@ mod tests {
         engine: &Engine,
         game: GameId,
         kind: SearchKind,
-        begin: fn(&SearchStart) -> SearchRunOptions,
+        begin: impl FnOnce(&SearchStart) -> SearchRunOptions + Send + 'static,
     ) -> Receiver<Option<Finished>> {
         let (done_tx, done) = mpsc::channel();
         engine
@@ -390,6 +415,139 @@ mod tests {
         let found = done.recv_timeout(WAIT).unwrap().unwrap();
         let left = board.make_move(found.result.best_move().unwrap());
         (split.recv_timeout(WAIT).unwrap(), left)
+    }
+
+    #[test]
+    fn start_rejects_fewer_than_four_discs_before_queueing() {
+        let engine = engine();
+        let game = engine.open();
+        let _turn = engine.turn.wait();
+        let error = engine
+            .start(
+                game,
+                SearchKind::Analysis,
+                Board::from_bitboards(1u64, 6u64),
+                Instant::now(),
+                quick,
+                |_| unreachable!("a rejected search must not report an outcome"),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn begin_can_query_the_same_game() {
+        let engine = Arc::new(engine());
+        let game = engine.open();
+        let reader = Arc::clone(&engine);
+        let done = start(&engine, game, SearchKind::Move, move |start| {
+            assert!(!reader.timed_out(game));
+            assert_eq!(reader.tt_usage_rate(game), 0.0);
+            quick(start)
+        });
+        assert!(done.recv_timeout(WAIT).unwrap().is_some());
+    }
+
+    #[test]
+    fn deadline_mid_iteration_is_visible_at_completion_and_cleared_by_the_next_search() {
+        let engine = Arc::new(engine());
+        let game = engine.open();
+        let reader = Arc::clone(&engine);
+        let abort = engine.pool.abort_state();
+        let options = SearchRunOptions::with_time(TimeControlMode::Fixed {
+            time_per_move_ms: 0,
+        })
+        .multi_pv(true)
+        .callback(move |p| {
+            if p.depth == p.target_depth {
+                assert!(reader.timed_out(game));
+                return;
+            }
+            // If the first PV beats the timer, keep the other lines unfinished
+            // so the deadline cannot fall between iterations.
+            let limit = Instant::now() + WAIT;
+            while !abort.is_aborted() {
+                assert!(Instant::now() < limit, "timer did not stop the search");
+                thread::yield_now();
+            }
+        });
+        engine.search(game, &Board::new(), &options);
+        assert!(engine.timed_out(game));
+        let fixed = SearchRunOptions::with_level(Level::uniform(1, 0));
+        engine.search(game, &board(), &fixed);
+        assert!(!engine.timed_out(game));
+    }
+
+    #[test]
+    fn progress_can_query_the_same_game_during_iterations_and_at_completion() {
+        let engine = Arc::new(engine());
+        let game = engine.open();
+        let reader = Arc::clone(&engine);
+        let (tx, reports) = mpsc::channel();
+        let done = start(&engine, game, SearchKind::Analysis, move |_| {
+            SearchRunOptions::with_level(Level::uniform(1, 0)).callback(move |p| {
+                tx.send((p.depth, reader.timed_out(game), reader.tt_usage_rate(game)))
+                    .unwrap();
+            })
+        });
+        let outcome = done.recv_timeout(WAIT).unwrap().unwrap();
+        let usage = engine.tt_usage_rate(game);
+        assert_eq!(outcome.result.depth(), 1);
+        assert_eq!(
+            reports.try_iter().collect::<Vec<_>>(),
+            [(1, false, usage); 2]
+        );
+    }
+
+    #[test]
+    fn iteration_panic_reaches_the_caller_and_leaves_the_pool_usable() {
+        let engine = Engine::from_eval(Eval::shared_for_tests(), 1, Some(2));
+        let game = engine.open();
+        let timed = || {
+            SearchRunOptions::with_time(TimeControlMode::Fixed {
+                time_per_move_ms: 60_000,
+            })
+        };
+        let options = timed().callback(|p| {
+            if p.depth < p.target_depth {
+                panic!("iteration failed");
+            }
+        });
+        let failure = catch_unwind(AssertUnwindSafe(|| engine.search(game, &board(), &options)));
+        let Err(payload) = failure else {
+            panic!("a failed iteration returned a move");
+        };
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"iteration failed"));
+        let next = engine.search(engine.open(), &Board::new(), &timed());
+        assert!(Board::new().is_legal_move(next.best_move().unwrap()));
+    }
+
+    #[test]
+    fn failed_async_search_reports_no_result_and_releases_the_game() {
+        let engine = engine();
+        let game = engine.open();
+        let done = start(&engine, game, SearchKind::Move, |start| {
+            quick(start).callback(|_| panic!("iteration failed"))
+        });
+        assert!(done.recv_timeout(WAIT).unwrap().is_none());
+        assert!(engine.games.lock().unwrap().open[&game].started.is_empty());
+        let next = start(&engine, game, SearchKind::Move, quick);
+        assert_eq!(next.recv_timeout(WAIT).unwrap().unwrap().result.depth(), 2);
+    }
+
+    #[test]
+    fn closing_a_game_of_another_engine_leaves_the_local_game_open() {
+        let first = engine();
+        let second = engine();
+        let foreign = first.open();
+        let local = second.open();
+        second.close(foreign);
+        let result = second.search(
+            local,
+            &board(),
+            &SearchRunOptions::with_level(Level::uniform(2, 0)),
+        );
+        assert!(board().is_legal_move(result.best_move().unwrap()));
     }
 
     #[test]

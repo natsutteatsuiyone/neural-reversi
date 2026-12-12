@@ -1,4 +1,4 @@
-"""Check the actual engine turn/shared-table source without evaluation weights.
+"""Check engine admission, turns and shared tables without evaluation weights.
 
 The Rust harness keeps the production method bodies unchanged. Its turn module
 uses a deterministic Mutex/Condvar facade: each wait returns a scripted wake,
@@ -100,11 +100,52 @@ def run_checked(command: list[str], *, cwd: Path) -> subprocess.CompletedProcess
                           errors="replace", timeout=90)
 
 
+def admission_cases(repo: Path, work: Path, rustc: str, output: Path) -> None:
+    """Use real engine modules with a counted CPU sample and a no-op search."""
+    source = repo / "crates/reversi-core/src"
+    for name in ("constants.rs", "engine.rs", "engine/games.rs", "engine/turn.rs",
+                 "engine/shared_table.rs", "search/stop.rs", "search/threading/abort.rs"):
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, target)
+    harness = SCRIPT.with_name("engine_admission_harness.rs").read_text(encoding="utf-8")
+    main, probes = harness.split("// GAMES_APPEND\n")
+    games, turn = probes.split("// TURN_APPEND\n")
+    for name, extra in (("games.rs", games), ("turn.rs", turn)):
+        with (work / "engine" / name).open("a", encoding="utf-8") as module:
+            module.write("\n" + extra)
+    (work / "main.rs").write_text(main, encoding="utf-8")
+    executable = work / ("admission.exe" if os.name == "nt" else "admission")
+
+    def observe(*args: str) -> str:
+        compiled = run_checked([rustc, "--edition=2024", "-Adead_code", "-Aunused_imports",
+                                str(work / "main.rs"), "-o", str(executable)], cwd=repo)
+        if compiled.returncode:
+            raise SystemExit(f"FAIL: compiling engine admission\n{compiled.stderr}")
+        result = run_checked([str(executable), *args], cwd=repo)
+        if result.returncode:
+            raise SystemExit(f"FAIL: engine admission\n{result.stdout}{result.stderr}")
+        return result.stdout
+
+    rows = observe()
+    # Seed the last issuable ID in a separate binary, preserving the checked update.
+    games_path = work / "engine/games.rs"
+    seeded = replace_once(games_path.read_text(encoding="utf-8"),
+                          "AtomicU64::new(0)", "AtomicU64::new(u64::MAX - 1)")
+    games_path.write_text(seeded, encoding="utf-8")
+    rows += observe("exhaustion")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(rows, encoding="utf-8")
+    print(f"PASS: engine admission ({len(rows.splitlines())} observations)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=REPO)
     parser.add_argument("--cases-output", type=Path,
                         help="write baseline TSV split observations for Lean model comparison")
+    parser.add_argument("--admission-output", type=Path,
+                        help="run engine entry points and write observations for Lean")
     parser.add_argument("--no-mutations", action="store_true")
     args = parser.parse_args()
     repo = args.repo.resolve()
@@ -123,6 +164,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="engine-turn-", dir=build_dir) as name:
         work = Path(name)
         (work / "engine").mkdir()
+        if args.admission_output:
+            admission_cases(repo, work, rustc, args.admission_output)
         for label, expected, turn_body, shared_body in variants:
             (work / "turn.rs").write_text(wire_turn_imports(turn_body) + "\n" + harness.split("// TURN_APPEND\n")[1].split("// SHARED_APPEND\n")[0], encoding="utf-8")
             (work / "shared_table.rs").write_text(shared_body + "\n" + harness.split("// SHARED_APPEND\n")[1], encoding="utf-8")

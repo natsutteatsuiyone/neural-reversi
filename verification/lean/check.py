@@ -261,15 +261,17 @@ def prepare_differential_cases() -> list[tuple[str, Path]] | None:
             else:
                 case_files.append((name, path))
     engine_cases = WORK / "engine-shared-table-cases.txt"
+    admission_cases = WORK / "engine-admission-cases.txt"
     engine_cmd = [sys.executable, str(SCRIPTS_DIR / "check_engine_turn.py"),
-                  "--cases-output", str(engine_cases)]
+                  "--cases-output", str(engine_cases), "--admission-output", str(admission_cases)]
     engine_result = run_captured(engine_cmd, REPO)
     emit_captured(engine_cmd, engine_result)
     if engine_result.returncode != 0:
-        print("FAIL: engine turn/shared-table source checks", flush=True)
+        print("FAIL: engine admission/turn/shared-table source checks", flush=True)
         failed = True
     else:
         case_files.append(("engine-shared-table-cases", engine_cases))
+        case_files.append(("engine-admission-cases", admission_cases))
     return None if failed else case_files
 
 

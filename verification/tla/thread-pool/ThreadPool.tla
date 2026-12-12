@@ -23,7 +23,7 @@ WorkModes == {"idle", "Midgame", "Endgame"}
 variables
     thinking = FALSE,
     msgQueue = <<>>,
-    resultReady = FALSE,
+    result = "pending",
     searchesSent = 0,
     searching = [t \in Threads |-> FALSE],
     helperJob = [w \in Workers |-> "idle"],
@@ -48,7 +48,7 @@ define
         /\ thinking \in BOOLEAN
         /\ msgQueue \in Seq(Messages)
         /\ Len(msgQueue) <= 2
-        /\ resultReady \in BOOLEAN
+        /\ result \in {"pending", "ok", "panic"}
         /\ searchesSent \in 0..MaxSearches
         /\ searching \in [Threads -> BOOLEAN]
         /\ helperJob \in [Workers -> WorkModes]
@@ -80,6 +80,8 @@ define
 
     FailedWorkersIdle ==
         \A w \in Workers : failed[w] => ~searching[w] /\ helperJob[w] = "idle" /\ workMode[w] = "idle"
+
+    MainLivesUntilShutdown == exited[MainId] => exiting
 
     \* ThreadPool::exit() never begins while any Arc<ThreadPool> reference is held.
     NoExitWhileRefHeld ==
@@ -156,8 +158,8 @@ C_Loop:
     end if;
 C_AfterSend:
     either
-        await resultReady;
-        resultReady := FALSE;
+        await result # "pending";
+        result := "pending";
         goto C_Loop;
     or
         goto C_DropRef;
@@ -255,8 +257,17 @@ M_SendResult:
     if Mutant = "drop_pool_before_clear_thinking" then
         thinking := FALSE;
     end if;
-    resultReady := TRUE;
-    goto M_Recv;
+    either
+        result := "ok";
+        goto M_Recv;
+    or
+        result := "panic";
+        if Mutant = "panic_exits_main" then
+            goto M_Exit;
+        else
+            goto M_Recv;
+        end if;
+    end either;
 M_Exit:
     exited[MainId] := TRUE;
 end process;

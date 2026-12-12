@@ -28,6 +28,7 @@ SUITE_NAMES = (
     "thread-pool",
     "stop-abort",
     "transposition-table",
+    "engine-games",
 )
 
 

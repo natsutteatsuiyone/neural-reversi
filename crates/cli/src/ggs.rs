@@ -538,7 +538,7 @@ fn apply_action(
                         game_id: done_id,
                         search_id,
                         queued_at,
-                        result: mv.ok_or_else(|| "search cancelled before it started".to_string()),
+                        result: mv.ok_or_else(|| "search cancelled or failed".to_string()),
                     });
                 },
             );

@@ -1,15 +1,46 @@
-"""Verify the public endgame entry and the writes and comparisons of its line stamps."""
+"""Verify root dispatch, endgame entry, and completion-state line stamps."""
 
+from itertools import product
 import re
-from mir_common import blocks, CALL, GOTO, checked
+from mir_common import ASSERT, CALL, GOTO, blocks, checked, const_value, ordinary, patched_mir_text
 
 
-def eval_body(path, inputs, active=False, empty=False):
+def eval_body(path, inputs, active=False, empty=False, *, root=None):
     env={f"_{i}":v for i,v in enumerate(inputs,1)}
     cfg=blocks(path.read_text(encoding="utf-8"))
     actions=[]
     pc=0
     def expr(s):
+        if root is not None:
+            if s == "Option::<u32>::None":
+                return None
+            if s == "Selectivity::None":
+                return "exact"
+            if s == "const search::ENDGAME_TRACKING_MIN_SELECTIVITY":
+                return "minimum"
+            if m := re.fullmatch(r"(\{closure@[^}]+\}) \{ n_empties: move (_\d+) \}", s):
+                checked(env[m[2]] == "empties", "wrong tracking capture")
+                return ("compare", m[1])
+            if m := re.fullmatch(r"(?:copy |&)\(\(\*(_\d+)\)\.4: std::option::Option<u32>\)", s):
+                checked(env[m[1]] == "search", "wrong tracking read")
+                return root["tracked"]
+            if m := re.fullmatch(r"Le\(move (_\d+), const search::TIMED_ENDGAME_ROOT_MAX_EMPTIES\)", s):
+                checked(env[m[1]] == "empties", "wrong root cutoff operand")
+                return root["near"]
+            if m := re.fullmatch(r"Gt\(move (_\d+), const 0_u32\)", s):
+                checked(env[m[1]] == "empties", "wrong positive guard")
+                return root["positive"]
+            if m := re.fullmatch(r"RootPhase::(Endgame|Midgame) \{ (last|max_depth): move (_\d+) \}", s):
+                return (m[1], m[2], env[m[3]])
+            if m := re.fullmatch(r"SubWithOverflow\(copy (_\d+), const 1_u32\)", s):
+                checked(env[m[1]] == "empties" and root["positive"], "unguarded tracking decrement")
+                return "decrement"
+            if m := re.fullmatch(r"move \((_\d+)\.0: u32\)", s):
+                checked(env[m[1]] == "decrement", "wrong subtraction result")
+                return "next"
+            if m := re.fullmatch(r"Option::<u32>::Some\(move (_\d+)\)", s):
+                checked(env[m[1]] == "next", "wrong tracking limit")
+                return "new"
         if s=="const ()":
             return "unit"
         if s=="SearchResult::NoLegalMove":
@@ -92,6 +123,11 @@ def eval_body(path, inputs, active=False, empty=False):
         for ins in stmts:
             if re.fullmatch(r"Storage(?:Live|Dead)\(_\d+\);|FakeRead\(ForLet\(None\), _\d+\);",ins):
                 continue
+            if root is not None and (m := re.fullmatch(r"\(\(\*(_\d+)\)\.4: std::option::Option<u32>\) = (.+);", ins)):
+                checked(env[m[1]] == "search", "wrong tracking write")
+                root["tracked"] = expr(m[2])
+                actions.append(root["tracked"])
+                continue
             if m:=re.fullmatch(r"\(\*(_\d+)\) = (.+);",ins):
                 checked(env[m[1]]=="slot" and expr(m[2])=="levelStamp","wrong line write")
                 actions.append("setStamp")
@@ -102,7 +138,18 @@ def eval_body(path, inputs, active=False, empty=False):
         if m:=re.fullmatch(CALL,end):
             fn=m[2]
             args=[expr(a) for a in m[3].split(", ") if a]
-            if c:=re.fullmatch(r"<std::slice::Iter<'_, Option<\(u32, Selectivity\)>> as Iterator>::all::<(\{closure@[^}]+\})>",fn):
+            if root is not None and (c := re.fullmatch(r"Option::<u32>::is_some_and::<(\{closure@[^}]+\})>", fn)):
+                expect = [root["tracked"], ("compare", c[1])]
+                result = root["tracked"] == root["matches"]
+            elif root is not None and fn == "Option::<u32>::is_none":
+                expect, result = [root["tracked"]], root["tracked"] is None
+            elif root is not None and fn == "SearchResult::is_endgame":
+                expect, result = ["result"], root["endgame"]
+            elif root is not None and fn == "SearchResult::selectivity":
+                expect, result = ["result"], "selectivity"
+            elif root is not None and fn == "<Selectivity as PartialOrd>::ge":
+                expect, result = ["selectivity", "minimum"], root["qualified"]
+            elif c:=re.fullmatch(r"<std::slice::Iter<'_, Option<\(u32, Selectivity\)>> as Iterator>::all::<(\{closure@[^}]+\})>",fn):
                 expect=["iter",("compareAll",c[1])]
                 result=int(active)
                 actions.append("all")
@@ -112,6 +159,7 @@ def eval_body(path, inputs, active=False, empty=False):
                     "alloc::vec::from_elem_global::<Option<(u32, Selectivity)>>",
                 ):
                     fn = "std::vec::from_elem_global::<Option<(u32, Selectivity)>>"
+                checked(fn in calls, f"unexpected call to {fn}")
                 expect,result=calls[fn]
             checked(args==expect,f"{fn} expected {expect}, got {args}")
             env[m[1]]=result
@@ -123,6 +171,9 @@ def eval_body(path, inputs, active=False, empty=False):
             pc=int(m[3] if env[m[1]] else m[2])
         elif m:=re.fullmatch(GOTO,end):
             pc=int(m[1] or m[2])
+        elif root is not None and (m := re.fullmatch(ASSERT, end)):
+            checked(env[re.search(r"_\d+", m[1])[0]] == "decrement", "wrong overflow guard")
+            pc = int(m[2])
         elif m:=re.fullmatch(r"drop\((_\d+)\) -> \[return: bb(\d+), unwind: bb\d+\];",end):
             checked(env[m[1]] in ("completed","ctx","roots","task","row","freshLines",
                                   "Option::<Iteration>::None"),"unhandled destructor")
@@ -152,6 +203,83 @@ def check(dump):
         checked(result==("saved" if all_equal else "Option::<&RootMove>::None"),"published reference")
     for idx,arg,result in [(0,"previousIndex","previousRow"),(1,"row","previousScore"),(2,"clock","clockStop"),(3,"time","timeout")]:
         checked(eval_body(path(f"endgame-solve_root-{{closure#{idx}}}"),["closure",arg])==([],result),"ladder callback")
+
+
+def root_path(dump, method):
+    return dump / f"reversi_core.search-{{impl#1}}-{method}.SimplifyCfg-initial.after.mir"
+
+
+def render_dispatch(dump):
+    """Check all combinations of the MIR predicates before emitting the Lean equations.
+
+    Treat the SearchResult accessors as inputs and Option methods and derived
+    Selectivity ordering as their standard operations.
+    """
+    for method, op in [("timed_root_phase", "Le"), ("update_endgame_tracking", "Gt")]:
+        closure = root_path(dump, method + "-{closure#0}")
+        cfg = blocks(closure.read_text(encoding="utf-8"))
+        checked(list(cfg) == [0] and ordinary(cfg[0]) == [
+            "_3 = copy (*(_1.0: &u32));", "_4 = copy _2;",
+            f"_0 = {op}(move _3, move _4);", "return;",
+        ], f"{method}: wrong comparison with the saved limit")
+
+    for tracked in (None, "within", "expired"):
+        for near in (False, True):
+            state = dict(tracked=tracked, matches="within", near=near)
+            phase = eval_body(root_path(dump, "timed_root_phase"), ["search", "empties"], root=state)
+            expected = (("Endgame", "last", "exact") if near or tracked == "within"
+                        else ("Midgame", "max_depth", "empties"))
+            checked(phase == ([], expected), f"wrong timed phase for {state}: {phase}")
+        for positive, endgame, qualified in product((False, True), repeat=3):
+            state = dict(tracked=tracked, matches="expired", positive=positive,
+                         endgame=endgame, qualified=qualified)
+            writes = [None] if tracked == "expired" else []
+            if tracked != "within" and positive and endgame and qualified:
+                writes.append("new")
+            actual = eval_body(root_path(dump, "update_endgame_tracking"),
+                               ["search", "empties", "result"], root=state)
+            checked(actual == (writes, "unit"), f"wrong tracking writes for {tracked}, {state}: {actual}")
+
+    def constant(stem):
+        path = dump / f"reversi_core.{stem}.built.after.mir"
+        cfg = blocks(path.read_text(encoding="utf-8"))
+        checked(list(cfg) == [0] and len(cfg[0]) == 2 and cfg[0][1] == "return;", stem)
+        return cfg[0][0]
+
+    def rank(variant):
+        assignment = constant(f"probcut-Selectivity-{variant}-{{constant#0}}")
+        match = re.fullmatch(r"_0 = const (\d+)_u8;", assignment)
+        checked(match, f"unexpected Selectivity::{variant} discriminant")
+        return int(match[1])
+
+    cutoff = const_value(dump, "search-TIMED_ENDGAME_ROOT_MAX_EMPTIES")
+    threshold = constant("search-ENDGAME_TRACKING_MIN_SELECTIVITY")
+    match = re.fullmatch(r"_0 = Selectivity::(\w+);", threshold)
+    checked(match, "unexpected tracking selectivity")
+    minimum, last = rank(match[1]), rank("None")
+    return f"""module
+
+@[expose] public section
+
+namespace NeuralReversi.RootDispatch
+
+inductive Phase where
+  | midgame (maxDepth : Nat)
+  | endgame (last : Nat)
+  deriving DecidableEq
+
+def timedPhase (empties : Nat) (tracked : Option Nat) : Phase :=
+  if empties ≤ {cutoff} ∨ tracked.any (fun start => decide (empties ≤ start)) then .endgame {last}
+  else .midgame empties
+
+def updateTracking (empties : Nat) (tracked : Option Nat) (endgame : Bool) (selectivity : Nat) :
+    Option Nat :=
+  match tracked.filter (fun start => decide (empties ≤ start)) with
+  | some start => some start
+  | none => if 0 < empties ∧ endgame = true ∧ {minimum} ≤ selectivity then some (empties - 1) else none
+
+end NeuralReversi.RootDispatch
+"""
 
 
 def render_completion(dump, repo):
@@ -215,7 +343,37 @@ end NeuralReversi.OuterMir.Completion
 
 
 def check_mutants(dump):
-    """A zero-line constructor must not establish the single-PV invariant."""
+    """Reject changes to dispatch predicates, emitted constants and the PV count."""
+    baseline = render_dispatch(dump)
+    phase = root_path(dump, "timed_root_phase")
+    tracking = root_path(dump, "update_endgame_tracking")
+    mutations = [
+        (dump / "reversi_core.search-TIMED_ENDGAME_ROOT_MAX_EMPTIES.built.after.mir",
+         "const 14_u32", "const 15_u32"),
+        (dump / "reversi_core.search-ENDGAME_TRACKING_MIN_SELECTIVITY.built.after.mir",
+         "Selectivity::Level2", "Selectivity::Level1"),
+        (dump / "reversi_core.probcut-Selectivity-None-{constant#0}.built.after.mir",
+         "const 5_u8", "const 6_u8"),
+        (phase, "Le(move", "Lt(move"),
+        (phase, "0: bb5, otherwise: bb4", "0: bb4, otherwise: bb5"),
+        (root_path(dump, "timed_root_phase-{closure#0}"), "Le(move", "Lt(move"),
+        (root_path(dump, "update_endgame_tracking-{closure#0}"), "Gt(move", "Ge(move"),
+        (tracking, "Gt(move", "Ge(move"),
+        (tracking, "0: bb15, otherwise: bb9", "0: bb9, otherwise: bb15"),
+        (tracking, "PartialOrd>::ge(", "PartialOrd>::gt("),
+        (tracking, "const 1_u32);", "const 0_u32);"),
+    ]
+    for path, before, after in mutations:
+        source = path.read_text(encoding="utf-8")
+        checked(source.count(before) == 1, f"ambiguous mutation {before} in {path.name}")
+        with patched_mir_text(path, source.replace(before, after)):
+            try:
+                if render_dispatch(dump) != baseline:
+                    continue
+            except ValueError:
+                continue
+        raise ValueError(f"accepted {before} -> {after} in {path.name}")
+
     source = (dump / "reversi_core.search-result-{impl#1}-new.SimplifyCfg-initial.after.mir").read_text(
         encoding="utf-8")
     call = r"((?:(?:std|alloc)::)?vec::from_elem_global::<Option<\(u32, Selectivity\)>>\((?:move|copy) _\d+, )((?:move|copy) _\d+)(\))"
@@ -231,5 +389,5 @@ def check_mutants(dump):
                 ([], ("newState", "freshLines", "Option::<Iteration>::None")),
                 "completion-state construction")
     except ValueError:
-        return 1
+        return len(mutations) + 1
     raise ValueError("accepted completion-state constructor with zero lines")

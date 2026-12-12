@@ -12,6 +12,7 @@ from tlc_runner import SuiteSpec, run_suite_cli  # noqa: E402
 MUTANTS = {
     "book_skips_fast_flag": "JobFlagMatchesSlot",
     "panic_keeps_searching": "FailedWorkersIdle",
+    "panic_exits_main": "MainLivesUntilShutdown",
     "rebook_failed_worker": "FailedWorkersIdle",
     "start_skips_wake": "WorkersAwakeDuringSearch",
     "sleep_ignores_thinking": "WorkersAwakeDuringSearch",

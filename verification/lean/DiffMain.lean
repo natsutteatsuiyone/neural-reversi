@@ -607,6 +607,11 @@ private def checkStopTokenCase (line : String) : Except String Unit :=
   (checkStopTimeline Threading.StopToken.fixtureStart (line.trimAscii.toString.splitOn " ")).mapError
     fun error => s!"{error} in {line}"
 
+private def runEngineAdmissionCases (path : String) : IO CaseOutput := do
+  let rows ← IO.FS.lines path
+  IO.ofExcept (Engine.SourceCases.checkAdmission rows)
+  return { exitCode := 0, stdout := s!"{rows.size} engine admission cases, 0 mismatches\n" }
+
 private def runEngineSharedTableCases (path : String) : IO CaseOutput := do
   IO.ofExcept (Engine.SourceCases.check (← IO.FS.lines path))
   return { exitCode := 0, stdout := "128 engine shared-table cases, 0 mismatches\n" }
@@ -1313,6 +1318,7 @@ private def caseCommands : List (String × (String → IO CaseOutput)) := [
   ("stop-token-cases", runCaseFile "stop token" checkStopTokenCase),
   ("placement-cases", runCaseFile "thread placement" checkPlacementCase),
   ("root-epoch-cases", runCaseFile "root epoch" checkRootEpochCase),
+  ("engine-admission-cases", runEngineAdmissionCases),
   ("engine-shared-table-cases", runEngineSharedTableCases),
   ("in-flight-cases", runCaseFile "in-flight" checkInFlightCase),
   ("ancestor-cases", runCaseFile "ancestor cutoff" checkAncestorCase),

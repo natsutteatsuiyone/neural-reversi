@@ -1,4 +1,5 @@
 use std::cell::SyncUnsafeCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
@@ -262,7 +263,7 @@ impl Thread {
                     pool.thinking.store(true, Ordering::Release);
                     let clear_thinking = ClearThinking(&pool.thinking);
                     pool.wake_workers();
-                    let result = search::search_root(task, self);
+                    let result = catch_unwind(AssertUnwindSafe(|| search::search_root(task, self)));
                     drop(stop);
                     drop(clear_thinking);
                     // Leave ThreadPool::drop to the caller, which owns the pool.

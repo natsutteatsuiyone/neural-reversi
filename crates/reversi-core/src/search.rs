@@ -1,8 +1,7 @@
 //! Game tree search.
 //!
-//! Dispatches each root search to the midgame or endgame driver; the shared
-//! alpha-beta core lives in the `pvs` module. `Search` starts the runs and
-//! keeps the state of one game that outlives one.
+//! `Search` keeps per-game state across searches and dispatches each root
+//! to the midgame or endgame driver. Both use the alpha-beta core in `pvs`.
 
 mod aspiration;
 pub(crate) mod context;
@@ -28,7 +27,7 @@ pub use progress::{SearchProgress, SearchProgressCallback};
 pub(crate) use pvs::{LMR_MIN_DEPTH, search};
 pub use stop::StopToken;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
@@ -36,14 +35,15 @@ use crate::engine::{SearchTurn, SharedTable, TurnState};
 use crate::eval::{Eval, EvalMode};
 use crate::probcut::Selectivity;
 use crate::search::correction_history::CorrectionHistories;
-use crate::search::result::{SearchResult, quick_move};
+use crate::search::result::SearchResult;
 use crate::search::threading::{Thread, ThreadPool};
 use crate::search::time_control::TimeManager;
 use crate::transposition_table::TranspositionTable;
 use crate::types::Depth;
 
 /// Lowest endgame selectivity whose completion lets later timed searches
-/// skip the midgame iterations.
+/// skip the midgame iterations. Infinite searches, including pondering,
+/// count even if the opponent plays a different move.
 ///
 /// A Level1 solve can finish on one move and still abort on the next, which
 /// then has no midgame result to fall back on.
@@ -57,26 +57,19 @@ pub(crate) enum RootPhase {
 
 /// Position, resolved search settings, and shared resources for one root search.
 pub(crate) struct SearchTask {
-    /// Board position to search.
     pub board: Board,
     /// Midgame selectivity: [`Selectivity::Mid`], or [`Selectivity::None`]
     /// when ProbCut is disabled. The endgame driver uses its own selectivity
     /// ladder and ignores this value.
     pub mid_selectivity: Selectivity,
-    /// Shared transposition table.
     pub tt: Arc<TranspositionTable>,
-    /// Shared thread pool for parallel search.
     pub pool: Arc<ThreadPool>,
-    /// Shared evaluation function.
     pub eval: Arc<Eval>,
     pub phase: RootPhase,
-    /// Whether to report multiple principal variations.
     pub multi_pv: bool,
-    /// Optional callback invoked to report search progress.
     pub callback: Option<Arc<SearchProgressCallback>>,
-    /// Optional time manager for time-controlled searches.
     pub time_manager: Option<Arc<TimeManager>>,
-    /// Optional override for evaluation mode.
+    /// Overrides the evaluation mode for midgame searches only.
     pub eval_mode: Option<EvalMode>,
     /// Evaluation corrections of this game's search threads.
     pub corrections: Arc<CorrectionHistories>,
@@ -107,10 +100,8 @@ fn search_root(task: SearchTask, thread: &Thread) -> SearchResult {
     }
 }
 
-/// Search state of one game on an [`Engine`]: its transposition table,
-/// correction histories, and endgame tracking.
-///
-/// The engine keeps one for each open game.
+/// Transposition table, correction histories, and endgame tracking for one
+/// open game on an [`Engine`].
 ///
 /// [`Engine`]: crate::engine::Engine
 pub(crate) struct Search {
@@ -149,32 +140,33 @@ impl Search {
         }
     }
 
-    /// Returns whether the last [`Search::run`] used up its time and aborted
+    /// Returns whether the last search used up its time and aborted
     /// the iteration in progress, rather than stopping between iterations.
-    pub fn timed_out(&self) -> bool {
+    pub(crate) fn timed_out(&self) -> bool {
         self.timed_out
     }
 
-    /// Returns a reference to the transposition table.
     #[cfg(test)]
     pub(crate) fn tt(&self) -> &Arc<TranspositionTable> {
         &self.tt
     }
 
     /// Estimates the fraction of occupied transposition table entries.
-    pub fn tt_usage_rate(&self) -> f64 {
+    pub(crate) fn tt_usage_rate(&self) -> f64 {
         self.tt.usage_rate()
     }
 
-    /// Resets the search state for a new game.
+    /// Clears the table and its generation, the shared evaluation cache,
+    /// corrections, and endgame tracking.
     ///
-    /// Clears the transposition table, resets the TT generation counter,
-    /// flushes the evaluation cache and corrections, and resets endgame tracking.
+    /// # Panics
     ///
-    /// Waits for the engine's other searches first, as [`Search::run`]
-    /// does.
-    pub fn init(&mut self) {
-        let _turn = self.turn.wait();
+    /// Panics if `turn` belongs to another engine.
+    pub(crate) fn reset(&mut self, turn: &SearchTurn) {
+        assert!(
+            turn.belongs_to(&self.turn),
+            "the search turn belongs to another engine"
+        );
         match Arc::get_mut(&mut self.tt) {
             Some(tt) => tt.clear(),
             None => self.tt.clear_shared(),
@@ -185,13 +177,9 @@ impl Search {
         self.endgame_start_n_empties = None;
     }
 
-    /// Resizes the transposition table to `mb_size` MiB. Returns whether the
-    /// table was replaced.
-    ///
-    /// Replaces the table only when the requested size differs from the
-    /// current one, avoiding unnecessary reallocation. A game that shared its
-    /// table stops sharing it then.
-    pub fn resize_tt(&mut self, mb_size: usize) -> bool {
+    /// Replaces the table and ends sharing only if its size differs from
+    /// `mb_size` MiB. Returns whether the table was replaced.
+    pub(crate) fn resize_tt(&mut self, mb_size: usize) -> bool {
         let replace = self.tt.mb_size() != mb_size;
         if replace {
             self.tt = Arc::new(TranspositionTable::new(mb_size));
@@ -202,16 +190,14 @@ impl Search {
         replace
     }
 
-    /// Gives this game a private copy of its shared table once `board`, the
-    /// position it is to move from, is not the one another game on the table
-    /// left by its latest move. Returns whether the game got the copy, which
-    /// takes time in proportion to the table size.
-    ///
-    /// A game that shares no table keeps its table and returns `false`.
+    /// Copies the shared table if the other game made the last recorded move
+    /// and left a position different from `board`. Returns whether a copy was
+    /// made, at a cost proportional to the table size.
     ///
     /// # Panics
     ///
-    /// Panics if `turn` is the turn of another engine.
+    /// Panics if this game has a shared table record and `turn` belongs to
+    /// another engine.
     pub(crate) fn split_table_if_diverged(&mut self, turn: &SearchTurn, board: &Board) -> bool {
         let Some((shared, member)) = &self.shared else {
             return false;
@@ -231,47 +217,55 @@ impl Search {
         }
     }
 
-    /// Runs a search on the given board position, once the engine's other
-    /// searches are done.
-    ///
-    /// Selects the appropriate search strategy based on the constraint (fixed level
-    /// or time-controlled) and executes the search.
+    /// Runs a search while the caller holds the game's place and the engine's turn.
     ///
     /// # Panics
     ///
-    /// Panics if `board` has fewer than 4 discs.
-    pub fn run(&mut self, board: &Board, options: &SearchRunOptions) -> SearchResult {
-        let turn = self.turn.wait();
-        self.run_in_turn(&turn, board, options)
-    }
-
-    /// Runs a search on the given board position within `turn`.
-    ///
-    /// A thread that holds the turn calls this instead of [`Search::run`],
-    /// which would wait for that turn forever.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `board` has fewer than 4 discs, or if `turn` is the turn of
-    /// another engine.
+    /// Panics if `board` has fewer than 4 discs or `turn` belongs to another engine.
+    /// Propagates panics from the search thread and progress callback.
     pub(crate) fn run_in_turn(
-        &mut self,
+        record: &Mutex<Self>,
         turn: &SearchTurn,
         board: &Board,
         options: &SearchRunOptions,
     ) -> SearchResult {
         assert!(
-            turn.belongs_to(&self.turn),
-            "the search turn belongs to another engine"
-        );
-        assert!(
             board.empty_count() as usize <= INITIAL_EMPTY_COUNT,
             "a search needs at most {INITIAL_EMPTY_COUNT} empty squares, got {}",
             board.empty_count()
         );
-        let callback = options.callback.clone();
-        let n_empties = board.empty_count();
+        // Iteration and final callbacks may query this game's record.
+        let task = record.lock().unwrap().prepare(turn, board, options);
+        let pool = task.pool.clone();
+        let deadline = task.time_manager.clone();
+        task.tt.increment_generation();
+        let receiver = pool.start_thinking(task, options.stop_token.as_ref());
+        let outcome = receiver.recv();
+        pool.stop_timer();
+        let result = match outcome.expect("search thread exited without a result") {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
 
+        {
+            let mut search = record.lock().unwrap();
+            search.timed_out = deadline.as_ref().is_some_and(|tm| tm.timed_out());
+            if deadline.is_some() {
+                search.update_endgame_tracking(board.empty_count(), &result);
+            }
+        }
+        if let Some(callback) = &options.callback {
+            callback(SearchProgress::from_result(&result));
+        }
+        result
+    }
+
+    fn prepare(&self, turn: &SearchTurn, board: &Board, options: &SearchRunOptions) -> SearchTask {
+        assert!(
+            turn.belongs_to(&self.turn),
+            "the search turn belongs to another engine"
+        );
+        let n_empties = board.empty_count();
         let (time_manager, phase) = match &options.constraint {
             SearchConstraint::Level(level) => {
                 let phase = match level.end_selectivity(n_empties) {
@@ -293,10 +287,8 @@ impl Search {
                 (Some(tm), phase)
             }
         };
-        let is_time_mode = time_manager.is_some();
-        let deadline = time_manager.clone();
 
-        let task = SearchTask {
+        SearchTask {
             board: *board,
             mid_selectivity: midgame_selectivity(options),
             tt: self.tt.clone(),
@@ -304,24 +296,11 @@ impl Search {
             eval: self.eval.clone(),
             phase,
             multi_pv: options.multi_pv,
-            callback: callback.clone(),
+            callback: options.callback.clone(),
             time_manager,
             eval_mode: options.eval_mode,
             corrections: self.corrections.clone(),
-        };
-
-        let result = self.execute_search(task, options.stop_token.as_ref());
-        self.timed_out = deadline.is_some_and(|tm| tm.timed_out());
-
-        if let Some(callback) = callback {
-            callback(SearchProgress::from_result(&result));
         }
-
-        if is_time_mode {
-            self.update_endgame_tracking(n_empties, &result);
-        }
-
-        result
     }
 
     fn timed_root_phase(&self, n_empties: Depth) -> RootPhase {
@@ -340,11 +319,9 @@ impl Search {
         }
     }
 
-    /// Records the empty count at which an endgame solve first finished
-    /// [`ENDGAME_TRACKING_MIN_SELECTIVITY`].
-    ///
-    /// Until then, each search starts with midgame iterations, so a result
-    /// exists even if the endgame solve aborts before finishing a level.
+    /// A timed solve reaching [`ENDGAME_TRACKING_MIN_SELECTIVITY`] lets later
+    /// timed searches skip midgame iterations from the next placement onward.
+    /// At [`TIMED_ENDGAME_ROOT_MAX_EMPTIES`] empties or fewer they always do.
     fn update_endgame_tracking(&mut self, n_empties: Depth, result: &SearchResult) {
         if self
             .endgame_start_n_empties
@@ -362,23 +339,6 @@ impl Search {
         }
     }
 
-    fn execute_search(&mut self, task: SearchTask, stop: Option<&StopToken>) -> SearchResult {
-        self.tt.increment_generation();
-
-        let board = task.board;
-        let result_receiver = self.threads.start_thinking(task, stop);
-
-        let result = result_receiver.recv().unwrap_or_else(|_| {
-            // Channel closed - search thread may have panicked. Return fallback.
-            quick_move(&board, &self.eval)
-        });
-
-        self.threads.stop_timer();
-
-        result
-    }
-
-    /// Returns the [`ThreadPool`] this game searches on.
     #[cfg(test)]
     pub(crate) fn thread_pool(&self) -> Arc<ThreadPool> {
         self.threads.clone()
@@ -387,7 +347,6 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
@@ -436,6 +395,22 @@ mod tests {
     }
 
     #[test]
+    fn only_time_constraints_record_a_completed_endgame() {
+        let search = Mutex::new(search_for_tests());
+        let board = Board::from_bitboards(0x0012060f3c000080, 0x04e9b0f0c27efc7f);
+        let fixed = SearchRunOptions::with_level(Level::perfect());
+        let infinite = SearchRunOptions::with_time(TimeControlMode::Infinite);
+
+        assert_exact_score(&run(&search, &board, &fixed), 20);
+        assert_eq!(search.lock().unwrap().endgame_start_n_empties, None);
+        assert_exact_score(&run(&search, &board, &infinite), 20);
+        assert_eq!(
+            search.lock().unwrap().endgame_start_n_empties,
+            Some(board.empty_count() - 1)
+        );
+    }
+
+    #[test]
     fn timed_midgame_handoff_reuses_an_interrupted_search() {
         // FFO #9 has 15 empties. G7 and A4 both score -8.
         let board = Board::from_string(
@@ -443,10 +418,11 @@ mod tests {
             PlayerColor::White,
         )
         .unwrap();
-        let mut search = search_for_tests();
-        let pool = search.thread_pool();
+        let search = Mutex::new(search_for_tests());
+        let pool = search.lock().unwrap().thread_pool();
         let timed = || SearchRunOptions::with_time(TimeControlMode::Infinite);
-        let earlier = search.run(
+        let earlier = run(
+            &search,
             &board,
             &timed().callback(move |progress| {
                 if progress.depth == 7 && !progress.is_endgame {
@@ -459,10 +435,11 @@ mod tests {
 
         // Level1 has written the endgame tables, but the saved midgame line
         // remains the public result until Level2 completes.
-        let pool = search.thread_pool();
+        let pool = search.lock().unwrap().thread_pool();
         let saw_level1 = Arc::new(AtomicBool::new(false));
         let seen = saw_level1.clone();
-        let after_handoff = search.run(
+        let after_handoff = run(
+            &search,
             &board,
             &timed().callback(move |p| {
                 if p.is_endgame && p.selectivity == Selectivity::Level1 {
@@ -477,7 +454,8 @@ mod tests {
 
         let progress = Arc::new(Mutex::new(Vec::new()));
         let events = progress.clone();
-        let result = search.run(
+        let result = run(
+            &search,
             &board,
             &timed().callback(move |p| events.lock().unwrap().push((p.depth, p.is_endgame))),
         );
@@ -494,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_tt_reuses_same_size_replaces_changed_size_and_init_resets_generation() {
+    fn resize_tt_reuses_same_size_replaces_changed_size_and_reset_clears_generation() {
         let mut search = search_for_tests();
         let original_tt = search.tt().clone();
 
@@ -504,7 +482,7 @@ mod tests {
         search.resize_tt(0);
         assert!(Arc::ptr_eq(search.tt(), &original_tt));
 
-        search.init();
+        search.reset(&search.turn.wait());
         assert_eq!(search.tt().generation(), 0);
         assert_eq!(search.tt().usage_rate(), 0.0);
 
@@ -573,8 +551,16 @@ mod tests {
         assert_eq!(search.timed_root_phase(28), midgame(28));
     }
 
-    fn table_game() -> Search {
-        Engine::from_eval(Eval::shared_for_tests(), 8, Some(1)).new_game()
+    fn run(record: &Mutex<Search>, board: &Board, options: &SearchRunOptions) -> SearchResult {
+        let state = record.lock().unwrap().turn.clone();
+        let turn = state.wait();
+        Search::run_in_turn(record, &turn, board, options)
+    }
+
+    fn table_game() -> (Mutex<Search>, Arc<TranspositionTable>) {
+        let search = Engine::from_eval(Eval::shared_for_tests(), 8, Some(1)).new_game();
+        let tt = search.tt().clone();
+        (Mutex::new(search), tt)
     }
 
     fn assert_exact_score(result: &SearchResult, discs: i32) {
@@ -592,7 +578,7 @@ mod tests {
 
     #[test]
     fn exact_solve_reuses_a_selective_root_entry_across_generation_wrap() {
-        let mut engine = table_game();
+        let (search, tt) = table_game();
         let full = SearchRunOptions::with_level(Level::perfect());
         let weak = SearchRunOptions::with_level(Level::perfect().stopping_at(Selectivity::Level1));
         let warmup = Board::from_string(
@@ -601,14 +587,14 @@ mod tests {
         )
         .unwrap();
         for _ in 0..126 {
-            engine.run(&warmup, &full);
+            run(&search, &warmup, &full);
         }
 
         let board = Board::from_bitboards(0x0012060f3c000080_u64, 0x04e9b0f0c27efc7f_u64);
-        let previous = engine.run(&board, &weak);
+        let previous = run(&search, &board, &weak);
         assert!(previous.is_endgame());
         assert_eq!(previous.selectivity(), Selectivity::Level1);
-        let stored = engine.tt().lookup(&board, board.hash()).unwrap();
+        let stored = tt.lookup(&board, board.hash()).unwrap();
         assert_eq!(stored.bound(), Bound::Exact);
         assert_eq!(stored.selectivity(), Selectivity::Level1);
         assert_eq!(stored.score(), previous.score().unwrap());
@@ -616,9 +602,9 @@ mod tests {
 
         // Ensure the selective root entry carries a score distinct from the exact +20
         // even when Level1 ProbCut happens to match on this position.
-        let probe = engine.tt().probe(&board, board.hash());
+        let probe = tt.probe(&board, board.hash());
         let stale_score = Score::from_disc_diff(DiscScore::new(0));
-        engine.tt().store(
+        tt.store(
             probe.slot(),
             &board,
             stale_score,
@@ -629,29 +615,37 @@ mod tests {
             true,
             true,
         );
-        let seeded = engine.tt().lookup(&board, board.hash()).unwrap();
+        let seeded = tt.lookup(&board, board.hash()).unwrap();
         assert_eq!(seeded.score(), stale_score);
         assert_eq!(seeded.generation(), 127);
 
         // Independent directional minimax gives +20 on this board.
-        let exact = engine.run(&board, &full);
+        let exact = run(&search, &board, &full);
         assert_exact_score(&exact, 20);
-        assert_eq!(engine.tt().generation(), 0);
+        assert_eq!(tt.generation(), 0);
     }
 
     #[test]
     fn midgame_root_score_can_seed_an_exact_solve() {
-        let mut engine = table_game();
+        let (search, tt) = table_game();
         let board = Board::from_bitboards(0x0012060f3c000080_u64, 0x04e9b0f0c27efc7f_u64);
-        let shallow = engine.run(&board, &SearchRunOptions::with_level(Level::uniform(1, 0)));
+        let shallow = run(
+            &search,
+            &board,
+            &SearchRunOptions::with_level(Level::uniform(1, 0)),
+        );
         assert!(!shallow.is_endgame());
-        let prior = engine.tt().lookup(&board, board.hash()).unwrap();
+        let prior = tt.lookup(&board, board.hash()).unwrap();
         assert!(!prior.is_endgame());
         assert_eq!(prior.bound(), Bound::Exact);
         assert_eq!(prior.score(), shallow.score().unwrap());
         assert_ne!(prior.score().value(), 20 * 256);
 
-        let exact = engine.run(&board, &SearchRunOptions::with_level(Level::perfect()));
+        let exact = run(
+            &search,
+            &board,
+            &SearchRunOptions::with_level(Level::perfect()),
+        );
         assert_exact_score(&exact, 20);
     }
 }

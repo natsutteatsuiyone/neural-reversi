@@ -20,10 +20,13 @@ const CHECK_INTERVAL_MS: u64 = 1;
 
 /// Messages that can be sent to the main thread.
 pub(super) enum Message {
-    /// Starts a new search with the given task and returns results via the
-    /// sender. The attachment ties the caller's stop token to this search
-    /// until it ends.
-    StartThinking(SearchTask, Option<StopAttachment>, Sender<SearchResult>),
+    /// Returns the search result or panic payload to the caller. The attachment
+    /// ties the caller's stop token to this search until it ends.
+    StartThinking(
+        SearchTask,
+        Option<StopAttachment>,
+        Sender<thread::Result<SearchResult>>,
+    ),
 
     /// Signals the thread to exit.
     Exit,
@@ -237,7 +240,7 @@ impl ThreadPool {
         &self,
         task: SearchTask,
         stop: Option<&StopToken>,
-    ) -> Receiver<SearchResult> {
+    ) -> Receiver<thread::Result<SearchResult>> {
         debug_assert!(
             !self.threads.is_empty(),
             "Cannot start thinking: thread pool has been shut down"
@@ -491,7 +494,8 @@ mod tests {
         let solved = pool
             .start_thinking(task, None)
             .recv_timeout(Duration::from_secs(600))
-            .expect("search waited on a claimed child");
+            .expect("search waited on a claimed child")
+            .unwrap();
         drop(claims);
         assert_eq!(solved.score(), Some(Score::ZERO));
         assert_eq!(solved.best_move(), Some(Square::H4));
@@ -531,6 +535,7 @@ mod tests {
                 None,
             )
             .recv()
+            .unwrap()
             .unwrap();
 
         let pool = ThreadPool::new(2);
@@ -545,7 +550,8 @@ mod tests {
                 None,
             )
             .recv_timeout(Duration::from_secs(600))
-            .expect("search waited on a claimed leaf");
+            .expect("search waited on a claimed leaf")
+            .unwrap();
         drop(claims);
         assert_eq!(solved.score(), expected.score());
         assert_eq!(solved.best_move(), expected.best_move());
@@ -574,6 +580,7 @@ mod tests {
             let solved = pool
                 .start_thinking(task(endgame, EXACT_SOLVE), None)
                 .recv()
+                .unwrap()
                 .unwrap();
             assert!(solved.is_endgame());
             assert!(pool.in_flight.as_deref().unwrap().is_idle());
@@ -581,6 +588,7 @@ mod tests {
             let result = pool
                 .start_thinking(task(midgame, RootPhase::Midgame { max_depth: 10 }), None)
                 .recv()
+                .unwrap()
                 .unwrap();
             assert_eq!(result.depth(), 10);
             assert!(!pool.thinking.load(std::sync::atomic::Ordering::Acquire));
@@ -613,7 +621,7 @@ mod tests {
                 send.send((progress.nodes, progress.counters)).unwrap();
             }
         }));
-        let result = pool.start_thinking(task, None).recv().unwrap();
+        let result = pool.start_thinking(task, None).recv().unwrap().unwrap();
         let (nodes, main) = reports.try_recv().unwrap();
         let total = result.counters();
         assert_eq!(nodes, total.n_nodes);
@@ -633,7 +641,8 @@ mod tests {
         pool.abort_search();
         result
             .recv_timeout(Duration::from_secs(600))
-            .expect("aborted solve did not return");
+            .expect("aborted solve did not return")
+            .unwrap();
 
         // A leaked claim would make its position look busy to every later
         // search of this pool.
@@ -679,7 +688,8 @@ mod tests {
         );
         let result = pool.start_thinking(root, None);
         drop(pool);
-        assert!(result.recv_timeout(timeout).unwrap().best_move().is_some());
+        let result = result.recv_timeout(timeout).unwrap().unwrap();
+        assert!(result.best_move().is_some());
         assert!(!main.is_exit_requested());
 
         release.send(()).unwrap();

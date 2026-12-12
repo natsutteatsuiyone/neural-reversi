@@ -110,7 +110,7 @@ def _run_pre_task(task_id, dump, repo, probe_state):
         return None
     if task_id == "outer_state":
         check_outer_state.check(dump)
-        return (f"checked completion-state construction and rejected "
+        return (f"checked root dispatch and completion-state construction and rejected "
                 f"{check_outer_state.check_mutants(dump)} MIR mutants")
     if task_id == "move_generation":
         check_move_generation_mir.check(dump)
@@ -126,6 +126,7 @@ _EXTRACTOR_ORDER = (
     "AspirationMir/NativeRootBirth/Program.lean",
     "PvsParallel/RootStorageMir/Program.lean",
     "EndgameSearch/Thresholds.lean",
+    "RootDispatch/Program.lean",
     "OuterMir/CompletionProgram.lean",
     "EndgameSearch/CacheMir/Program.lean",
     "EndgameSearch/CacheMir/Budgets.lean",
@@ -151,6 +152,7 @@ def _run_extractor_task(name, dump, repo, probe_state):
         "AspirationMir/NativeRootBirth/Program.lean": lambda: extract_root_birth.render(dump, repo),
         "PvsParallel/RootStorageMir/Program.lean": lambda: extract_root_rows.render(dump, repo),
         "EndgameSearch/Thresholds.lean": lambda: extract_endgame_thresholds.render_thresholds(dump),
+        "RootDispatch/Program.lean": lambda: check_outer_state.render_dispatch(dump),
         "OuterMir/CompletionProgram.lean": lambda: check_outer_state.render_completion(dump, repo),
         "EndgameSearch/CacheMir/Program.lean": lambda: extract_cache.render(dump, repo),
         "EndgameSearch/CacheMir/Budgets.lean": lambda: extract_cache_budgets.render(dump, repo),
@@ -264,11 +266,12 @@ def main():
         check_inputs(args.mir, repo, args.write)
         return
 
-    # Emit every crate-wide SimplifyCfg-initial body plus the `built` MIR of the 4 modules
+    # Emit every crate-wide SimplifyCfg-initial body plus the `built` MIR of the modules
     # containing checked constants (omitting eval's embedded-weight `built` copies and unused passes).
     names = (
         PASS,
         "built&search::",
+        "built&probcut::Selectivity",
         "built&move_list::",
         "built&score::",
         "built&transposition_table::",

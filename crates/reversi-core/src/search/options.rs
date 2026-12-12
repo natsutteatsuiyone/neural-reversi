@@ -125,6 +125,14 @@ impl SearchRunOptions {
     }
 
     /// Sets the progress callback.
+    ///
+    /// The callback may query [`Engine::timed_out`] and [`Engine::tt_usage_rate`]
+    /// for any open game. The timeout flag is updated just before the
+    /// final report. Calling an operation that waits for this game or the
+    /// engine's turn from the callback will deadlock.
+    ///
+    /// [`Engine::timed_out`]: crate::engine::Engine::timed_out
+    /// [`Engine::tt_usage_rate`]: crate::engine::Engine::tt_usage_rate
     #[must_use]
     pub fn callback<F>(mut self, f: F) -> Self
     where

@@ -1,29 +1,15 @@
 module
 public import NeuralReversi.EndgameProgress
+public import NeuralReversi.RootDispatch.Program
 
 @[expose] public section
 
 namespace NeuralReversi.RootDispatch
 
-inductive Phase where
-  | midgame (maxDepth : Nat)
-  | endgame (last : Nat)
-  deriving DecidableEq
-
 def fixedPhase (mid cap : Nat) (depthFor : Nat → Nat) (empties : Nat) : Phase :=
   match EndgameProgress.endSelectivity cap depthFor empties with
   | none => .midgame mid
   | some last => .endgame last
-
-def timedPhase (empties : Nat) (tracked : Option Nat) : Phase :=
-  if empties ≤ 14 ∨ tracked.any (fun start => decide (empties ≤ start)) then .endgame 5
-  else .midgame empties
-
-def updateTracking (empties : Nat) (tracked : Option Nat) (endgame : Bool) (selectivity : Nat) :
-    Option Nat :=
-  match tracked.filter (fun start => decide (empties ≤ start)) with
-  | some start => some start
-  | none => if 0 < empties ∧ endgame = true ∧ 2 ≤ selectivity then some (empties - 1) else none
 
 def DispatchContract : Prop :=
   (∀ mid cap depthFor empties,

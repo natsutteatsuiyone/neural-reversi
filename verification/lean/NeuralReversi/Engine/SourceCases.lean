@@ -1,9 +1,36 @@
 module
+public import NeuralReversi.Engine.Admission
 public import NeuralReversi.Engine.SharedTable
 
 @[expose] public section
 
 namespace NeuralReversi.Engine.SourceCases
+
+def admissionRows : Array String := Id.run do
+  let mut rows := #[]
+  for cpus in [1, 2, 63, 64, 65, 128] do
+    for request in [none, some 0, some 1, some 2, some 63, some 64, some 65, some 128] do
+      let input := (request.map toString).getD "default"
+      rows := rows.push s!"pool {cpus} {input} {Admission.poolSize cpus request}"
+  for empty in [:65] do
+    rows := rows.push s!"board {empty} {Admission.accepts empty}"
+  for (start, count) in [(0, 3), (2 ^ 64 - 2, 2)] do
+    let mut next := start
+    for _ in [:count] do
+      match Admission.allocate next with
+      | some (id, after) =>
+        rows := rows.push s!"id {id}"
+        next := after
+      | none => rows := rows.push "exhausted"
+  return rows
+
+def checkAdmission (lines : Array String) : Except String Unit := do
+  let expected := admissionRows
+  unless lines.size == expected.size do
+    throw s!"expected {expected.size} engine admission cases, got {lines.size}"
+  for line in lines, row in expected do
+    unless line.trimAscii.toString == row do
+      throw s!"engine admission mismatch: Rust '{line}', Lean '{row}'"
 
 structure SplitInput where
   diverged : Bool

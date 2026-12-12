@@ -133,7 +133,7 @@ macro RequestAbort(originRun) begin
     end if;
 end macro;
 
-\* Consecutive search driver modeling Search::execute_search,
+\* Consecutive search driver modeling Search::run_in_turn,
 \* ThreadPool::start_thinking / SearchTimer::start / SearchTimer::stop, and
 \* Thread::main_thread_loop (including StopAttachment::drop).
 fair process Runner = RunnerId
@@ -176,7 +176,7 @@ R_Search:
         \* Main thread runs search_root and polls AbortState::is_aborted().
         skip;
 R_Detach:
-        \* Main thread drops StopAttachment before sending SearchResult.
+        \* Main thread drops StopAttachment before sending the result or panic.
         if runAttached then
             if Mutant # "detach_does_not_remove" then
                 tokenRuns[runTok] := tokenRuns[runTok] \ {<<gen, runId>>};
