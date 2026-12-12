@@ -14,6 +14,8 @@
 use crate::{
     bitboard::Bitboard, board::Board, score::DISC_SCORE_MAX, score::DiscScore, util::align::Align64,
 };
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+use std::arch::aarch64::uint64x2_t;
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 use std::arch::x86_64::__m256i;
 
@@ -22,6 +24,7 @@ const EDGE_STABILITY_SIZE: usize = 256 * 256;
 const FILE_A: u64 = 0x0101_0101_0101_0101;
 const FILE_H: u64 = 0x8080_8080_8080_8080;
 const FILE_A_INNER: u64 = 0x0001_0101_0101_0100;
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "bmi2")))]
 const FILE_H_INNER: u64 = 0x0080_8080_8080_8000;
 const CENTRAL_MASK: u64 = 0x007e_7e7e_7e7e_7e00;
 const FILES_AB: u64 = 0x0303_0303_0303_0303;
@@ -154,6 +157,9 @@ const fn init_edge_stability() -> [u8; EDGE_STABILITY_SIZE] {
     table
 }
 
+#[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+const FILE_PACK_MUL: u64 = 0x0102_0408_1020_4080;
+
 /// Unpacks bits 1-6 of an edge stability byte to the A2-A7 squares on the board.
 #[inline]
 fn unpack_a2a7(x: u8) -> u64 {
@@ -167,7 +173,7 @@ fn unpack_a2a7(x: u8) -> u64 {
         }
         _ => {
             let a = (x & 0x7e) as u64; // Extract bits 1-6
-            (a.wrapping_mul(0x0000_0408_1020_4080u64)) & FILE_A_INNER
+            a.wrapping_mul(FILE_PACK_MUL) & FILE_A_INNER
         }
     }
 }
@@ -183,10 +189,7 @@ fn unpack_h2h7(x: u8) -> u64 {
             // the current target.
             unsafe { _pdep_u64(u64::from((x & 0x7e) >> 1), FILE_H_INNER) }
         }
-        _ => {
-            let a = (x & 0x7e) as u64; // Extract bits 1-6
-            (a.wrapping_mul(0x0002_0408_1020_4000u64)) & FILE_H_INNER
-        }
+        _ => unpack_a2a7(x) << 7,
     }
 }
 
@@ -203,7 +206,7 @@ fn pack_a1a8(x: u64) -> u8 {
         }
         _ => {
             let a = x & FILE_A; // Mask A-file
-            ((a.wrapping_mul(0x0102_0408_1020_4080u64)) >> 56) as u8
+            (a.wrapping_mul(FILE_PACK_MUL) >> 56) as u8
         }
     }
 }
@@ -219,10 +222,7 @@ fn pack_h1h8(x: u64) -> u8 {
             // the current target.
             unsafe { _pext_u64(x, FILE_H) as u8 }
         }
-        _ => {
-            let a = x & FILE_H; // Mask H-file
-            ((a.wrapping_mul(0x0002_0408_1020_4081u64)) >> 56) as u8
-        }
+        _ => pack_a1a8(x >> 7),
     }
 }
 
@@ -297,7 +297,141 @@ fn get_full_lines(disc: u64) -> LineMasks {
             // SAFETY: this branch is compiled only when AVX-512VL is enabled.
             unsafe { get_full_lines_avx512(disc) }
         }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            // SAFETY: this branch is compiled only when NEON is enabled.
+            unsafe { get_full_lines_neon(disc) }
+        }
         _ => get_full_lines_scalar(disc),
+    }
+}
+
+/// Contiguous 64-byte-aligned constant table for [`get_full_lines_neon`].
+///
+/// Packing all 12 `(shift, edge_mask)` vectors into one static table lets the
+/// kernel load them with 6 `ldp q, q` instructions off a single base address
+/// instead of 12 separate `adrp` + `ldr q` literal-pool loads.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[repr(C, align(64))]
+struct FullLinesNeonConsts {
+    s1_l: [i64; 2],
+    m1_l: [u64; 2],
+    s1_r: [i64; 2],
+    m1_r: [u64; 2],
+    s2_l: [i64; 2],
+    m2_l: [u64; 2],
+    s2_r: [i64; 2],
+    m2_r: [u64; 2],
+    s4_l: [i64; 2],
+    m4_l: [u64; 2],
+    s4_r: [i64; 2],
+    m4_r: [u64; 2],
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+static FULL_LINES_NEON_CONSTS: FullLinesNeonConsts = FullLinesNeonConsts {
+    s1_l: [-7, -9],
+    m1_l: [0xff01_0101_0101_0101, 0xff80_8080_8080_8080],
+    s1_r: [7, 9],
+    m1_r: [0x8080_8080_8080_80ff, 0x0101_0101_0101_01ff],
+    s2_l: [-14, -18],
+    m2_l: [0xffff_0303_0303_0303, 0xffff_c0c0_c0c0_c0c0],
+    s2_r: [14, 18],
+    m2_r: [0xc0c0_c0c0_c0c0_ffff, 0x0303_0303_0303_ffff],
+    s4_l: [-28, -36],
+    m4_l: [0xffff_ffff_0f0f_0f0f, 0xffff_ffff_f0f0_f0f0],
+    s4_r: [28, 36],
+    m4_r: [0xf0f0_f0f0_ffff_ffff, 0x0f0f_0f0f_ffff_ffff],
+};
+
+/// Prevents LLVM from constant-folding fields of a contiguous NEON constant
+/// table back into separate `adrp` + `ldr q` literal-pool entries.
+///
+/// Marks the `asm!` block `pure` + `readonly` so it never acts as a scheduling
+/// barrier between `get_full_lines_neon` and `get_stable_edge`.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+unsafe fn anchor_neon_consts<T>(mut ptr: *const T) -> *const T {
+    unsafe {
+        std::arch::asm!(
+            "/* {0} */",
+            inout(reg) ptr,
+            options(pure, nostack, readonly),
+        );
+    }
+    ptr
+}
+
+/// Detects completely filled lines using 128-bit ARM NEON for horizontal and
+/// both diagonal directions, keeping vertical in 3 scalar rotate-and ops.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn get_full_lines_neon(disc: u64) -> LineMasks {
+    use std::arch::aarch64::*;
+
+    let mut vertical = disc;
+    vertical &= vertical.rotate_right(8);
+    vertical &= vertical.rotate_right(16);
+    vertical &= vertical.rotate_left(32);
+
+    unsafe {
+        let c = &*anchor_neon_consts(&FULL_LINES_NEON_CONSTS);
+        let d = vdupq_n_u64(disc);
+        let horizontal = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vceqq_u8(
+            vreinterpretq_u8_u64(d),
+            vdupq_n_u8(0xff),
+        )));
+
+        let mut l = vandq_u64(
+            d,
+            vorrq_u64(
+                vshlq_u64(d, vld1q_s64(c.s1_l.as_ptr())),
+                vld1q_u64(c.m1_l.as_ptr()),
+            ),
+        );
+        let mut r = vandq_u64(
+            d,
+            vorrq_u64(
+                vshlq_u64(d, vld1q_s64(c.s1_r.as_ptr())),
+                vld1q_u64(c.m1_r.as_ptr()),
+            ),
+        );
+        l = vandq_u64(
+            l,
+            vorrq_u64(
+                vshlq_u64(l, vld1q_s64(c.s2_l.as_ptr())),
+                vld1q_u64(c.m2_l.as_ptr()),
+            ),
+        );
+        r = vandq_u64(
+            r,
+            vorrq_u64(
+                vshlq_u64(r, vld1q_s64(c.s2_r.as_ptr())),
+                vld1q_u64(c.m2_r.as_ptr()),
+            ),
+        );
+        l = vandq_u64(
+            l,
+            vorrq_u64(
+                vshlq_u64(l, vld1q_s64(c.s4_l.as_ptr())),
+                vld1q_u64(c.m4_l.as_ptr()),
+            ),
+        );
+        r = vandq_u64(
+            r,
+            vorrq_u64(
+                vshlq_u64(r, vld1q_s64(c.s4_r.as_ptr())),
+                vld1q_u64(c.m4_r.as_ptr()),
+            ),
+        );
+        let diag = vandq_u64(l, r);
+
+        LineMasks {
+            horizontal,
+            vertical,
+            diag_7: vgetq_lane_u64::<0>(diag),
+            diag_9: vgetq_lane_u64::<1>(diag),
+        }
     }
 }
 
@@ -384,7 +518,13 @@ fn get_full_lines_avx512(disc: u64) -> LineMasks {
     }
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx512vl"))))]
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx512vl"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 fn get_full_lines_scalar(disc: u64) -> LineMasks {
     let mut h = disc; // Horizontal
     let mut v = disc; // Vertical
@@ -498,6 +638,7 @@ fn has_enough_opponent_discs_for_cutoff(opponent_count: u32, alpha: DiscScore) -
         >= DISC_SCORE_MAX.value() - alpha.value() + 2 * STABILITY_CUTOFF_DISC_MARGIN
 }
 
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 struct AxisSpec {
     step_1: u32,
     no_wrap_l1: u64,
@@ -508,6 +649,7 @@ struct AxisSpec {
     no_wrap_r4: u64,
 }
 
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 impl AxisSpec {
     #[inline(always)]
     const fn step_2(&self) -> u32 {
@@ -520,6 +662,7 @@ impl AxisSpec {
     }
 }
 
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const AXIS_H: AxisSpec = AxisSpec {
     step_1: 1,
     no_wrap_l1: !FILE_A,
@@ -529,6 +672,7 @@ const AXIS_H: AxisSpec = AxisSpec {
     no_wrap_r2: !FILES_GH,
     no_wrap_r4: !FILES_EH,
 };
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const AXIS_V: AxisSpec = AxisSpec {
     step_1: 8,
     no_wrap_l1: !0,
@@ -538,6 +682,7 @@ const AXIS_V: AxisSpec = AxisSpec {
     no_wrap_r2: !0,
     no_wrap_r4: !0,
 };
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const AXIS_D7: AxisSpec = AxisSpec {
     step_1: 7,
     no_wrap_l1: !FILE_H,
@@ -547,6 +692,7 @@ const AXIS_D7: AxisSpec = AxisSpec {
     no_wrap_r2: !FILES_AB,
     no_wrap_r4: !FILES_AD,
 };
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const AXIS_D9: AxisSpec = AxisSpec {
     step_1: 9,
     no_wrap_l1: !FILE_A,
@@ -804,7 +950,300 @@ fn single_empty_line_stable_avx2(player: u64, opponent: u64, stable: u64) -> u64
     get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[derive(Clone, Copy)]
+struct NeonAxes {
+    /// Lane 0: horizontal, lane 1: vertical.
+    hv: uint64x2_t,
+    /// Lane 0: `diag_7` (`/`), lane 1: `diag_9` (`\`).
+    diag: uint64x2_t,
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[repr(C)]
+struct NeonDirConsts {
+    s1: [i64; 2],
+    n1: [u64; 2],
+    s2: [i64; 2],
+    n2: [u64; 2],
+    s4: [i64; 2],
+    n4: [u64; 2],
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[repr(C, align(64))]
+struct SingleEmptyNeonConsts {
+    hv_l: NeonDirConsts,
+    hv_r: NeonDirConsts,
+    d_l: NeonDirConsts,
+    d_r: NeonDirConsts,
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+static SINGLE_EMPTY_NEON_CONSTS: SingleEmptyNeonConsts = SingleEmptyNeonConsts {
+    hv_l: NeonDirConsts {
+        s1: [1, 8],
+        n1: [!FILE_A, !0],
+        s2: [2, 16],
+        n2: [!FILES_AB, !0],
+        s4: [4, 32],
+        n4: [!FILES_AD, !0],
+    },
+    hv_r: NeonDirConsts {
+        s1: [-1, -8],
+        n1: [!FILE_H, !0],
+        s2: [-2, -16],
+        n2: [!FILES_GH, !0],
+        s4: [-4, -32],
+        n4: [!FILES_EH, !0],
+    },
+    d_l: NeonDirConsts {
+        s1: [7, 9],
+        n1: [!FILE_H, !FILE_A],
+        s2: [14, 18],
+        n2: [!FILES_GH, !FILES_AB],
+        s4: [28, 36],
+        n4: [!FILES_EH, !FILES_AD],
+    },
+    d_r: NeonDirConsts {
+        s1: [-7, -9],
+        n1: [!FILE_A, !FILE_H],
+        s2: [-14, -18],
+        n2: [!FILES_AB, !FILES_GH],
+        s4: [-28, -36],
+        n4: [!FILES_AD, !FILES_EH],
+    },
+};
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn scan_dir_neon(e: uint64x2_t, c: &NeonDirConsts) -> (uint64x2_t, uint64x2_t) {
+    use std::arch::aarch64::*;
+
+    unsafe {
+        let s1 = vld1q_s64(c.s1.as_ptr());
+        let n1 = vld1q_u64(c.n1.as_ptr());
+        let m1 = vandq_u64(vshlq_u64(e, s1), n1);
+        let c1 = vorrq_u64(e, m1);
+        let c2 = vandq_u64(e, m1);
+
+        let s2 = vld1q_s64(c.s2.as_ptr());
+        let n2 = vld1q_u64(c.n2.as_ptr());
+        let m2 = vandq_u64(vshlq_u64(c1, s2), n2);
+        let c2_sh2 = vandq_u64(vshlq_u64(c2, s2), n2);
+        let c2 = vorrq_u64(vorrq_u64(c2, c2_sh2), vandq_u64(c1, m2));
+        let c1 = vorrq_u64(c1, m2);
+
+        let s4 = vld1q_s64(c.s4.as_ptr());
+        let n4 = vld1q_u64(c.n4.as_ptr());
+        let m4 = vandq_u64(vshlq_u64(c1, s4), n4);
+        let c2_sh4 = vandq_u64(vshlq_u64(c2, s4), n4);
+        let c2 = vorrq_u64(vorrq_u64(c2, c2_sh4), vandq_u64(c1, m4));
+        let c1 = vorrq_u64(c1, m4);
+
+        (c1, c2)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn scan_empties_neon(
+    empties: uint64x2_t,
+    c: &SingleEmptyNeonConsts,
+) -> (NeonAxes, NeonAxes, NeonAxes, NeonAxes) {
+    use std::arch::aarch64::*;
+
+    let (hv_l1, hv_l2) = scan_dir_neon(empties, &c.hv_l);
+    let (hv_r1, hv_r2) = scan_dir_neon(empties, &c.hv_r);
+    let (d_l1, d_l2) = scan_dir_neon(empties, &c.d_l);
+    let (d_r1, d_r2) = scan_dir_neon(empties, &c.d_r);
+
+    // Compute `l1 & !r1` before masking out `l2`, because `l1`/`r1` finish
+    // two cycles ahead of `l2`/`r2`.
+    let one_l = NeonAxes {
+        hv: vbicq_u64(vbicq_u64(hv_l1, hv_r1), hv_l2),
+        diag: vbicq_u64(vbicq_u64(d_l1, d_r1), d_l2),
+    };
+    let one_r = NeonAxes {
+        hv: vbicq_u64(vbicq_u64(hv_r1, hv_l1), hv_r2),
+        diag: vbicq_u64(vbicq_u64(d_r1, d_l1), d_r2),
+    };
+    (
+        NeonAxes {
+            hv: hv_l1,
+            diag: d_l1,
+        },
+        NeonAxes {
+            hv: hv_r1,
+            diag: d_r1,
+        },
+        one_l,
+        one_r,
+    )
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn adjacent_lanes_neon(bits: uint64x2_t, c: &SingleEmptyNeonConsts) -> NeonAxes {
+    use std::arch::aarch64::*;
+
+    unsafe {
+        let hv = vorrq_u64(
+            vandq_u64(
+                vshlq_u64(bits, vld1q_s64(c.hv_l.s1.as_ptr())),
+                vld1q_u64(c.hv_l.n1.as_ptr()),
+            ),
+            vandq_u64(
+                vshlq_u64(bits, vld1q_s64(c.hv_r.s1.as_ptr())),
+                vld1q_u64(c.hv_r.n1.as_ptr()),
+            ),
+        );
+        let diag = vorrq_u64(
+            vandq_u64(
+                vshlq_u64(bits, vld1q_s64(c.d_l.s1.as_ptr())),
+                vld1q_u64(c.d_l.n1.as_ptr()),
+            ),
+            vandq_u64(
+                vshlq_u64(bits, vld1q_s64(c.d_r.s1.as_ptr())),
+                vld1q_u64(c.d_r.n1.as_ptr()),
+            ),
+        );
+        NeonAxes { hv, diag }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn lock_other_axes_neon(discs: uint64x2_t, unsafe_axes: NeonAxes) -> NeonAxes {
+    use std::arch::aarch64::*;
+
+    // Compute `discs & !unsafe_axes` in parallel with the lane swaps so
+    // `no_hv` and `no_diag` finish in 4 cycles instead of 6.
+    let d_no_hv = vbicq_u64(discs, unsafe_axes.hv);
+    let d_no_diag = vbicq_u64(discs, unsafe_axes.diag);
+    let hv_swap = vextq_u64::<1>(unsafe_axes.hv, unsafe_axes.hv);
+    let diag_swap = vextq_u64::<1>(unsafe_axes.diag, unsafe_axes.diag);
+    let no_hv = vbicq_u64(d_no_hv, hv_swap);
+    let no_diag = vbicq_u64(d_no_diag, diag_swap);
+    NeonAxes {
+        hv: vbicq_u64(no_diag, hv_swap),
+        diag: vbicq_u64(no_hv, diag_swap),
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn propagate_dir_neon(seed: uint64x2_t, c: &NeonDirConsts) -> uint64x2_t {
+    use std::arch::aarch64::*;
+
+    unsafe {
+        let mut x = seed;
+        x = vorrq_u64(
+            x,
+            vandq_u64(
+                vshlq_u64(x, vld1q_s64(c.s1.as_ptr())),
+                vld1q_u64(c.n1.as_ptr()),
+            ),
+        );
+        x = vorrq_u64(
+            x,
+            vandq_u64(
+                vshlq_u64(x, vld1q_s64(c.s2.as_ptr())),
+                vld1q_u64(c.n2.as_ptr()),
+            ),
+        );
+        vorrq_u64(
+            x,
+            vandq_u64(
+                vshlq_u64(x, vld1q_s64(c.s4.as_ptr())),
+                vld1q_u64(c.n4.as_ptr()),
+            ),
+        )
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn propagate_neon(
+    locked: NeonAxes,
+    one_l: NeonAxes,
+    one_r: NeonAxes,
+    c: &SingleEmptyNeonConsts,
+) -> (NeonAxes, NeonAxes) {
+    use std::arch::aarch64::*;
+
+    let l = NeonAxes {
+        hv: propagate_dir_neon(vandq_u64(locked.hv, one_l.hv), &c.hv_l),
+        diag: propagate_dir_neon(vandq_u64(locked.diag, one_l.diag), &c.d_l),
+    };
+    let r = NeonAxes {
+        hv: propagate_dir_neon(vandq_u64(locked.hv, one_r.hv), &c.hv_r),
+        diag: propagate_dir_neon(vandq_u64(locked.diag, one_r.diag), &c.d_r),
+    };
+    (l, r)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64 {
+    use std::arch::aarch64::*;
+
+    let c = &SINGLE_EMPTY_NEON_CONSTS;
+    let occ = player | opponent;
+    let empties = vdupq_n_u64(!occ);
+    let (l1, r1, one_l, one_r) = scan_empties_neon(empties, c);
+    let prev_touch = adjacent_lanes_neon(vdupq_n_u64(stable), c);
+    let opp_edge = get_stable_edge(opponent, occ);
+    let opp_edge_touch = adjacent_lanes_neon(vdupq_n_u64(opp_edge), c);
+
+    let has = NeonAxes {
+        hv: vorrq_u64(l1.hv, r1.hv),
+        diag: vorrq_u64(l1.diag, r1.diag),
+    };
+    let p_unsafe = NeonAxes {
+        hv: vbicq_u64(has.hv, prev_touch.hv),
+        diag: vbicq_u64(has.diag, prev_touch.diag),
+    };
+    let opp_u0 = NeonAxes {
+        hv: vbicq_u64(has.hv, opp_edge_touch.hv),
+        diag: vbicq_u64(has.diag, opp_edge_touch.diag),
+    };
+
+    let p_locked = lock_other_axes_neon(vdupq_n_u64(player), p_unsafe);
+    let (pl, pr) = propagate_neon(p_locked, one_l, one_r, c);
+
+    let opp_unsafe = NeonAxes {
+        hv: vbicq_u64(vbicq_u64(opp_u0.hv, pl.hv), pr.hv),
+        diag: vbicq_u64(vbicq_u64(opp_u0.diag, pl.diag), pr.diag),
+    };
+    let opp_locked = lock_other_axes_neon(vdupq_n_u64(opponent), opp_unsafe);
+    let (bl, br) = propagate_neon(opp_locked, one_l, one_r, c);
+
+    let safe_hv = vornq_u64(vorrq_u64(bl.hv, br.hv), p_unsafe.hv);
+    let safe_diag = vornq_u64(vorrq_u64(bl.diag, br.diag), p_unsafe.diag);
+    let safe_lines = LineMasks {
+        horizontal: vgetq_lane_u64::<0>(safe_hv),
+        vertical: vgetq_lane_u64::<1>(safe_hv),
+        diag_7: vgetq_lane_u64::<0>(safe_diag),
+        diag_9: vgetq_lane_u64::<1>(safe_diag),
+    };
+
+    get_stable_by_contact(player & CENTRAL_MASK, stable, safe_lines)
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 #[inline(always)]
 fn scan_axis_scalar(e: u64, axis: &AxisSpec) -> (u64, u64, u64) {
     let ml = (e << axis.step_1) & axis.no_wrap_l1;
@@ -830,13 +1269,25 @@ fn scan_axis_scalar(e: u64, axis: &AxisSpec) -> (u64, u64, u64) {
     (l1 | r1, l1 & !(l2 | r1), r1 & !(r2 | l1))
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 #[inline(always)]
 fn adjacent_axis(bits: u64, axis: &AxisSpec) -> u64 {
     ((bits << axis.step_1) & axis.no_wrap_l1) | ((bits >> axis.step_1) & axis.no_wrap_r1)
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 #[inline(always)]
 fn lock_other_axes_scalar(discs: u64, unsafe_lines: LineMasks) -> LineMasks {
     let no_hv = discs & !(unsafe_lines.horizontal | unsafe_lines.vertical);
@@ -849,7 +1300,13 @@ fn lock_other_axes_scalar(discs: u64, unsafe_lines: LineMasks) -> LineMasks {
     }
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 #[inline(always)]
 fn propagate_axis(locked: u64, one_l: u64, one_r: u64, axis: &AxisSpec) -> u64 {
     let mut l = locked & one_l;
@@ -865,7 +1322,13 @@ fn propagate_axis(locked: u64, one_l: u64, one_r: u64, axis: &AxisSpec) -> u64 {
     l | r
 }
 
-#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
 fn single_empty_line_stable_scalar(player: u64, opponent: u64, stable: u64) -> u64 {
     let occ = player | opponent;
     let empties = !occ;
@@ -915,6 +1378,9 @@ fn single_empty_line_stable_impl(player: u64, opponent: u64, stable: u64) -> u64
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx2") => unsafe {
             single_empty_line_stable_avx2(player, opponent, stable)
+        },
+        all(target_arch = "aarch64", target_feature = "neon") => unsafe {
+            single_empty_line_stable_neon(player, opponent, stable)
         },
         _ => single_empty_line_stable_scalar(player, opponent, stable),
     }
@@ -1337,6 +1803,12 @@ mod tests {
                     expected,
                     "avx2 mismatch on {board:?}"
                 );
+                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+                assert_eq!(
+                    unsafe { single_empty_line_stable_neon(player, opponent, stable) },
+                    expected,
+                    "neon mismatch on {board:?}"
+                );
                 n_added += (extended & !stable).count_ones();
             }
         }
@@ -1458,6 +1930,12 @@ mod tests {
                 unsafe { get_full_lines_avx512(disc) },
                 expected,
                 "avx512 mismatch on disc={disc:#018x}"
+            );
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            assert_eq!(
+                unsafe { get_full_lines_neon(disc) },
+                expected,
+                "neon mismatch on disc={disc:#018x}"
             );
         }
     }
