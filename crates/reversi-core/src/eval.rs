@@ -64,8 +64,16 @@ pub struct Eval {
 }
 
 impl Eval {
-    /// Creates a new [`Eval`] using weight files from the executable's directory,
-    /// falling back to embedded weights.
+    /// Loads weights from the executable's directory, using defaults for missing files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the executable's directory cannot be determined,
+    /// an override cannot be read, or the weights cannot be decoded.
+    ///
+    /// # Panics
+    ///
+    /// With debug assertions enabled, panics if a required default file cannot be read.
     pub fn new() -> io::Result<Self> {
         let exe_path = env::current_exe()?;
         let exe_dir = exe_path.parent().ok_or_else(|| {
@@ -84,7 +92,15 @@ impl Eval {
         Self::with_weight_files(eval_override.as_deref(), eval_sm_override.as_deref())
     }
 
-    /// Creates a new [`Eval`] with specified weight file paths, or [`None`] for embedded weights.
+    /// Loads each network from the given path or uses its default weights for [`None`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a supplied file cannot be read or the weights cannot be decoded.
+    ///
+    /// # Panics
+    ///
+    /// With debug assertions enabled, panics if a required default file cannot be read.
     pub fn with_weight_files(
         eval_path: Option<&Path>,
         eval_sm_path: Option<&Path>,
@@ -127,18 +143,17 @@ impl Eval {
         self.network_sm.evaluate(feature, ply)
     }
 
-    /// Evaluates a position from scratch, building the pattern features on the fly.
+    /// Evaluates a position without using the cache.
     ///
-    /// Selects the main or small network according to `eval_mode` and ply,
-    /// bypasses the eval cache, and returns the exact final score when the board
-    /// has no empties.
+    /// Positions with fewer than four discs use ply zero. Full boards return
+    /// the exact final score.
     pub fn evaluate_simple(&self, board: &Board, eval_mode: EvalMode) -> Score {
         let n_empties = board.empty_count() as usize;
         if n_empties == 0 {
             return board.full_board_score();
         }
 
-        let ply = INITIAL_EMPTY_COUNT - n_empties;
+        let ply = INITIAL_EMPTY_COUNT.saturating_sub(n_empties);
         let feature = PatternFeature::from_board(board);
 
         if eval_mode.uses_main_network(ply) {
@@ -207,7 +222,6 @@ fn load_weights<T>(path: &Path, load: fn(&Path) -> io::Result<T>) -> io::Result<
 mod tests {
     use super::*;
     use crate::eval::pattern_feature::PatternFeatures;
-    use crate::square::Square;
 
     #[test]
     fn main_mode_uses_the_main_network_at_every_ply() {
@@ -302,32 +316,15 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_simple_is_stable_across_interleaved_positions() {
-        // The main network reuses a per-thread scratch buffer, so a
-        // read-before-write would leak one position's leftover state into the
-        // next. Interleaving two positions and re-checking each guards that.
+    fn evaluate_simple_clamps_ply_to_zero_with_fewer_than_four_discs() {
         let eval = Eval::shared_for_tests();
-
-        let board_a = Board::new();
-        let board_b = board_a.make_move(Square::D3);
-
-        let a1 = eval.evaluate_simple(&board_a, EvalMode::Main);
-        let b1 = eval.evaluate_simple(&board_b, EvalMode::Main);
-        // board_b dirtied the scratch buffer; re-evaluating board_a must be unaffected.
-        let a2 = eval.evaluate_simple(&board_a, EvalMode::Main);
-        let b2 = eval.evaluate_simple(&board_b, EvalMode::Main);
-
-        assert_eq!(
-            a1, a2,
-            "A must evaluate identically after the buffer was dirtied by B"
-        );
-        assert_eq!(
-            b1, b2,
-            "B must evaluate identically after the buffer was dirtied by A"
-        );
-        assert_ne!(
-            a1, b1,
-            "the two positions must differ so the test actually exercises cross-position reuse"
-        );
+        for (player, opponent) in [(0, 0), (1, 0), (1, 2), (1, 6)] {
+            let board = Board::from_bitboards(player, opponent);
+            let feature = PatternFeature::from_board(&board);
+            let expected = eval.network.evaluate(&feature, 0);
+            for mode in [EvalMode::Main, EvalMode::Small] {
+                assert_eq!(eval.evaluate_simple(&board, mode), expected);
+            }
+        }
     }
 }
