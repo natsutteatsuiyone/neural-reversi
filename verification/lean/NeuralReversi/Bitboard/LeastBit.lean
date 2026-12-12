@@ -66,16 +66,14 @@ theorem clearLsb_zero_iff_atMostOne (bits : Bits) :
 
 def SingleBitContract : Prop :=
   ∀ bits : Bits,
-    (hasSingleBitNonzero bits = true ↔
+    (clearLsb bits = 0 ↔
       ∀ i j, bits.getLsbD i = true → bits.getLsbD j = true → i = j) ∧
-    (bits ≠ 0 → (hasSingleBitNonzero bits = true ↔
+    (bits ≠ 0 → (clearLsb bits = 0 ↔
       ∃ i, bits.getLsbD i = true ∧ ∀ j, bits.getLsbD j = true → j = i))
 
 theorem singleBitContract_proven : SingleBitContract := by
   intro bits
-  have criterion : hasSingleBitNonzero bits = true ↔
-      ∀ i j, bits.getLsbD i = true → bits.getLsbD j = true → i = j := by
-    simpa [hasSingleBitNonzero, clearLsb] using clearLsb_zero_iff_atMostOne bits
+  have criterion := clearLsb_zero_iff_atMostOne bits
   refine ⟨criterion, ?_⟩
   intro nonzero
   rw [criterion]
@@ -138,6 +136,30 @@ theorem leastSquareContract_proven : LeastSquareContract := by
     · simp_all [lsbSquareUnchecked, sq]
     · exact ⟨hlt, BitVec.getLsbD_true_ctz_of_ne_zero nonzero,
         fun _ hi => BitVec.getLsbD_false_of_lt_ctz hi⟩
+
+def onlyMove (bits : Bits) : Option Square :=
+  if bits = 0 then none else if clearLsb bits = 0 then lsbSquare bits else none
+
+def OnlyMoveContract : Prop :=
+  ∀ (bits : Bits) (sq : Square), onlyMove bits = some sq ↔
+    bits.getLsbD sq.val = true ∧ ∀ j, bits.getLsbD j = true → j = sq.val
+
+theorem onlyMoveContract_proven : OnlyMoveContract := by
+  intro bits sq
+  by_cases h : bits = 0
+  · simp [h, onlyMove]
+  obtain ⟨first, found, _, _, _, present, _⟩ := leastSquareContract_proven.2.2.2 bits h
+  simp only [onlyMove, h, ↓reduceIte, found]
+  constructor
+  · intro result
+    split at result
+    · rename_i cleared
+      cases result
+      exact ⟨present, fun j hj => (clearLsb_zero_iff_atMostOne bits).mp cleared j _ hj present⟩
+    · contradiction
+  · rintro ⟨hs, unique⟩
+    have cleared := ((singleBitContract_proven bits).2 h).mpr ⟨sq.val, hs, unique⟩
+    rw [ite_eq_left cleared, Fin.ext (unique _ present)]
 
 def popLsb (debugAssertions : Bool) (bits : Bits) :
     Except String (NeuralReversi.Square.Square × Bits) :=

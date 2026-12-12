@@ -143,9 +143,9 @@ fn position(request: &Request) -> Result<Board, String> {
     let mut opponent = Bitboard::new(0);
     for (sq, &cell) in Square::iter().zip(&request.board) {
         if cell == request.color {
-            player = player.set(sq);
+            player = player.with_square(sq);
         } else if cell == opponent_color {
-            opponent = opponent.set(sq);
+            opponent = opponent.with_square(sq);
         } else if cell != 0 {
             return Err(format!("invalid cell {cell} at {sq}"));
         }

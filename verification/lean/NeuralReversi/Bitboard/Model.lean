@@ -16,8 +16,6 @@ def applyMove (bits flipped : Bits) (sq : Square) : Bits :=
 
 def clearLsb (bits : Bits) : Bits := bits &&& (bits - 1)
 
-def hasSingleBitNonzero (bits : Bits) : Bool := (bits &&& (bits - 1)) == 0
-
 def count (bits : Bits) : BitVec 32 := bits.cpop.setWidth 32
 
 end NeuralReversi.Bitboard

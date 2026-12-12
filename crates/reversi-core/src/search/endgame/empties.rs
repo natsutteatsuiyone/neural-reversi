@@ -131,7 +131,7 @@ mod tests {
     fn empties_of(squares: &[Square]) -> Bitboard {
         squares
             .iter()
-            .fold(Bitboard::new(0), |empties, &sq| empties.set(sq))
+            .fold(Bitboard::new(0), |empties, &sq| empties.with_square(sq))
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
         let mut odd = Bitboard::new(0);
         let mut bits = Bitboard::new(0);
         for sq in Square::iter() {
-            bits = bits.set(sq);
+            bits = bits.with_square(sq);
             odd ^= quadrant(sq);
             assert_eq!(odd_quadrants(bits), odd, "{sq:?}");
         }

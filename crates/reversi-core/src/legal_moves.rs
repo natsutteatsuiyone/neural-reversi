@@ -53,7 +53,7 @@ impl LegalMoves {
     /// Returns the move if there is exactly one.
     #[inline(always)]
     pub fn only_move(self) -> Option<Square> {
-        if self.0.is_empty() || !self.0.has_single_bit_nonzero() {
+        if self.0.is_empty() || !self.0.clear_lsb().is_empty() {
             return None;
         }
         self.0.lsb_square()
@@ -143,6 +143,13 @@ mod tests {
         let single_board = Board::from_bitboards(Square::A1.bitboard(), Square::B1.bitboard());
         let single = LegalMoves::new(&single_board);
         assert_eq!(single.only_move(), Some(Square::C1));
+
+        for sq in Square::iter() {
+            assert_eq!(LegalMoves(sq.bitboard()).only_move(), Some(sq));
+        }
+
+        let pair = LegalMoves(Square::A1.bitboard() | Square::H8.bitboard());
+        assert_eq!(pair.only_move(), None);
     }
 
     #[test]

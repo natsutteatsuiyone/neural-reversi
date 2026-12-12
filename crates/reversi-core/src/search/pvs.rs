@@ -1012,7 +1012,7 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
                         return EtcOutcome::Cutoff(score);
                     }
                     if matches!(bound, Bound::Exact | Bound::Lower) && score <= alpha {
-                        proven_fail_low = proven_fail_low.set(child.sq);
+                        proven_fail_low = proven_fail_low.with_square(child.sq);
                         proven_best = proven_best.max(score);
                         proven_min_sel = proven_min_sel.min(sel);
                         proven_count += 1;

@@ -111,9 +111,9 @@ impl Board {
 
         for (square, c) in Square::iter().zip(board_string.chars()) {
             if c == player_char {
-                player = player.set(square);
+                player = player.with_square(square);
             } else if c == opponent_char {
-                opponent = opponent.set(square);
+                opponent = opponent.with_square(square);
             } else if c != '-' {
                 return Err(BoardError::InvalidChar {
                     char: c,
