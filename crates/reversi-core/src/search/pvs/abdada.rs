@@ -11,13 +11,13 @@ use crate::legal_moves::LegalMoves;
 use crate::move_list::{Move, MoveList};
 use crate::probcut::Selectivity;
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::node_type::{NodeType, NonPV, PV};
 use crate::search::strategy::SearchStrategy;
 use crate::search::threading::{Claim, FreshClaim, Thread};
 use crate::transposition_table::{Bound, TranspositionTable};
-use crate::types::Depth;
 
 use super::ancestors::AncestorStack;
 use super::{EarlyExit, NodeBest, NodeFrame, check_child_exit};

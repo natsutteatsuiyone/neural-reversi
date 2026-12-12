@@ -14,6 +14,7 @@ use crate::board::Board;
 use crate::eval::{Eval, EvalMode};
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::counters::SearchCounters;
 use crate::search::node_type::Root;
@@ -22,7 +23,6 @@ use crate::search::strategy::EndGameStrategy;
 use crate::search::threading::{HelperJob, RootEpoch, RootEpochState, Thread, ThreadPool};
 use crate::search::{SearchTask, search};
 use crate::transposition_table::TranspositionTable;
-use crate::types::Depth;
 
 use super::{DEPTH_TO_NWS, MAX_NWS_EMPTIES};
 

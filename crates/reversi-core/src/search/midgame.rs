@@ -14,6 +14,7 @@ use crate::move_list::MoveList;
 use crate::probcut;
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::search::aspiration::{ASPIRATION_MIN_DEPTH, midgame_window, retry_midgame};
 use crate::search::context::SearchContext;
 use crate::search::endgame;
@@ -26,7 +27,6 @@ use crate::search::time_control::{record_abort, should_stop_iteration};
 use crate::search::{SearchProgress, SearchTask, search};
 use crate::square::Square;
 use crate::transposition_table::Bound;
-use crate::types::Depth;
 
 use lazy_smp::{Helpers, vote_best};
 

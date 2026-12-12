@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::probcut::{ENDGAME_STEPS, Selectivity};
+use crate::search::Depth;
 use crate::search::threading::AbortState;
 use crate::square::Square;
-use crate::types::Depth;
 
 mod endgame_budget;
 mod settings;

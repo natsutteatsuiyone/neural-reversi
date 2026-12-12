@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::aspiration::widen_aspiration_window;
 use crate::engine::node_type::{NodeType, Root};
 use crate::score::{DiscScore, Score};
-use crate::types::Depth;
+use crate::search::Depth;
 
 struct Board;
 struct EndGameStrategy;

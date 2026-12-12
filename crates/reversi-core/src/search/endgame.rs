@@ -21,6 +21,7 @@ use crate::probcut;
 use crate::probcut::Selectivity;
 use crate::score::{DISC_SCORE_INF, DISC_SCORE_MAX};
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::search::aspiration::widen_aspiration_window;
 use crate::search::context::SearchContext;
 use crate::search::node_type::NonPV;
@@ -33,7 +34,6 @@ use crate::search::{SearchProgress, SearchTask, midgame};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
 use crate::transposition_table::{Bound, TTEntryData, TTSlot};
-use crate::types::Depth;
 
 #[cfg(test)]
 pub(in crate::search) use self::abdada::MIN_DEFER_DEPTH;

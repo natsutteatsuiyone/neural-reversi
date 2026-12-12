@@ -2,7 +2,7 @@
 
 use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::probcut::{ENDGAME_STEPS, Selectivity};
-use crate::types::Depth;
+use crate::search::Depth;
 
 /// Depth limits of a fixed-level search.
 ///

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use reversi_core::{
-    board::Board, game_state::GameState, move_list::MoveList, square::Square, types::Depth,
+    board::Board, game_state::GameState, move_list::MoveList, search::Depth, square::Square,
 };
 
 pub(crate) fn generate(max_depth: Depth) -> anyhow::Result<()> {

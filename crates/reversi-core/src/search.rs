@@ -39,7 +39,9 @@ use crate::search::result::SearchResult;
 use crate::search::threading::{Thread, ThreadPool};
 use crate::search::time_control::TimeManager;
 use crate::transposition_table::TranspositionTable;
-use crate::types::Depth;
+
+/// Search depth.
+pub type Depth = u32;
 
 /// Minimum number of empties at which endgame ProbCut can run.
 pub const ENDGAME_MIN_PROBCUT_DEPTH: Depth =

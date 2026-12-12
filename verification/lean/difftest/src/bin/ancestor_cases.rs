@@ -27,10 +27,6 @@ mod score {
     }
 }
 
-mod types {
-    pub type Depth = u32;
-}
-
 /// Stand-in for the transposition table: an entry cuts when its score
 /// reaches beta.
 mod transposition_table {
@@ -40,7 +36,7 @@ mod transposition_table {
     use crate::board::Board;
     use crate::probcut::Selectivity;
     use crate::score::Score;
-    use crate::types::Depth;
+    use crate::search::Depth;
 
     #[derive(Default)]
     pub struct TranspositionTable(pub RefCell<HashMap<u64, Score>>);
@@ -66,6 +62,8 @@ mod transposition_table {
 
 #[path = "../../../../../crates/reversi-core/src/search"]
 mod search {
+    pub type Depth = u32;
+
     #[allow(dead_code)]
     #[path = "pvs/ancestors.rs"]
     mod ancestors;

@@ -5,13 +5,13 @@ use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::search::LMR_MIN_DEPTH;
 use crate::search::context::SearchContext;
 use crate::search::midgame;
 use crate::search::node_type::NodeType;
 use crate::search::strategy::SearchStrategy;
 use crate::square::Square;
-use crate::types::Depth;
 
 use super::{Move, MoveList};
 

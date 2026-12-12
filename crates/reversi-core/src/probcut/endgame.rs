@@ -11,7 +11,7 @@
 use crate::bitboard::Bitboard;
 use crate::probcut::{Selectivity, screen_threshold, verification_threshold};
 use crate::score::Score;
-use crate::types::Depth;
+use crate::search::Depth;
 
 /// Depth of the verification search.
 pub const VERIFY_DEPTH: Depth = 2;

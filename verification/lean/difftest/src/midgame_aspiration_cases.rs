@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use crate::aspiration::{midgame_window, retry_midgame};
 use crate::score::Score;
 use crate::square::Square;
-use crate::types::Depth;
+use crate::search::Depth;
 
 struct SearchContext {
     root_moves: RootMoves,

@@ -16,10 +16,10 @@ use reversi_core::board::Board;
 use reversi_core::engine::{Engine, GameId};
 use reversi_core::game_state::GameState;
 use reversi_core::level::Level;
+use reversi_core::search::Depth;
 use reversi_core::search::SearchRunOptions;
 use reversi_core::search::options::SearchOptions;
 use reversi_core::square::Square;
-use reversi_core::types::Depth;
 
 use crate::opening;
 use crate::record::{GameRecord, append_records, read_last_game_id, truncate_incomplete_record};

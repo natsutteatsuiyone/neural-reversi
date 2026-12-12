@@ -30,7 +30,7 @@ use reversi_core::{
     probcut::{self, Selectivity, midgame_trace::MidgameTraceRecord, probcut_depth},
     search::{SearchRunOptions, options::SearchOptions},
 };
-use reversi_core::{constants::INITIAL_EMPTY_COUNT, eval::EVAL_FILE_NAME, types::Depth};
+use reversi_core::{constants::INITIAL_EMPTY_COUNT, eval::EVAL_FILE_NAME, search::Depth};
 
 #[cfg(feature = "trace")]
 use crate::probcut::{AttemptSample, HOLDOUT_FOLD, for_each_game_line, game_fold, replay};

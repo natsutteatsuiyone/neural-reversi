@@ -19,9 +19,8 @@ use reversi_core::{
     level::Level,
     player_color::PlayerColor,
     score::Score,
-    search::{SearchRunOptions, options::SearchOptions},
+    search::{Depth, SearchRunOptions, options::SearchOptions},
     square::Square,
-    types::Depth,
 };
 
 pub(crate) const NUM_FOLDS: usize = 5;

@@ -17,6 +17,7 @@ use crate::legal_moves::LegalMoves;
 use crate::move_list::{Move, MoveList};
 use crate::probcut::Selectivity;
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::node_type::{NodeType, NonPV, PV};
 use crate::search::strategy::{EndGameStrategy, SearchStrategy};
@@ -24,7 +25,6 @@ use crate::search::threading::{Claim, FreshClaim, Thread};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
 use crate::transposition_table::{Bound, TTSlot};
-use crate::types::Depth;
 
 pub(in crate::search) use self::abdada::AbdadaState;
 use self::abdada::{

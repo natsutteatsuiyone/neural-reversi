@@ -2,8 +2,8 @@ use std::num::NonZeroUsize;
 
 use crate::constants::BOARD_SQUARES;
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::square::Square;
-use crate::types::Depth;
 
 const SKIP_SIZE: [Depth; 20] = [1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4];
 const SKIP_PHASE: [Depth; 20] = [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 7];

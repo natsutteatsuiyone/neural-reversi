@@ -18,17 +18,15 @@ mod engine {
     #[path = "search/stack.rs"]
     pub mod search_stack;
     pub mod square;
-    pub mod types;
 }
-use engine::{
-    activation_cases, bitboard, constants, level, probcut, score, search_stack, square, types,
-};
+use engine::{activation_cases, bitboard, constants, level, probcut, score, search_stack, square};
 
 #[allow(dead_code)]
 #[path = "../../../../crates/reversi-core/src/search/threading/abort.rs"]
 mod abort;
 #[path = "../../../../crates/reversi-core/src/search"]
 mod search {
+    pub type Depth = u32;
     #[allow(dead_code)]
     pub(crate) mod midgame_aspiration_cases {
         include!("midgame_aspiration_cases.rs");

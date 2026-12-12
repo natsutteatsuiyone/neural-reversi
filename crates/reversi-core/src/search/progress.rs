@@ -2,12 +2,12 @@
 
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::counters::SearchCounters;
 use crate::search::result::SearchResult;
 use crate::search::root_move::RootMove;
 use crate::square::Square;
-use crate::types::Depth;
 
 /// Progress information reported during an ongoing search.
 pub struct SearchProgress {

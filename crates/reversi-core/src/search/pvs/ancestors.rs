@@ -11,8 +11,8 @@ use std::num::NonZeroU8;
 use crate::board::Board;
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::transposition_table::TranspositionTable;
-use crate::types::Depth;
 
 /// Capacity of the stack; frames beyond it go untracked.
 const MAX_ANCESTORS: usize = 32;

@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::score::{DiscScore, Score};
+use crate::search::Depth;
 use crate::transposition_table::Bound;
-use crate::types::Depth;
 
 /// Index bits of [`CorrectionHistory`].
 const CORRECTION_BITS: u32 = 16;

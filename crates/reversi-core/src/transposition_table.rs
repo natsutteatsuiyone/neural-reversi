@@ -6,9 +6,9 @@
 use crate::board::Board;
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::search::node_type::NodeType;
 use crate::square::Square;
-use crate::types::Depth;
 use crate::util::aligned_buffer::{AlignedBuffer, Zeroable};
 use std::{
     fmt,

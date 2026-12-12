@@ -5,12 +5,12 @@ use crate::{
     eval::{Eval, EvalMode},
     probcut::Selectivity,
     score::Score,
+    search::Depth,
     search::context::SearchContext,
     search::counters::{SearchCounters, SearchStats},
     search::root_move::RootMove,
     square::Square,
     transposition_table::{Bound, TranspositionTable},
-    types::Depth,
 };
 
 /// A single move with its evaluation score for Multi-PV results.

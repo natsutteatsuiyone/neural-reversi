@@ -19,7 +19,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use reversi_core::level::Level;
 use reversi_core::probcut::ENDGAME_STEPS;
-use reversi_core::types::Depth;
+use reversi_core::search::Depth;
 
 use crate::shuffle::FilterConfig;
 

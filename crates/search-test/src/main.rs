@@ -22,14 +22,13 @@ use reversi_core::{
     probcut::Selectivity,
     score::{DiscScore, Score},
     search::{
-        SearchConstraint, SearchProgress, SearchRunOptions,
+        Depth, SearchConstraint, SearchProgress, SearchRunOptions,
         counters::SearchCounters,
         options::SearchOptions,
         result::{PvMove, SearchResult},
         time_control::TimeControlMode,
     },
     square::Square,
-    types::Depth,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

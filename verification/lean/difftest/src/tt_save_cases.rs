@@ -8,8 +8,8 @@ use crate::board::Board;
 use crate::engine::node_type::NodeType;
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::square::Square;
-use crate::types::Depth;
 
 include!(concat!(env!("OUT_DIR"), "/tt_slot_source.rs"));
 

@@ -4,7 +4,7 @@ use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::legal_moves::LegalMoves;
 use crate::move_list::MoveList;
-use crate::types::Depth;
+use crate::search::Depth;
 
 include!(concat!(env!("OUT_DIR"), "/nws_depth_source.rs"));
 

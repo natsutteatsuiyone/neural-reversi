@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use crate::probcut::{self, MidgameWindow, Selectivity};
 use crate::score::Score;
-use crate::types::Depth;
+use crate::search::Depth;
 
 fn write_window(
     out: &mut impl Write,

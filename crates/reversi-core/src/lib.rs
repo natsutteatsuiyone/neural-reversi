@@ -23,5 +23,4 @@ pub mod search;
 pub mod square;
 mod stability;
 mod transposition_table;
-pub mod types;
 mod util;

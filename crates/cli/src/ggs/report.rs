@@ -8,9 +8,9 @@ use reversi_core::board::Board;
 use reversi_core::player_color::PlayerColor;
 use reversi_core::probcut::Selectivity;
 use reversi_core::score::Score;
+use reversi_core::search::Depth;
 use reversi_core::search::result::SearchResult;
 use reversi_core::square::Square;
-use reversi_core::types::Depth;
 
 /// Statistics of a finished search that chose a move.
 #[derive(Debug, Clone, PartialEq)]

@@ -1,7 +1,7 @@
 //! Aspiration window construction and retry widening for root search.
 
 use crate::score::{DiscScore, Score};
-use crate::types::Depth;
+use crate::search::Depth;
 
 /// Minimum midgame iteration depth at which a narrowed aspiration window is used.
 pub(super) const ASPIRATION_MIN_DEPTH: Depth = 5;

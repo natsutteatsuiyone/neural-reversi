@@ -4,7 +4,7 @@ use flip_scalar_difftest::opt_or_dash;
 
 use crate::level::Level;
 use crate::probcut::{ENDGAME_STEPS, Selectivity};
-use crate::types::Depth;
+use crate::search::Depth;
 
 pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
     let ladder = Selectivity::ENDGAME_LADDER;

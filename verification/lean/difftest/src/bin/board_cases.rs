@@ -26,7 +26,6 @@ mod engine {
     #[path = "search/side_to_move.rs"]
     pub mod side_to_move;
     pub mod square;
-    pub mod types;
 }
 
 use std::cell::Cell;
@@ -38,9 +37,7 @@ use engine::analysis::{Analysis, AnalysisError, GameAnalysisMove, analyze_game};
 use engine::board::{self, Board};
 use engine::score::Score;
 use engine::square::Square;
-use engine::{
-    bitboard, constants, disc, flip, legal_moves, player_color, probcut, score, square, types,
-};
+use engine::{bitboard, constants, disc, flip, legal_moves, player_color, probcut, score, square};
 
 mod util {
     pub use crate::engine::align;
@@ -51,6 +48,7 @@ mod eval {
 }
 
 mod search {
+    pub type Depth = u32;
     pub use crate::engine::side_to_move;
 }
 

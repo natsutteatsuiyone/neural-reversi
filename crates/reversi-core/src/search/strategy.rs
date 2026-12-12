@@ -4,6 +4,7 @@ use crate::board::Board;
 use crate::move_list::MoveList;
 use crate::probcut::Selectivity;
 use crate::score::Score;
+use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::midgame;
@@ -11,7 +12,6 @@ use crate::search::node_type::NodeType;
 use crate::search::threading::Thread;
 use crate::square::Square;
 use crate::transposition_table::TTEntryData;
-use crate::types::Depth;
 
 /// Marker trait for search strategy specialization.
 pub(crate) trait SearchStrategy: 'static {

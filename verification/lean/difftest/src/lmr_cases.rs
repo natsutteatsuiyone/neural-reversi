@@ -1,7 +1,7 @@
 use crate::engine::node_type::{NodeType, NonPV, PV};
 use crate::probcut::Selectivity;
 use crate::score::Score;
-use crate::types::Depth;
+use crate::search::Depth;
 use std::io::{self, Write};
 
 trait SearchStrategy {

@@ -20,7 +20,7 @@
 use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::probcut::{Selectivity, screen_threshold, verification_threshold};
 use crate::score::Score;
-use crate::types::Depth;
+use crate::search::Depth;
 
 /// Computes the shallow verification search depth for a midgame node at `depth`.
 ///
@@ -183,7 +183,7 @@ pub mod trace {
 
     use crate::board::Board;
     use crate::score::Score;
-    use crate::types::Depth;
+    use crate::search::Depth;
 
     /// One midgame ProbCut attempt.
     #[derive(Clone, Copy, Debug)]

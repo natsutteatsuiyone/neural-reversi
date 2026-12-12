@@ -89,7 +89,9 @@ fn main() {
     write_out(
         &out,
         "pre_leaf_source.rs",
-        format!("mod endgame {{ use crate::types::Depth; {leaf_depth} }}\n{capacity}\n{selection}"),
+        format!(
+            "mod endgame {{ use crate::search::Depth; {leaf_depth} }}\n{capacity}\n{selection}"
+        ),
     );
     let delta = endgame
         .lines()
