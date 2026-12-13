@@ -13,7 +13,7 @@ fn empty_midgame_fit_exits_with_an_input_error_without_panicking() {
         &path,
         format!(
             "# weights={EVAL_FILE_NAME}\n\
-             game,ply,depth,s0,verify,deep,beta,cut_node,engine_cut,replayed_cut\n"
+             game,ply,depth,s0,verify,deep,beta,cut_node,total_mobility,empty_corners,exposed_x,engine_cut,replayed_cut\n"
         ),
     )
     .unwrap();

@@ -112,13 +112,23 @@ impl SearchStrategy for MidGameStrategy {
         beta: Score,
         cut_node: bool,
         static_eval: Option<Score>,
-        _player_moves: u32,
+        player_moves: u32,
         _move_list: &MoveList,
-        _tt_data: Option<TTEntryData>,
+        tt_data: Option<TTEntryData>,
         _tt_move: Option<Square>,
         thread: &Thread,
     ) -> Option<Score> {
-        midgame::try_probcut(ctx, board, depth, beta, cut_node, static_eval?, thread)
+        midgame::try_probcut(
+            ctx,
+            board,
+            depth,
+            beta,
+            cut_node,
+            static_eval?,
+            player_moves,
+            tt_data,
+            thread,
+        )
     }
 
     #[inline(always)]

@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
-use crate::probcut::{self, MidgameWindow, Selectivity};
-use crate::score::Score;
+use crate::probcut::{self, MidgameNodeFeatures, MidgameWindow, Selectivity};
+use crate::score::{DiscScore, Score};
 use crate::search::Depth;
 
 fn write_window(
@@ -59,6 +59,23 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                             probcut::midgame_fast_screen_floor(cut_node, beta).value(),
                             window.screen_beta.value(),
                         )?;
+                    }
+                    let feat = MidgameNodeFeatures {
+                        total_mobility: 14,
+                        empty_corners: 3,
+                        exposed_x: 1,
+                    };
+                    let feat_margins = MidgameWindow::scaled_margins_with_features(
+                        ply,
+                        depth,
+                        selectivity,
+                        cut_node,
+                        Score::ZERO,
+                        Score::from_disc_diff(DiscScore::new(8)),
+                        feat,
+                    );
+                    for beta in betas {
+                        write_window(out, depth, beta, feat_margins)?;
                     }
                 }
             }

@@ -6,15 +6,12 @@
 //! and target deep search scores (`deep`).
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
-#[cfg(any(feature = "trace", test))]
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 #[cfg(feature = "trace")]
 use std::ops::RangeInclusive;
 use std::path::Path;
-#[cfg(feature = "trace")]
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -24,13 +21,20 @@ use reversi_core::score::Score;
 #[cfg(feature = "trace")]
 use reversi_core::{
     board::Board,
-    engine::{Engine, GameId},
-    eval::EvalMode,
-    level::Level,
+    engine::GameId,
     probcut::{self, Selectivity, midgame_trace::MidgameTraceRecord, probcut_depth},
-    search::{SearchRunOptions, options::SearchOptions},
+    search::options::SearchOptions,
 };
-use reversi_core::{constants::INITIAL_EMPTY_COUNT, eval::EVAL_FILE_NAME, search::Depth};
+use reversi_core::{
+    constants::INITIAL_EMPTY_COUNT,
+    engine::Engine,
+    eval::{EVAL_FILE_NAME, Eval, EvalMode},
+    game_state::GameState,
+    level::Level,
+    probcut::MidgameNodeFeatures,
+    search::{Depth, SearchRunOptions},
+    square::Square,
+};
 
 #[cfg(feature = "trace")]
 use crate::probcut::{AttemptSample, HOLDOUT_FOLD, for_each_game_line, game_fold, replay};
@@ -59,6 +63,7 @@ pub(crate) struct MidgameTraceRow {
     pub deep: f64,
     pub beta: f64,
     pub cut_node: bool,
+    pub features: MidgameNodeFeatures,
 }
 
 #[cfg(any(feature = "trace", test))]
@@ -71,6 +76,7 @@ struct MidgameTraceWriteRow {
     deep: Score,
     beta: Score,
     cut_node: bool,
+    features: MidgameNodeFeatures,
     engine_cut: bool,
     replayed_cut: bool,
 }
@@ -100,7 +106,7 @@ impl<W: Write> MidgameTraceCsvWriter<W> {
     fn write_row(&mut self, row: &MidgameTraceWriteRow) -> std::io::Result<()> {
         writeln!(
             self.writer,
-            "{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
             row.game,
             row.ply,
             row.depth,
@@ -109,6 +115,9 @@ impl<W: Write> MidgameTraceCsvWriter<W> {
             row.deep.to_disc_diff_f32(),
             row.beta.to_disc_diff_f32(),
             u8::from(row.cut_node),
+            row.features.total_mobility,
+            row.features.empty_corners,
+            row.features.exposed_x,
             u8::from(row.engine_cut),
             u8::from(row.replayed_cut),
         )
@@ -120,7 +129,7 @@ impl<W: Write> MidgameTraceCsvWriter<W> {
 }
 
 fn trace_header() -> &'static str {
-    "game,ply,depth,s0,verify,deep,beta,cut_node,engine_cut,replayed_cut"
+    "game,ply,depth,s0,verify,deep,beta,cut_node,total_mobility,empty_corners,exposed_x,engine_cut,replayed_cut"
 }
 
 pub(crate) fn read_trace_rows(path: &Path) -> anyhow::Result<Vec<MidgameTraceRow>> {
@@ -168,8 +177,8 @@ fn parse_flag(value: &str, name: &str, line_number: usize) -> anyhow::Result<boo
 fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<MidgameTraceRow> {
     let fields: Vec<&str> = line.split(',').collect();
     anyhow::ensure!(
-        fields.len() == 10,
-        "line {line_number}: expected 10 columns, got {}",
+        fields.len() == 13,
+        "line {line_number}: expected 13 columns, got {}",
         fields.len()
     );
     let parse_f64 = |index: usize, name: &str| -> anyhow::Result<f64> {
@@ -208,8 +217,19 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<MidgameTrac
     let deep = parse_f64(5, "deep")?;
     let beta = parse_f64(6, "beta")?;
     let cut_node = parse_flag(fields[7], "cut_node", line_number)?;
-    let _engine_cut = parse_flag(fields[8], "engine_cut", line_number)?;
-    let _replayed_cut = parse_flag(fields[9], "replayed_cut", line_number)?;
+    let total_mobility = parse_u32(8, "total_mobility")?;
+    let empty_corners = parse_u32(9, "empty_corners")?;
+    anyhow::ensure!(
+        empty_corners <= 4,
+        "line {line_number}: empty_corners {empty_corners} out of range (expected <= 4)"
+    );
+    let exposed_x = parse_u32(10, "exposed_x")?;
+    anyhow::ensure!(
+        exposed_x <= 4,
+        "line {line_number}: exposed_x {exposed_x} out of range (expected <= 4)"
+    );
+    let _engine_cut = parse_flag(fields[11], "engine_cut", line_number)?;
+    let _replayed_cut = parse_flag(fields[12], "replayed_cut", line_number)?;
 
     Ok(MidgameTraceRow {
         game,
@@ -220,7 +240,125 @@ fn parse_trace_row(line: &str, line_number: usize) -> anyhow::Result<MidgameTrac
         deep,
         beta,
         cut_node,
+        features: MidgameNodeFeatures {
+            total_mobility,
+            empty_corners,
+            exposed_x,
+        },
     })
+}
+
+/// Options for generating a deterministic self-play game corpus.
+pub(crate) struct MidgameGamesOptions {
+    pub games: usize,
+    pub seed: u64,
+    pub depth: Depth,
+    pub uniform_moves: u8,
+    pub threads: usize,
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn play_deterministic_game(
+    engine: &Engine,
+    search: reversi_core::engine::GameId,
+    game_idx: usize,
+    options: &MidgameGamesOptions,
+) -> anyhow::Result<String> {
+    let mut rng = options.seed ^ (game_idx as u64);
+    let mut game = GameState::new();
+    let mut seq = String::with_capacity(120);
+
+    if options.uniform_moves > 0 {
+        game.make_move(Square::F5)?;
+        seq.push_str(&Square::F5.to_string());
+    }
+    for _ in 1..options.uniform_moves {
+        if game.is_game_over() {
+            break;
+        }
+        let moves = game.board().legal_moves();
+        let idx = (splitmix64(&mut rng) % u64::from(moves.count())) as usize;
+        let sq = moves.iter().nth(idx).unwrap();
+        game.make_move(sq)?;
+        seq.push_str(&sq.to_string());
+    }
+
+    engine.reset(search);
+    let search_opts = SearchRunOptions::with_level(Level::uniform(options.depth, options.depth))
+        .with_eval_mode(EvalMode::Main);
+    while !game.is_game_over() {
+        let sq = engine
+            .search(search, game.board(), &search_opts)
+            .best_move()
+            .expect("non-terminal position must have a legal move");
+        game.make_move(sq)?;
+        seq.push_str(&sq.to_string());
+    }
+    Ok(seq)
+}
+
+fn generate_games_with_eval(
+    eval: Arc<Eval>,
+    options: &MidgameGamesOptions,
+) -> anyhow::Result<Vec<String>> {
+    let lines: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; options.games]);
+    let next = AtomicUsize::new(0);
+    let workers = options.threads.max(1).min(options.games.max(1));
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| -> anyhow::Result<()> {
+                let engine = Engine::from_eval(eval.clone(), 16, Some(1));
+                let search = engine.open();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= options.games {
+                        break;
+                    }
+                    let seq = play_deterministic_game(&engine, search, idx, options)?;
+                    lines.lock().unwrap()[idx] = Some(seq);
+                }
+                Ok(())
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap()?;
+        }
+        Ok::<(), anyhow::Error>(())
+    })?;
+    Ok(lines
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.expect("every game index was populated"))
+        .collect())
+}
+
+/// Generates a deterministic corpus of complete self-play move sequences.
+pub(crate) fn generate_games(output: &Path, options: &MidgameGamesOptions) -> anyhow::Result<()> {
+    let eval =
+        Arc::new(Eval::with_weight_files(None, None).context("failed to load evaluation weights")?);
+    let games = generate_games_with_eval(eval, options)?;
+    let file = File::create(output)
+        .with_context(|| format!("failed to create output file '{}'", output.display()))?;
+    let mut writer = BufWriter::new(file);
+    for seq in &games {
+        writeln!(writer, "{seq}")?;
+    }
+    writer.flush()?;
+    eprintln!(
+        "Generated {} deterministic games -> {}",
+        games.len(),
+        output.display()
+    );
+    Ok(())
 }
 
 /// Which roots `midgame-trace` searches and how attempts are sampled and labeled.
@@ -339,8 +477,8 @@ pub(crate) fn trace(
     )?;
 
     probcut::midgame_trace::set_sampling(options.one_in, options.sample_depths.clone());
-    let engine =
-        Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(options.threads.max(1))));
+    // Single-threaded root tracing keeps sampled positions and scores 100% deterministic.
+    let engine = Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(1)));
     let search = engine.open();
     let mut samples = BTreeMap::<Depth, AttemptSample<(usize, usize, MidgameTraceRecord)>>::new();
     let mut rng = SmallRng::seed_from_u64(0);
@@ -437,13 +575,21 @@ pub(crate) fn trace(
         let (verify, deep) = labels[&(record.board, record.depth)];
         let score = verify.unwrap_or(record.static_eval);
         let ply = INITIAL_EMPTY_COUNT - record.board.empty_count() as usize;
+        let player_moves = record.board.legal_moves().count();
+        let features = MidgameNodeFeatures::from_bitboards(
+            record.board.player(),
+            record.board.opponent(),
+            player_moves,
+        );
         let replayed_cut = {
-            let window = probcut::midgame_probcut_window(
+            let window = probcut::midgame_probcut_window_with_features(
                 ply,
                 record.depth,
                 Selectivity::Mid,
                 record.cut_node,
                 record.beta,
+                record.static_eval,
+                features,
             );
             if window.pc_beta >= Score::MAX {
                 false
@@ -464,6 +610,7 @@ pub(crate) fn trace(
             deep,
             beta: record.beta,
             cut_node: record.cut_node,
+            features,
             engine_cut,
             replayed_cut,
         })?;
@@ -524,6 +671,11 @@ mod tests {
                 deep: Score::from_raw(640),
                 beta: Score::from_raw(256),
                 cut_node: true,
+                features: MidgameNodeFeatures {
+                    total_mobility: 14,
+                    empty_corners: 3,
+                    exposed_x: 1,
+                },
                 engine_cut: true,
                 replayed_cut: true,
             })?;
@@ -542,6 +694,11 @@ mod tests {
                 deep: 2.5,
                 beta: 1.0,
                 cut_node: true,
+                features: MidgameNodeFeatures {
+                    total_mobility: 14,
+                    empty_corners: 3,
+                    exposed_x: 1,
+                },
             }]
         );
         Ok(())
@@ -562,12 +719,39 @@ mod tests {
         fs::write(
             bad_depth.path(),
             format!(
-                "# weights={EVAL_FILE_NAME}\n{}\n1,20,3,0.0,1.0,1.0,0.0,1,0,0\n",
+                "# weights={EVAL_FILE_NAME}\n{}\n1,20,3,0.0,1.0,1.0,0.0,1,12,4,0,0,0\n",
                 trace_header()
             ),
         )
         .unwrap();
         let err = read_trace_rows(bad_depth.path()).unwrap_err();
         assert!(err.to_string().contains("depth 3 out of range"), "{err}");
+    }
+
+    #[test]
+    fn midgame_games_are_deterministic_across_thread_counts() {
+        let eval = Arc::new(
+            Eval::with_weight_files(None, None).expect("repo root weights must load in tests"),
+        );
+        let opts1 = MidgameGamesOptions {
+            games: 4,
+            seed: 20261213,
+            depth: 2,
+            uniform_moves: 8,
+            threads: 1,
+        };
+        let opts2 = MidgameGamesOptions {
+            threads: 2,
+            ..opts1
+        };
+        let g1 = generate_games_with_eval(eval.clone(), &opts1).unwrap();
+        let g2 = generate_games_with_eval(eval, &opts2).unwrap();
+        assert_eq!(g1.len(), 4);
+        assert_eq!(g1, g2);
+        for seq in &g1 {
+            let moves = Square::parse_sequence(seq).unwrap();
+            assert!(moves.len() >= 8);
+            assert_eq!(moves[0], Square::F5);
+        }
     }
 }

@@ -84,7 +84,7 @@ fn main_forward(
     canon: &D4OrbitCanon,
     feature: &PatternFeature,
 ) -> [u8; 64] {
-    let mut out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
+    let mut out = Align64([MaybeUninit::<u8>::uninit(); 64]);
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx512bw") => {
             unsafe { table.forward_avx512_inline(canon, feature, &mut out) };
@@ -105,7 +105,8 @@ fn main_forward(
             table.forward_scalar(canon, feature, &mut out);
         }
     }
-    unsafe { out.assume_init_ref() }.0
+    // Each backend writes all 64 output bytes, including four 16-byte NEON stores.
+    out.0.map(|byte| unsafe { byte.assume_init() })
 }
 
 fn small_forward(table: &OrbitD4SmallTable, feature: &PatternFeature) -> [u8; 16] {

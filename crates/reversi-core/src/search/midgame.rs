@@ -26,7 +26,7 @@ use crate::search::threading::Thread;
 use crate::search::time_control::{record_abort, should_stop_iteration};
 use crate::search::{SearchProgress, SearchTask, search};
 use crate::square::Square;
-use crate::transposition_table::Bound;
+use crate::transposition_table::{Bound, TTEntryData};
 
 use lazy_smp::{Helpers, vote_best};
 
@@ -280,6 +280,7 @@ fn random_move(board: &Board) -> Square {
 /// Attempts ProbCut pruning for midgame positions.
 ///
 /// `eval_score` is the corrected static evaluation of `board`.
+#[expect(clippy::too_many_arguments)]
 pub(in crate::search) fn try_probcut(
     ctx: &mut SearchContext,
     board: &Board,
@@ -287,18 +288,31 @@ pub(in crate::search) fn try_probcut(
     beta: Score,
     cut_node: bool,
     eval_score: Score,
+    player_moves: u32,
+    tt_data: Option<TTEntryData>,
     thread: &Thread,
 ) -> Option<Score> {
     debug_assert!(ctx.selectivity.is_enabled());
     if !beta.is_finite() {
         return None;
     }
-    let result = midgame_probcut_decision(ctx, board, depth, beta, cut_node, eval_score, thread);
+    let result = midgame_probcut_decision(
+        ctx,
+        board,
+        depth,
+        beta,
+        cut_node,
+        eval_score,
+        player_moves,
+        tt_data,
+        thread,
+    );
     #[cfg(feature = "probcut-trace")]
     probcut::midgame_trace::record(board, depth, beta, cut_node, eval_score, result);
     result
 }
 
+#[expect(clippy::too_many_arguments)]
 fn midgame_probcut_decision(
     ctx: &mut SearchContext,
     board: &Board,
@@ -306,20 +320,55 @@ fn midgame_probcut_decision(
     beta: Score,
     cut_node: bool,
     eval_score: Score,
+    player_moves: u32,
+    tt_data: Option<TTEntryData>,
     thread: &Thread,
 ) -> Option<Score> {
-    if eval_score < probcut::midgame_fast_screen_floor(cut_node, beta) {
+    if tt_data.is_some_and(|tt| tt.is_pv()) {
+        return None;
+    }
+    let pc_depth = probcut::probcut_depth(depth);
+    let tt_upper = tt_data.filter(|tt| {
+        !tt.is_endgame()
+            && tt.selectivity() >= ctx.selectivity
+            && matches!(tt.bound(), Bound::Upper | Bound::Exact)
+    });
+    if tt_upper.is_some_and(|tt| tt.depth() > pc_depth && tt.score() < beta) {
         return None;
     }
 
-    let win = probcut::midgame_probcut_window(ctx.ply(), depth, ctx.selectivity, cut_node, beta);
+    if pc_depth == 0 {
+        if eval_score < beta {
+            return None;
+        }
+    } else if eval_score < probcut::midgame_fast_screen_floor(cut_node, beta) {
+        return None;
+    }
+
+    let nf = probcut::MidgameNodeFeatures::from_bitboards(
+        board.player(),
+        board.opponent(),
+        player_moves,
+    );
+    let win = probcut::midgame_probcut_window_with_features(
+        ctx.ply(),
+        depth,
+        ctx.selectivity,
+        cut_node,
+        beta,
+        eval_score,
+        nf,
+    );
     if win.pc_beta >= Score::MAX {
         return None;
     }
 
-    let pc_depth = probcut::probcut_depth(depth);
     if pc_depth == 0 {
         return (eval_score >= win.pc_beta).then_some(beta);
+    }
+
+    if tt_upper.is_some_and(|tt| tt.depth() >= pc_depth && tt.score() < win.pc_beta) {
+        return None;
     }
 
     if eval_score < win.screen_beta {
@@ -338,6 +387,9 @@ fn midgame_probcut_decision(
         true,
     );
     ctx.selectivity = current_selectivity;
+    if thread.should_stop() {
+        return None;
+    }
     (score >= win.pc_beta).then_some(beta)
 }
 
@@ -642,26 +694,146 @@ mod schedule_tests {
         let thread = pool.main();
         for depth in [4, 6, 12] {
             let roots = RootMoves::new(&board);
+            let move_list = MoveList::new(&board);
             let tt = TranspositionTable::new(0);
             let mut ctx = SearchContext::new(&board, Selectivity::Mid, roots, &tt, &eval);
             let static_eval = evaluate(&ctx, &board);
             let before = ctx.n_nodes;
             for sentinel in [-Score::INF, Score::INF] {
                 assert_eq!(
-                    try_probcut(&mut ctx, &board, depth, sentinel, true, static_eval, thread),
+                    try_probcut(
+                        &mut ctx,
+                        &board,
+                        depth,
+                        sentinel,
+                        true,
+                        static_eval,
+                        move_list.count() as u32,
+                        None,
+                        thread,
+                    ),
                     None,
                 );
             }
             assert_eq!(ctx.n_nodes, before);
             let beta = -Score::INF + 1;
             assert_eq!(
-                try_probcut(&mut ctx, &board, depth, beta, true, static_eval, thread),
+                try_probcut(
+                    &mut ctx,
+                    &board,
+                    depth,
+                    beta,
+                    true,
+                    static_eval,
+                    move_list.count() as u32,
+                    None,
+                    thread,
+                ),
                 Some(beta),
             );
             assert_eq!(ctx.n_nodes > before, depth >= 6);
             assert_eq!(ctx.selectivity, Selectivity::Mid);
             assert_eq!(ctx.n_empties, board.empty_count());
         }
+    }
+
+    #[test]
+    fn tt_upper_fail_high_gates_suppress_probcut_without_verification() {
+        let board = Board::new().make_move(Square::D3);
+        let tt = TranspositionTable::new(1);
+        let eval = shared_eval();
+        let pool = ThreadPool::new(1);
+        let move_list = MoveList::new(&board);
+        let beta = Score::from_disc_diff(DiscScore::new(-20));
+        let win = probcut::midgame_probcut_window(
+            INITIAL_EMPTY_COUNT - board.empty_count() as usize,
+            8,
+            Selectivity::Mid,
+            true,
+            beta,
+        );
+
+        for (tt_depth, tt_score) in [
+            // Gate 1: tt.depth > pc_depth (3 > 2) and tt.score < beta
+            (3, beta - 1),
+            // Gate 2: tt.depth >= pc_depth (2 >= 2) and tt.score < win.pc_beta
+            (2, win.pc_beta - 1),
+        ] {
+            let mut ctx =
+                SearchContext::new(&board, Selectivity::Mid, RootMoves::new(&board), &tt, &eval);
+            let static_eval = Score::MAX;
+            let slot = tt.probe(&board, board.hash()).slot();
+            tt.store(
+                slot,
+                &board,
+                tt_score,
+                Bound::Upper,
+                tt_depth,
+                None,
+                Selectivity::Mid,
+                false,
+                false,
+            );
+            let tt_data = tt.probe(&board, board.hash()).data();
+            let before = ctx.n_nodes;
+            assert_eq!(
+                try_probcut(
+                    &mut ctx,
+                    &board,
+                    8,
+                    beta,
+                    true,
+                    static_eval,
+                    move_list.count() as u32,
+                    tt_data,
+                    pool.main(),
+                ),
+                None,
+            );
+            assert_eq!(ctx.n_nodes, before);
+        }
+    }
+
+    #[test]
+    fn tt_pv_entry_suppresses_probcut_without_verification() {
+        let board = Board::new().make_move(Square::D3);
+        let tt = TranspositionTable::new(1);
+        let eval = shared_eval();
+        let pool = ThreadPool::new(1);
+        let move_list = MoveList::new(&board);
+        let beta = Score::from_disc_diff(DiscScore::new(-20));
+
+        let slot = tt.probe(&board, board.hash()).slot();
+        tt.store(
+            slot,
+            &board,
+            Score::MAX,
+            Bound::Lower,
+            2,
+            None,
+            Selectivity::Mid,
+            false,
+            true,
+        );
+        let tt_data = tt.probe(&board, board.hash()).data();
+        let mut ctx =
+            SearchContext::new(&board, Selectivity::Mid, RootMoves::new(&board), &tt, &eval);
+        let before = ctx.n_nodes;
+        assert_eq!(
+            try_probcut(
+                &mut ctx,
+                &board,
+                8,
+                beta,
+                true,
+                Score::MAX,
+                move_list.count() as u32,
+                tt_data,
+                pool.main(),
+            ),
+            None,
+        );
+        assert_eq!(ctx.n_nodes, before);
     }
 
     #[test]

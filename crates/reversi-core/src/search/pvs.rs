@@ -310,7 +310,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         }
     }
 
-    if !SS::IS_ENDGAME && !NT::PV_NODE && ctx.selectivity.is_enabled() {
+    if !SS::IS_ENDGAME && !NT::PV_NODE && !tt_pv && ctx.selectivity.is_enabled() {
         ctx.stats.increment_tt_probcut_attempt();
         let pc_beta = beta + TT_PROBCUT_MARGIN;
         if let Some(tt_data) = tt_probe_result.data()

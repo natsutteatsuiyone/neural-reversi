@@ -1,4 +1,4 @@
-//! Fits the compact 7-parameter midgame ProbCut [`MidgameVerifyModel`] from
+//! Fits the compact 11-parameter midgame ProbCut [`MidgameVerifyModel`] from
 //! [`MidgameTraceRow`] samples.
 //!
 //! - Verification ([`MidgameVerifyModel`]): `deep − verify` fitted on attempts
@@ -27,7 +27,7 @@ use reversi_core::{
 use crate::midgame_probcut::{self, MidgameTraceRow};
 use crate::probcut::{HOLDOUT_FOLD, game_fold};
 
-/// Minimum number of filtered fitting rows required to fit a 7-parameter model.
+/// Minimum number of filtered fitting rows required to fit an 11-parameter model.
 const MIN_FIT_SAMPLES: usize = MIDGAME_NUM_MEAN_FEATURES + MIDGAME_NUM_SIGMA_FEATURES;
 
 fn sigmoid(z: f64) -> f64 {
@@ -111,7 +111,9 @@ fn fit_verify(rows: &[&MidgameTraceRow]) -> anyhow::Result<MidgameVerifyModel> {
         .copied()
         .filter(|r| (0.0..=MIDGAME_VERIFY_FIT_T_MAX).contains(&(r.score - r.beta)))
         .map(|r| {
-            let (xm, xs) = MidgameVerifyModel::features(r.ply, r.depth, r.cut_node);
+            let (xm, xs) = MidgameVerifyModel::features(
+                r.ply, r.depth, r.cut_node, r.beta, r.eval, r.features,
+            );
             Sample {
                 xm,
                 xs,
@@ -207,8 +209,8 @@ fn fit_verify(rows: &[&MidgameTraceRow]) -> anyhow::Result<MidgameVerifyModel> {
 fn replay(model: &MidgameVerifyModel, screen: &[f64; 2], rows: &[&MidgameTraceRow]) {
     type Band = (&'static str, fn(&MidgameTraceRow) -> bool);
 
-    eprintln!("  band      attempts     cuts   wrong  loss/node");
-    let bands: [Band; 6] = [
+    eprintln!("  band      attempts     cuts   wrong  wrong%  loss/node");
+    let bands: [Band; 8] = [
         ("all", |_| true),
         ("d4-5", |r| r.depth <= 5),
         ("d6-8", |r| (6..=8).contains(&r.depth)),
@@ -220,6 +222,8 @@ fn replay(model: &MidgameVerifyModel, screen: &[f64; 2], rows: &[&MidgameTraceRo
                 .saturating_sub(r.depth as usize)
                 <= 7
         }),
+        ("cut=0", |r| !r.cut_node),
+        ("cut=1", |r| r.cut_node),
     ];
     for (name, pred) in bands {
         let (mut attempts, mut cuts, mut wrong) = (0usize, 0usize, 0usize);
@@ -230,7 +234,7 @@ fn replay(model: &MidgameVerifyModel, screen: &[f64; 2], rows: &[&MidgameTraceRo
             }
             attempts += 1;
             let w = midgame_tail_multiplier(Selectivity::Mid);
-            let margin = model.margin(r.ply, r.depth, r.cut_node, w);
+            let margin = model.margin(r.ply, r.depth, r.cut_node, r.beta, r.eval, r.features, w);
             let cut = if probcut_depth(r.depth) == 0 {
                 r.eval >= r.beta + margin
             } else {
@@ -246,8 +250,13 @@ fn replay(model: &MidgameVerifyModel, screen: &[f64; 2], rows: &[&MidgameTraceRo
             }
         }
         if attempts > 0 {
+            let wrong_pct = if cuts > 0 {
+                100.0 * wrong as f64 / cuts as f64
+            } else {
+                0.0
+            };
             eprintln!(
-                "  {name:<8} {attempts:>9} {cuts:>8} {wrong:>7}  {:>9.4}",
+                "  {name:<8} {attempts:>9} {cuts:>8} {wrong:>7} {wrong_pct:>6.2}%  {:>9.5}",
                 loss / attempts as f64
             );
         }
@@ -279,6 +288,7 @@ fn coefficients(values: &[f64]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reversi_core::probcut::MidgameNodeFeatures;
 
     #[test]
     fn fit_from_rows_rejects_missing_samples_in_fitting_folds() {
@@ -293,6 +303,7 @@ mod tests {
             deep: 0.0,
             beta: 0.0,
             cut_node,
+            features: MidgameNodeFeatures::default(),
         };
         for (rows, message) in [
             (vec![], "no samples in the fitting folds"),
@@ -333,6 +344,7 @@ mod tests {
                             deep: 1.5 + residual,
                             beta: 0.0,
                             cut_node,
+                            features: MidgameNodeFeatures::default(),
                         });
                     }
                 }

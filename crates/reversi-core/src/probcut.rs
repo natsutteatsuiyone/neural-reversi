@@ -19,8 +19,9 @@ pub use endgame::{
 pub use midgame::trace as midgame_trace;
 pub use midgame::{
     MIDGAME_NUM_MEAN_FEATURES, MIDGAME_NUM_SIGMA_FEATURES, MIDGAME_PROBCUT_WEIGHTS,
-    MIDGAME_SCREEN_RATES, MIDGAME_VERIFY_FIT_T_MAX, MidgameVerifyModel, MidgameWindow,
-    midgame_fast_screen_floor, midgame_probcut_window, midgame_tail_multiplier, probcut_depth,
+    MIDGAME_SCREEN_RATES, MIDGAME_VERIFY_FIT_T_MAX, MidgameNodeFeatures, MidgameVerifyModel,
+    MidgameWindow, midgame_fast_screen_floor, midgame_probcut_window,
+    midgame_probcut_window_with_features, midgame_tail_multiplier, probcut_depth,
 };
 
 /// Number of steps in [`Selectivity::ENDGAME_LADDER`].

@@ -111,6 +111,9 @@ Midgame ProbCut uses the same visited-node conditional modeling workflow as
 Endgame ProbCut:
 
 ```bash
+# Deterministic game corpus for reproducible tracing.
+cargo run -p datagen --release -- midgame-games \
+    -o games.txt --games 1000 --seed 20261213 --depth 6 --uniform-moves 8
 # Tree samples from the fitting folds (needs the `trace` feature).
 cargo run -p datagen --release --features trace -- midgame-trace \
     -i games.txt -o midgame-trace-train.csv --fit-folds \
@@ -121,26 +124,28 @@ cargo run -p datagen --release --features trace -- midgame-trace \
     -i games.txt -o midgame-trace-holdout.csv \
     --roots 100 --root-depth 16 --root-min-ply 8 --root-max-ply 44 \
     --one-in 64 --sample-max-depth 14
-# Fit the 7-parameter location-scale model and print the Rust block.
+# Fit the location-scale model and print the Rust block.
 cargo run -p datagen --release -- fit-midgame-probcut \
     -i midgame-trace-train.csv --validate midgame-trace-holdout.csv > midgame_model.rs
 ```
 
-- `midgame-trace`: searches midgame roots at `--root-depth` and records
-  ProbCut attempts whose board hash is divisible by `--one-in`. It samples up
-  to 200,000 attempts per depth across all roots and reports when the limit
-  applies. If a single root exceeds this limit at any depth, tracing stops
-  before writing the CSV. Increase `--one-in` to sample fewer attempts.
-  `--max-per-depth` limits distinct boards per depth after sampling.
-  Fixed-depth searches with ProbCut disabled supply the target score and
-  the verification score. At depths 4 and 5, the verification score is the
-  corrected static evaluation from the trace.
-  Output has a `# weights=<main>` header followed by
-  10 columns:
-  `game,ply,depth,s0,verify,deep,beta,cut_node,engine_cut,replayed_cut`.
+- `midgame-games`: plays `--games` deterministic games from `F5` + uniform
+  opening moves (`--uniform-moves`, seeded by `--seed`) at fixed `--depth`,
+  writing one move sequence per line independent of `--threads`.
+- `midgame-trace`: searches midgame roots single-threaded at `--root-depth`
+  (for deterministic sampling) and records ProbCut attempts whose board hash is
+  divisible by `--one-in`. It samples up to 200,000 attempts per depth across
+  all roots and reports when the limit applies. If a single root exceeds this
+  limit at any depth, tracing stops before writing the CSV. Increase
+  `--one-in` to sample fewer attempts. `--max-per-depth` limits distinct
+  boards per depth after sampling. Fixed-depth searches with ProbCut disabled
+  supply the target score and the verification score. At depths 4 and 5, the
+  verification score is the corrected static evaluation from the trace. Output
+  has a `# weights=<main>` header followed by 13 columns:
+  `game,ply,depth,s0,verify,deep,beta,cut_node,total_mobility,empty_corners,exposed_x,engine_cut,replayed_cut`.
 - `fit-midgame-probcut`: fits `MidgameVerifyModel` (`mean` over
-  `[1, depth mod 2, cut_node]` and `ln_sigma` over
-  `[1, (pc_depth - 2)/2, (min(ply, 44) - 30)/30, clamp((10 - rem)/10, 0, 1)]`)
+  `[1, depth mod 2, cut_node, clamp((s0 - beta)/16, 0, 1)]` and `ln_sigma` over
+  `[1, (pc_depth - 2)/2, bucket_gap, (min(ply, 44) - 30)/30, clamp((10 - rem)/10, 0, 1), total_mobility/20, empty_corners/4]`, where `bucket_gap = ((depth % 6) - 2.5) * 0.2` when `pc_depth > 0`, `0` otherwise)
   on `0 <= verify - beta <= 32` using the hybrid asymmetric Student-t (`nu = 6`)
   + tail-weighted BCE loss, and replays per-depth-band cut decisions to stderr.
 

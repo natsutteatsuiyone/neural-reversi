@@ -85,6 +85,55 @@ struct MidgameTraceArgs {
     threads: usize,
 }
 
+#[derive(Debug, clap::Args)]
+struct MidgameGamesArgs {
+    #[arg(short, long)]
+    output: PathBuf,
+
+    #[arg(long, default_value_t = 1000)]
+    games: usize,
+
+    #[arg(long, default_value_t = 20261213)]
+    seed: u64,
+
+    #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u32).range(1..=60))]
+    depth: Depth,
+
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(0..=60))]
+    uniform_moves: u8,
+
+    #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
+    threads: usize,
+}
+
+#[derive(Debug, clap::Args)]
+struct EndgameTraceArgs {
+    #[arg(short, long)]
+    input: PathBuf,
+
+    #[arg(short, long)]
+    output: PathBuf,
+
+    #[arg(long, default_value_t = 400)]
+    roots: usize,
+
+    #[arg(long, default_value_t = 20)]
+    root_min_empties: u32,
+
+    #[arg(long, default_value_t = 24)]
+    root_max_empties: u32,
+
+    /// Draw roots from the fitting folds instead of the holdout fold.
+    #[arg(long)]
+    fit_folds: bool,
+
+    #[command(flatten)]
+    sampling: TraceSampling,
+
+    #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
+    threads: usize,
+}
+
 #[derive(Debug, Subcommand)]
 enum SubCommands {
     Selfplay {
@@ -168,35 +217,12 @@ enum SubCommands {
     },
     /// Traces endgame ProbCut attempts from game positions and labels them
     /// with exact scores (requires the `trace` feature).
-    EndgameTrace {
-        #[arg(short, long)]
-        input: PathBuf,
-
-        #[arg(short, long)]
-        output: PathBuf,
-
-        #[arg(long, default_value_t = 400)]
-        roots: usize,
-
-        #[arg(long, default_value_t = 20)]
-        root_min_empties: u32,
-
-        #[arg(long, default_value_t = 24)]
-        root_max_empties: u32,
-
-        /// Draw roots from the fitting folds instead of the holdout fold.
-        #[arg(long)]
-        fit_folds: bool,
-
-        #[command(flatten)]
-        sampling: TraceSampling,
-
-        #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
-        threads: usize,
-    },
+    EndgameTrace(Box<EndgameTraceArgs>),
     /// Traces midgame ProbCut attempts from game positions and labels them
     /// with depth-2 and target-depth scores (requires the `trace` feature).
     MidgameTrace(Box<MidgameTraceArgs>),
+    /// Generates a deterministic corpus of self-play move sequences for midgame tracing.
+    MidgameGames(Box<MidgameGamesArgs>),
     FitProbcut {
         #[arg(short, long)]
         input: PathBuf,
@@ -407,31 +433,34 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         )
         .context("failed to execute endgame-holdout"),
         #[cfg(feature = "trace")]
-        SubCommands::EndgameTrace {
-            input,
-            output,
-            roots,
-            root_min_empties,
-            root_max_empties,
-            fit_folds,
-            sampling,
-            threads,
-        } => endgame_probcut::trace(
-            &input,
-            &output,
-            &endgame_probcut::TraceOptions {
+        SubCommands::EndgameTrace(args) => {
+            let EndgameTraceArgs {
+                input,
+                output,
                 roots,
-                root_empties: root_min_empties..=root_max_empties,
+                root_min_empties,
+                root_max_empties,
                 fit_folds,
-                one_in: sampling.one_in,
-                sample_empties: 0..=sampling.sample_max_empties,
-                max_per_empties: sampling.max_per_empties,
+                sampling,
                 threads,
-            },
-        )
-        .context("failed to execute endgame-trace"),
+            } = *args;
+            endgame_probcut::trace(
+                &input,
+                &output,
+                &endgame_probcut::TraceOptions {
+                    roots,
+                    root_empties: root_min_empties..=root_max_empties,
+                    fit_folds,
+                    one_in: sampling.one_in,
+                    sample_empties: 0..=sampling.sample_max_empties,
+                    max_per_empties: sampling.max_per_empties,
+                    threads,
+                },
+            )
+            .context("failed to execute endgame-trace")
+        }
         #[cfg(not(feature = "trace"))]
-        SubCommands::EndgameTrace { .. } => {
+        SubCommands::EndgameTrace(_) => {
             anyhow::bail!("endgame-trace needs datagen built with `--features trace`")
         }
         #[cfg(feature = "trace")]
@@ -469,6 +498,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         SubCommands::MidgameTrace(_) => {
             anyhow::bail!("midgame-trace needs datagen built with `--features trace`")
         }
+        SubCommands::MidgameGames(args) => midgame_probcut::generate_games(
+            &args.output,
+            &midgame_probcut::MidgameGamesOptions {
+                games: args.games,
+                seed: args.seed,
+                depth: args.depth,
+                uniform_moves: args.uniform_moves,
+                threads: args.threads,
+            },
+        )
+        .context("failed to execute midgame-games"),
         SubCommands::FitProbcut { input } => {
             fit_probcut::execute(&input).context("failed to execute fit-probcut")
         }
