@@ -3,6 +3,7 @@
 use crate::{
     board::Board,
     eval::{Eval, EvalMode},
+    player_color::PlayerColor,
     probcut::Selectivity,
     score::Score,
     search::Depth,
@@ -345,6 +346,62 @@ impl SearchResult {
     }
 }
 
+/// One step replayed from a principal variation, with forced passes inserted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PvStep {
+    /// A legal move played at the given square.
+    Move(Square),
+    /// A forced pass when the side to move has no legal moves.
+    Pass,
+}
+
+/// Iterator replaying a principal variation from a starting board, inserting
+/// forced passes and stopping at the first illegal move or terminal position.
+#[derive(Clone, Debug)]
+pub struct PvReplay<'a> {
+    board: Board,
+    side_to_move: PlayerColor,
+    remaining: &'a [Square],
+}
+
+impl Iterator for PvReplay<'_> {
+    type Item = (PlayerColor, PvStep);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let &sq = self.remaining.first()?;
+        if !self.board.has_legal_moves() {
+            let switched = self.board.switch_players();
+            if !switched.has_legal_moves() {
+                self.remaining = &[];
+                return None;
+            }
+            let side = self.side_to_move;
+            self.board = switched;
+            self.side_to_move = side.opposite();
+            return Some((side, PvStep::Pass));
+        }
+        if !self.board.is_legal_move(sq) {
+            self.remaining = &[];
+            return None;
+        }
+        let side = self.side_to_move;
+        self.board = self.board.make_move(sq);
+        self.side_to_move = side.opposite();
+        self.remaining = &self.remaining[1..];
+        Some((side, PvStep::Move(sq)))
+    }
+}
+
+/// Replays `pv` from `board`, inserting forced passes where the side to move
+/// has no legal moves and stopping if an illegal move is encountered.
+pub fn replay_pv<'a>(board: &Board, side_to_move: PlayerColor, pv: &'a [Square]) -> PvReplay<'a> {
+    PvReplay {
+        board: *board,
+        side_to_move,
+        remaining: pv,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -578,5 +635,47 @@ mod tests {
             quick_move(&no_move_board, ctx.eval),
             SearchResult::NoLegalMove
         ));
+    }
+
+    #[test]
+    fn replay_pv_inserts_forced_passes_and_stops_on_illegal_or_terminal_moves() {
+        // After Black plays C1 (flipping only B1), White at B2 has no legal moves
+        // and must pass before Black plays C3 (flipping B2 along A1-B2-C3).
+        let board = Board::from_bitboards(
+            Square::A1.bitboard() | Square::A2.bitboard(),
+            Square::B1.bitboard() | Square::B2.bitboard(),
+        );
+        let steps: Vec<_> =
+            replay_pv(&board, PlayerColor::Black, &[Square::C1, Square::C3]).collect();
+        assert_eq!(
+            steps,
+            vec![
+                (PlayerColor::Black, PvStep::Move(Square::C1)),
+                (PlayerColor::White, PvStep::Pass),
+                (PlayerColor::Black, PvStep::Move(Square::C3)),
+            ]
+        );
+
+        // Leading forced pass when the initial side to move has no legal move.
+        let after_c1 = board.make_move(Square::C1);
+        let leading: Vec<_> = replay_pv(&after_c1, PlayerColor::White, &[Square::C3]).collect();
+        assert_eq!(
+            leading,
+            vec![
+                (PlayerColor::White, PvStep::Pass),
+                (PlayerColor::Black, PvStep::Move(Square::C3)),
+            ]
+        );
+
+        // An illegal move when the side to move HAS legal moves stops immediately
+        // without emitting a bogus pass.
+        let illegal: Vec<_> =
+            replay_pv(&Board::new(), PlayerColor::Black, &[Square::A1, Square::D3]).collect();
+        assert!(illegal.is_empty());
+
+        // A game-over board emits nothing even if stray moves remain in the slice.
+        let terminal = Board::from_bitboards(Square::A1.bitboard(), 0);
+        let ended: Vec<_> = replay_pv(&terminal, PlayerColor::Black, &[Square::A2]).collect();
+        assert!(ended.is_empty());
     }
 }

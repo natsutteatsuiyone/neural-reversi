@@ -1,8 +1,6 @@
 mod endgame_probcut;
 mod fit_endgame_probcut;
 mod fit_midgame_probcut;
-mod fit_probcut;
-mod least_squares;
 mod midgame_probcut;
 mod opening;
 mod overwrite_scores;
@@ -187,13 +185,6 @@ enum SubCommands {
         #[arg(short, long, value_parser = clap::value_parser!(u32).range(1..=20))]
         depth: Depth,
     },
-    Probcut {
-        #[arg(short, long)]
-        input: PathBuf,
-
-        #[arg(short, long)]
-        output: PathBuf,
-    },
     /// Writes one endgame position per held-out game as OBF, for search-test.
     EndgameHoldout {
         #[arg(short, long)]
@@ -223,10 +214,6 @@ enum SubCommands {
     MidgameTrace(Box<MidgameTraceArgs>),
     /// Generates a deterministic corpus of self-play move sequences for midgame tracing.
     MidgameGames(Box<MidgameGamesArgs>),
-    FitProbcut {
-        #[arg(short, long)]
-        input: PathBuf,
-    },
     /// Fits the midgame ProbCut model from `midgame-trace` samples and prints
     /// the Rust block to stdout; diagnostics go to stderr.
     FitMidgameProbcut {
@@ -414,9 +401,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         SubCommands::Opening { depth } => {
             opening::generate(depth).context("failed to execute opening")
         }
-        SubCommands::Probcut { input, output } => {
-            probcut::execute(&input, &output).context("failed to execute probcut")
-        }
         SubCommands::EndgameHoldout {
             input,
             output,
@@ -509,9 +493,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             },
         )
         .context("failed to execute midgame-games"),
-        SubCommands::FitProbcut { input } => {
-            fit_probcut::execute(&input).context("failed to execute fit-probcut")
-        }
         SubCommands::FitMidgameProbcut { input, validate } => {
             fit_midgame_probcut::execute(&input, validate.as_deref())
                 .context("failed to execute fit-midgame-probcut")

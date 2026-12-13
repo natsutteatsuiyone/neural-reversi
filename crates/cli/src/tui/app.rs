@@ -286,8 +286,9 @@ impl App {
                 );
             }
 
-            // Draw the UI
-            terminal.draw(|frame| render::render(frame, &self))?;
+            // Draw the UI and capture the rendered board area for mouse hit testing
+            let mut board_area = None;
+            terminal.draw(|frame| board_area = render::render(frame, &self))?;
 
             // Handle events with timeout for responsive updates
             let timeout = if self.search.activity().is_some() {
@@ -301,7 +302,7 @@ impl App {
                 self.ui_mode,
                 UiMode::BoardEdit | UiMode::LevelSelect | UiMode::ConfirmQuit
             );
-            if let Some(event) = event::poll_event(timeout, text_input)? {
+            if let Some(event) = event::poll_event(timeout, text_input, board_area)? {
                 self.handle_event(event);
             }
 

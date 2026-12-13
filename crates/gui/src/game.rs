@@ -202,9 +202,13 @@ impl Game {
     }
 
     pub fn position(&self) -> Position {
-        self.cursor
+        self.position_before(self.cursor)
+    }
+
+    pub fn position_before(&self, index: usize) -> Position {
+        index
             .checked_sub(1)
-            .and_then(|index| self.history.get(index))
+            .and_then(|prev| self.history.get(prev))
             .map_or(self.initial, |record| record.position)
     }
 

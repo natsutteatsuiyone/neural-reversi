@@ -9,7 +9,9 @@ use super::chart::render_chart;
 use super::format::{ScorePrecision, compact_number, display_depth, display_score, tenth_score};
 use super::slider::{SliderKind, render_level_slider};
 use super::widgets::{focusable, single_line_text};
-use super::{ACCENT, Action, BACKGROUND, BLUE, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba};
+use super::{
+    ACCENT, Action, BACKGROUND, BLUE, MONO_FONT, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba,
+};
 use crate::session::Activity;
 
 #[derive(Default)]
@@ -178,7 +180,7 @@ pub(super) fn render_analysis_header(ui: Ui) -> impl IntoElement {
                     .gap_2()
                     .text_size(px(12.))
                     .line_height(nsh_core::LineHeight::Multiple(1.5))
-                    .font_family("Consolas")
+                    .font_family(MONO_FONT)
                     .text_color(color(SECONDARY))
                     .child(text(move || tr!("best")))
                     .child(
@@ -510,7 +512,7 @@ fn render_thinking_log(ui: Ui) -> impl IntoElement {
                                     },
                                     13. * 1.5,
                                 )
-                                .font_family("Consolas"),
+                                .font_family(MONO_FONT),
                             ),
                     )
                     .child(
@@ -534,7 +536,7 @@ fn render_thinking_log(ui: Ui) -> impl IntoElement {
                                     },
                                     13. * 1.5,
                                 )
-                                .font_family("Consolas"),
+                                .font_family(MONO_FONT),
                             ),
                     )
             },
@@ -601,7 +603,7 @@ fn render_thinking_log(ui: Ui) -> impl IntoElement {
                                 view()
                                     .flex_row()
                                     .py(px(6.))
-                                    .font_family("Consolas")
+                                    .font_family(MONO_FONT)
                                     .border_b_1()
                                     .border_color(rgba(0xffffff0d))
                                     .bg(move || {

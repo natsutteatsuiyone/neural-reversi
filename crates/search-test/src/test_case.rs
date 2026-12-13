@@ -211,3 +211,129 @@ pub fn find_problem_dir() -> Option<PathBuf> {
 
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "neural-reversi-search-test-{name}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn write(&self, file_name: &str, contents: &str) -> PathBuf {
+            let path = self.path.join(file_name);
+            fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    const INITIAL_OBF_SCORED: &str =
+        "---------------------------OX------XO--------------------------- X; D3:+2; C4:+2; E6:-4;";
+    const INITIAL_OBF_NO_MOVES: &str =
+        "---------------------------OX------XO--------------------------- X;";
+    const PASS_OBF: &str =
+        "XXXXOOOOXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX O; PS:-56;";
+
+    #[test]
+    fn test_case_new_rejects_positions_without_scores_and_formats_ties_and_pass() {
+        let empty = ObfPosition::parse(INITIAL_OBF_NO_MOVES).unwrap().unwrap();
+        assert!(TestCase::new(1, empty).is_err());
+
+        let pos = ObfPosition::parse(INITIAL_OBF_SCORED).unwrap().unwrap();
+        let case = TestCase::new(7, pos).unwrap();
+        assert_eq!(case.line_number, 7);
+        assert!(!case.is_pass());
+        assert_eq!(case.side_to_move(), PlayerColor::Black);
+        assert_eq!(case.expected_score(), 2);
+        assert_eq!(case.expected_score_for_move(Square::D3), Some(2));
+        assert_eq!(case.expected_score_for_move(Square::E6), Some(-4));
+        assert_eq!(case.rank_of(Square::D3), Some(0));
+        assert_eq!(case.rank_of(Square::C4), Some(0));
+        assert_eq!(case.best_moves_str(), "D3,C4");
+        assert_eq!(case.expected_moves_str(), "D3,C4");
+
+        let pass_pos = ObfPosition::parse(PASS_OBF).unwrap().unwrap();
+        let pass_case = TestCase::new(3, pass_pos).unwrap();
+        assert!(pass_case.is_pass());
+        assert_eq!(pass_case.expected_score(), -56);
+        assert_eq!(pass_case.expected_moves_str(), "PS");
+    }
+
+    #[test]
+    fn parse_obf_file_skips_blank_lines_and_reports_line_numbers_on_error() {
+        let dir = TempDir::new("parse-obf");
+        let valid = dir.write(
+            "valid.obf",
+            &format!("\n% comment\n{INITIAL_OBF_SCORED}\n\n{PASS_OBF}\n"),
+        );
+        let cases = parse_obf_file(&valid).unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].line_number, 3);
+        assert_eq!(cases[1].line_number, 5);
+
+        let missing_scores = dir.write("missing.obf", &format!("\n{INITIAL_OBF_NO_MOVES}\n"));
+        let err = parse_obf_file(&missing_scores).unwrap_err();
+        assert!(err.contains(":2:"), "expected line number in error: {err}");
+        assert!(err.contains("No valid moves found"), "{err}");
+    }
+
+    #[test]
+    fn load_problems_and_load_all_problems_resolve_presets_paths_and_sort() {
+        let dir = TempDir::new("load-problems");
+        let direct = dir.write("direct.obf", INITIAL_OBF_SCORED);
+        dir.write("fforum-1-19.obf", INITIAL_OBF_SCORED);
+        dir.write("fforum-20-39.obf", PASS_OBF);
+        dir.write("alpha.obf", INITIAL_OBF_SCORED);
+        dir.write("ignored.txt", "not an obf");
+        dir.write("broken.obf", INITIAL_OBF_NO_MOVES);
+
+        // Preset expansion (`fforum`) + named set (`alpha`) + direct file path + missing spec.
+        let loaded = load_problems(
+            &[
+                "fforum".to_string(),
+                "alpha".to_string(),
+                direct.to_string_lossy().into_owned(),
+                "nonexistent".to_string(),
+            ],
+            &dir.path,
+        );
+        let names: Vec<_> = loaded.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["fforum-1-19", "fforum-20-39", "alpha", "direct"]
+        );
+
+        // `load_all_problems` sorts `.obf` files, ignores non-`.obf` files, and skips invalid ones.
+        let all = load_all_problems(&dir.path);
+        let all_names: Vec<_> = all.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            all_names,
+            vec!["alpha", "direct", "fforum-1-19", "fforum-20-39"]
+        );
+
+        // Unreadable directory returns empty list without panicking.
+        assert!(load_all_problems(&dir.path.join("no-such-dir")).is_empty());
+    }
+}

@@ -607,4 +607,221 @@ mod tests {
         }
         assert!(saw_cutoff);
     }
+
+    #[test]
+    fn pre_leaf_probcut_marks_selective_event_and_stores_tt_only_in_parallel_pool() {
+        use crate::score::DiscScore;
+
+        let depth = endgame::DEPTH_TO_NWS + 1;
+        let eval = Eval::shared_for_tests();
+
+        let mut saw_probcut = false;
+        for seed in 0..16 {
+            let board = sample_endgame_board(seed, depth);
+            let move_list = MoveList::new(&board);
+            if move_list.count() < 2 || move_list.wipeout_move().is_some() {
+                continue;
+            }
+            let exact = exact_endgame_score(board);
+            // Set beta far below the true score so selective ProbCut triggers.
+            let beta = (exact - Score::from_disc_diff(DiscScore::new(24)))
+                .max(Score::from_disc_diff(DiscScore::new(-50)));
+            let alpha = beta - 1;
+            let key = board.hash();
+
+            let tt_st = TranspositionTable::new(1);
+            let pool_st = ThreadPool::new(1);
+            let mut ctx_st = SearchContext::new(
+                &board,
+                Selectivity::Level1,
+                RootMoves::new(&board),
+                &tt_st,
+                &eval,
+            );
+            let score_st = pool_st.main().with_caches(|thread| {
+                let frame = NodeFrame {
+                    board: &board,
+                    tt_key: key,
+                    depth,
+                    beta,
+                    cut_node: true,
+                };
+                search_pre_leaf(
+                    &mut ctx_st,
+                    frame,
+                    alpha,
+                    &move_list,
+                    None,
+                    None,
+                    tt_st.probe(&board, key).slot(),
+                    false,
+                    thread,
+                )
+            });
+            if ctx_st.selective_events == 0 {
+                continue;
+            }
+            assert!(score_st >= beta);
+            assert!(
+                tt_st.lookup(&board, key).is_none(),
+                "single-threaded pre-leaf ProbCut cut should not populate TT"
+            );
+
+            // Under a multi-thread pool, the same ProbCut cutoff stores a selective Lower bound.
+            let tt_mt = TranspositionTable::new(1);
+            let pool_mt = ThreadPool::new(2);
+            let mut ctx_mt = SearchContext::new(
+                &board,
+                Selectivity::Level1,
+                RootMoves::new(&board),
+                &tt_mt,
+                &eval,
+            );
+            let score_mt = pool_mt.main().with_caches(|thread| {
+                let frame = NodeFrame {
+                    board: &board,
+                    tt_key: key,
+                    depth,
+                    beta,
+                    cut_node: true,
+                };
+                search_pre_leaf(
+                    &mut ctx_mt,
+                    frame,
+                    alpha,
+                    &move_list,
+                    None,
+                    None,
+                    tt_mt.probe(&board, key).slot(),
+                    false,
+                    thread,
+                )
+            });
+            assert!(ctx_mt.selective_events > 0);
+            assert!(score_mt >= beta);
+            let stored = tt_mt
+                .lookup(&board, key)
+                .expect("parallel pre-leaf ProbCut cut must publish to TT");
+            assert_eq!(stored.bound(), Bound::Lower);
+            assert_eq!(stored.selectivity(), Selectivity::Level1);
+            assert_eq!(stored.depth(), depth);
+            assert!(stored.is_endgame());
+            saw_probcut = true;
+            break;
+        }
+        assert!(
+            saw_probcut,
+            "expected at least one pre-leaf position to trigger ProbCut"
+        );
+    }
+
+    #[test]
+    fn pre_leaf_abdada_defers_contended_sibling_and_preserves_exact_bound() {
+        use std::sync::{Arc, mpsc};
+
+        use crate::search::threading::HelperJob;
+
+        let depth = endgame::DEPTH_TO_NWS + 1;
+        let eval = Eval::shared_for_tests();
+        let board = (0..16)
+            .map(|seed| sample_endgame_board(seed, depth))
+            .find(|b| {
+                let ml = MoveList::new(b);
+                ml.count() >= 3 && ml.wipeout_move().is_none()
+            })
+            .expect("need a pre-leaf position with at least 3 moves");
+        let move_list = MoveList::new(&board);
+        let exact = exact_endgame_score(board);
+        let key = board.hash();
+
+        // Pick a child to contend from the helper thread so ABDADA defers it.
+        let target_child = board.make_move(move_list.iter().last().unwrap().sq);
+        let target_hash = target_child.hash();
+        let target_score = exact_endgame_score(target_child);
+
+        for publish_tt in [false, true] {
+            for alpha in [exact - 1, exact] {
+                let beta = alpha + 1;
+                let pool = ThreadPool::new(2);
+                let tt = Arc::new(TranspositionTable::new(1));
+                let (claimed_tx, claimed_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel();
+                let release_rx = std::sync::Mutex::new(release_rx);
+                let helper_tt = tt.clone();
+
+                let job: HelperJob = Arc::new(move |worker| {
+                    let claim = worker.as_thread().claim_fresh_hash(target_hash);
+                    claimed_tx.send(()).unwrap();
+                    let _ = release_rx.lock().unwrap().recv();
+                    if publish_tt {
+                        let slot = helper_tt.probe(&target_child, target_hash).slot();
+                        helper_tt.store(
+                            slot,
+                            &target_child,
+                            target_score,
+                            Bound::Exact,
+                            depth - 1,
+                            None,
+                            Selectivity::None,
+                            true,
+                            false,
+                        );
+                    }
+                    drop(claim);
+                });
+                pool.start_helpers(&job);
+                drop(job);
+                claimed_rx.recv().unwrap();
+
+                // Release the helper shortly after main enters `search_pre_leaf`
+                // so the deferred child transitions from busy to completed.
+                let releaser = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let _ = release_tx.send(());
+                });
+
+                let mut ctx = SearchContext::new(
+                    &board,
+                    Selectivity::None,
+                    RootMoves::new(&board),
+                    &tt,
+                    &eval,
+                );
+                let score = pool.main().with_caches(|thread| {
+                    let frame = NodeFrame {
+                        board: &board,
+                        tt_key: key,
+                        depth,
+                        beta,
+                        cut_node: false,
+                    };
+                    search_pre_leaf(
+                        &mut ctx,
+                        frame,
+                        alpha,
+                        &move_list,
+                        None,
+                        None,
+                        tt.probe(&board, key).slot(),
+                        false,
+                        thread,
+                    )
+                });
+                releaser.join().unwrap();
+                pool.stop_helpers();
+
+                if exact >= beta {
+                    assert!(
+                        score >= beta && score <= exact,
+                        "fail-high bound invalid (publish_tt={publish_tt}): score={score:?}, beta={beta:?}, exact={exact:?}"
+                    );
+                } else {
+                    assert!(
+                        score <= alpha && score >= exact,
+                        "fail-low bound invalid (publish_tt={publish_tt}): score={score:?}, alpha={alpha:?}, exact={exact:?}"
+                    );
+                }
+            }
+        }
+    }
 }

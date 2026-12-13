@@ -9,7 +9,7 @@ use reversi_core::player_color::PlayerColor;
 use reversi_core::probcut::Selectivity;
 use reversi_core::score::Score;
 use reversi_core::search::Depth;
-use reversi_core::search::result::SearchResult;
+use reversi_core::search::result::{PvStep, SearchResult, replay_pv};
 use reversi_core::square::Square;
 
 /// Statistics of a finished search that chose a move.
@@ -150,28 +150,13 @@ fn report_square(sq: Option<Square>, color: PlayerColor) -> String {
 /// passes, so the line is replayed from `board` to put them back.
 fn report_pv(board: &Board, color: PlayerColor, pv: &[Square]) -> String {
     let mut line = String::new();
-    let mut mover = color;
-    let mut current = *board;
-    let mut tokens = 0;
-    for &sq in pv {
-        if tokens >= 8 {
-            break;
-        }
-        if !current.is_legal_move(sq) {
-            line += &report_square(None, mover);
-            line.push(' ');
-            current = current.switch_players();
-            mover = mover.opposite();
-            tokens += 1;
-        }
-        if tokens >= 8 || !current.is_legal_move(sq) {
-            break;
-        }
-        line += &report_square(Some(sq), mover);
+    for (mover, step) in replay_pv(board, color, pv).take(8) {
+        let sq = match step {
+            PvStep::Move(sq) => Some(sq),
+            PvStep::Pass => None,
+        };
+        line += &report_square(sq, mover);
         line.push(' ');
-        current = current.make_move(sq);
-        mover = mover.opposite();
-        tokens += 1;
     }
     line
 }
@@ -207,6 +192,14 @@ mod tests {
         assert_eq!(
             report_pv(&board, PlayerColor::Black, &[Square::C1, Square::C3]),
             "C1 pa C3 "
+        );
+    }
+
+    #[test]
+    fn report_pv_stops_on_illegal_move_without_emitting_pass() {
+        assert_eq!(
+            report_pv(&Board::new(), PlayerColor::Black, &[Square::A1, Square::D3]),
+            ""
         );
     }
 

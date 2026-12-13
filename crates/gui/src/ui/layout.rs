@@ -4,7 +4,9 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::prelude::*;
 
 use super::assets::icon;
-use super::{BACKGROUND, PANEL, PanelDrag, SECONDARY, Ui, color, current_viewport, rgba};
+use super::{
+    BACKGROUND, PANEL, PanelDrag, SANS_FONT, SECONDARY, Ui, color, current_viewport, rgba,
+};
 use super::{analysis, board, dialogs, header, notification, sidebar, solver};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,11 +130,7 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
         .overflow_hidden()
         .on_touch(move |_: &nsh_core::TouchEvent| ui.keyboard_focus.set(false))
         .on_mouse_move(move |event: &MouseEvent| ui.mouse_position.set(event.page_position))
-        .font_family(if cfg!(target_os = "windows") {
-            "Segoe UI"
-        } else {
-            "sans-serif"
-        })
+        .font_family(SANS_FONT)
         .text_size(px(13.))
         .line_height(nsh_core::LineHeight::Multiple(1.5))
         .text_color(rgba(0xffffffeb))

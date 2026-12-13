@@ -18,11 +18,12 @@ use reversi_core::analysis::{self, GameAnalysisMove, GameAnalysisProgress};
 use reversi_core::board::Board;
 use reversi_core::engine::{Engine as NativeEngine, GameId};
 use reversi_core::level::Level;
+use reversi_core::player_color::PlayerColor;
 use reversi_core::probcut::Selectivity;
 use reversi_core::score::Score;
 #[cfg(not(test))]
 use reversi_core::search::options::SearchOptions;
-use reversi_core::search::result::SearchResult;
+use reversi_core::search::result::{PvStep, SearchResult, replay_pv};
 use reversi_core::search::time_control::TimeControlMode;
 use reversi_core::search::{SearchProgress, SearchRunOptions, StopToken};
 use reversi_core::square::Square;
@@ -377,22 +378,24 @@ fn execute(
             &callback_events,
             &callback_generation,
             id,
-            EventKind::Progress(progress_payload(progress, start.elapsed())),
+            EventKind::Progress(progress_payload(&board, progress, start.elapsed())),
         );
     });
     let result = engine.search(game, &board, &options);
     Ok((id, EventKind::Finished(outcome(&result, start))))
 }
 
-pub fn format_pv(squares: &[Square]) -> String {
-    squares
-        .iter()
-        .map(Square::to_string)
+pub fn format_pv(board: &Board, squares: &[Square]) -> String {
+    replay_pv(board, PlayerColor::Black, squares)
+        .map(|(_, step)| match step {
+            PvStep::Move(sq) => sq.to_string(),
+            PvStep::Pass => "pass".to_string(),
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn progress_payload(progress: SearchProgress, elapsed: Duration) -> Progress {
+fn progress_payload(board: &Board, progress: SearchProgress, elapsed: Duration) -> Progress {
     let elapsed_ms = elapsed.as_millis();
     Progress {
         square: progress.best_move,
@@ -406,7 +409,7 @@ fn progress_payload(progress: SearchProgress, elapsed: Duration) -> Progress {
         } else {
             0.
         },
-        pv: format_pv(&progress.pv_line),
+        pv: format_pv(board, &progress.pv_line),
         is_endgame: progress.is_endgame,
     }
 }

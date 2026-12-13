@@ -1,7 +1,7 @@
 use nsh_core::prelude::*;
 
 use super::dialogs::{dialog_tab, dialog_tabs};
-use super::{Action, PANEL, Ui, color, rgba};
+use super::{Action, MONO_FONT, PANEL, Ui, color, rgba};
 
 pub(super) struct LicenseViewer {
     pub(super) third_party: bool,
@@ -191,7 +191,7 @@ pub(super) fn render_about_dialog(ui: Ui) -> View {
                             .min_h(px(18.))
                             .text_size(px(12.))
                             .text_color(rgba(0xffffff99))
-                            .font_family("Consolas")
+                            .font_family(MONO_FONT)
                             .line_height(px(18.))
                         },
                     )

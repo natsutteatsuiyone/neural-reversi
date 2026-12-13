@@ -12,7 +12,10 @@ use reversi_core::{
     obf::ObfPosition,
     player_color::PlayerColor,
     score::Score,
-    search::SearchRunOptions,
+    search::{
+        SearchRunOptions,
+        result::{PvStep, replay_pv},
+    },
     square::Square,
 };
 
@@ -338,41 +341,14 @@ fn format_pv_with_passes(
     pv_line: &[Square],
     max_tokens: usize,
 ) -> String {
-    let push_token = |s: &mut String, t: &str| {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        s.push_str(t);
-    };
-
-    let mut result = String::new();
-    let mut current = *board;
-    let mut side = side_to_move;
-    let mut count = 0;
-
-    for &sq in pv_line {
-        if count >= max_tokens {
-            break;
-        }
-        if !current.has_legal_moves() {
-            push_token(&mut result, format_pass(side));
-            current = current.switch_players();
-            side = side.opposite();
-            count += 1;
-            if count >= max_tokens {
-                break;
-            }
-        }
-        if !current.is_legal_move(sq) {
-            break;
-        }
-        push_token(&mut result, &format_square(sq, side));
-        current = current.make_move(sq);
-        side = side.opposite();
-        count += 1;
-    }
-
-    result
+    replay_pv(board, side_to_move, pv_line)
+        .take(max_tokens)
+        .map(|(side, step)| match step {
+            PvStep::Move(sq) => format_square(sq, side),
+            PvStep::Pass => format_pass(side).to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn format_root_move(

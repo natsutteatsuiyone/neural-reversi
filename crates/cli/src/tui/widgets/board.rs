@@ -9,6 +9,8 @@ use ratatui::{
 };
 use reversi_core::{board::Board, disc::Disc, player_color::PlayerColor, square::Square};
 
+use super::super::event::BoardArea;
+
 /// Widget for rendering the Reversi game board.
 pub struct BoardWidget<'a> {
     /// The game board to render
@@ -48,7 +50,7 @@ impl<'a> BoardWidget<'a> {
 impl Widget for BoardWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         // Minimum size check
-        if area.width < 36 || area.height < 18 {
+        if area.width < BoardArea::MIN_WIDTH || area.height < BoardArea::MIN_HEIGHT {
             return;
         }
 

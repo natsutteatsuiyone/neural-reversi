@@ -5,6 +5,7 @@ fn main() {
     println!("cargo::rerun-if-changed=locales/app.yml");
     println!("cargo::rerun-if-env-changed=CARGO_CFG_TARGET_OS");
 
+    #[cfg(target_os = "windows")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo::rerun-if-changed=assets/icon.ico");
         winresource::WindowsResource::new()

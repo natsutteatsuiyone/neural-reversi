@@ -9,6 +9,24 @@ pub(super) const BLUE: u32 = 0x7ba0c8;
 pub(super) const RED: u32 = 0xc45c5c;
 pub(super) const AI_COLOR: u32 = 0x5fb3c4;
 
+pub(super) const SANS_FONT: &str = if cfg!(target_os = "windows") {
+    "Segoe UI"
+} else {
+    "sans-serif"
+};
+
+pub(super) const MONO_FONT: &str = if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "monospace"
+};
+
+pub(super) const CHART_FONT: &str = if cfg!(target_os = "windows") {
+    "12px Segoe UI"
+} else {
+    "12px sans-serif"
+};
+
 pub(super) const TOKENS: &str = r##"{"cssVars":{"light":{"background":"#1c1c21","foreground":"#ededed","card":"#252529","popover":"#2a2a2f","primary":"#43a575","primary-foreground":"#ffffff","muted":"#2e2e32","muted-foreground":"#a8a8aa","border":"#3c3c40","ring":"#43a575","radius":"8px"},"dark":{"background":"#1c1c21","foreground":"#ededed","card":"#252529","popover":"#2a2a2f","primary":"#43a575","primary-foreground":"#ffffff","muted":"#2e2e32","muted-foreground":"#a8a8aa","border":"#3c3c40","ring":"#43a575","radius":"8px"}}}"##;
 
 pub(super) fn layout_px(value: f32) -> Points {

@@ -11,10 +11,12 @@ use reversi_core::player_color::PlayerColor;
 use reversi_core::score::Score;
 
 use super::app::{App, BitboardField, BoardEditTab, GameMode, UiMode};
+use super::event::BoardArea;
 use super::widgets::BoardWidget;
 
-/// Main render function.
-pub fn render(frame: &mut Frame, app: &App) {
+/// Main render function. Returns the board click area when the board is visible
+/// and unobstructed by a modal overlay.
+pub fn render(frame: &mut Frame, app: &App) -> Option<BoardArea> {
     let area = frame.area();
 
     let help = help_lines(app, area.width.saturating_sub(2) as usize);
@@ -28,7 +30,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     .split(area);
 
     render_title(frame, main_layout[0]);
-    render_content(frame, main_layout[1], app);
+    let board_area = render_content(frame, main_layout[1], app);
     render_help_bar(frame, main_layout[2], help);
 
     // Render overlays based on UI mode
@@ -39,8 +41,9 @@ pub fn render(frame: &mut Frame, app: &App) {
         UiMode::ModeSelect => render_mode_dialog(frame, app),
         UiMode::ConfirmQuit => render_quit_dialog(frame),
         UiMode::BoardEdit => render_board_edit_dialog(frame, app),
-        UiMode::Normal => {}
+        UiMode::Normal => return board_area,
     }
+    None
 }
 
 /// Renders the title bar.
@@ -66,19 +69,20 @@ fn render_title(frame: &mut Frame, area: Rect) {
 }
 
 /// Renders the main content area (board + info panel).
-fn render_content(frame: &mut Frame, area: Rect, app: &App) {
+fn render_content(frame: &mut Frame, area: Rect, app: &App) -> Option<BoardArea> {
     let content_layout = Layout::horizontal([
         Constraint::Length(42), // Board area
         Constraint::Min(20),    // Info panel
     ])
     .split(area);
 
-    render_board(frame, content_layout[0], app);
+    let board_area = render_board(frame, content_layout[0], app);
     render_info_panel(frame, content_layout[1], app);
+    board_area
 }
 
 /// Renders the game board.
-fn render_board(frame: &mut Frame, area: Rect, app: &App) {
+fn render_board(frame: &mut Frame, area: Rect, app: &App) -> Option<BoardArea> {
     let board_block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::DarkGray))
@@ -92,6 +96,7 @@ fn render_board(frame: &mut Frame, area: Rect, app: &App) {
         .last_move(app.game.last_move());
 
     frame.render_widget(board_widget, inner_area);
+    BoardArea::from_inner_rect(inner_area)
 }
 
 /// Renders the information panel.
@@ -819,7 +824,11 @@ mod tests {
     /// Draws `app` on a `width` x `height` terminal and returns the screen text.
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| render(frame, app)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, app);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
             .map(|y| {

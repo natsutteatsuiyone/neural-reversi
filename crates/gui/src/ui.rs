@@ -45,7 +45,10 @@ use analysis::AnalysisView;
 use notification::Notification;
 use setup::{SetupEditor, SetupTab};
 use slider::SliderKind;
-use theme::{ACCENT, AI_COLOR, BACKGROUND, BLUE, GOLD, PANEL, RED, SECONDARY, color, rgba};
+use theme::{
+    ACCENT, AI_COLOR, BACKGROUND, BLUE, CHART_FONT, GOLD, MONO_FONT, PANEL, RED, SANS_FONT,
+    SECONDARY, color, rgba,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelDrag {

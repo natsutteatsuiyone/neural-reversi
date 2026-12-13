@@ -5,7 +5,7 @@ use reversi_core::score::Score;
 
 use super::analysis::shadow;
 use super::format::{ScorePrecision, display_score, tenth_score};
-use super::{ACCENT, Action, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, CHART_FONT, SECONDARY, Ui, color, rgba};
 use crate::engine::format_pv;
 use crate::session::Activity;
 
@@ -55,12 +55,6 @@ fn scores(ui: Ui) -> Vec<ChartPoint> {
             .collect()
     })
 }
-
-const CHART_FONT: &str = if cfg!(target_os = "windows") {
-    "12px Segoe UI"
-} else {
-    "12px sans-serif"
-};
 
 pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
     let chart_size = signal(size(px(0.), px(0.)));
@@ -487,15 +481,24 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                                                         app.analysis_view
                                                             .hover
                                                             .and_then(|index| {
-                                                                app.session.analyses().get(&index)
-                                                            })
-                                                            .map_or_else(String::new, |a| {
-                                                                format!(
+                                                                let analysis = app
+                                                                    .session
+                                                                    .analyses()
+                                                                    .get(&index)?;
+                                                                let position = app
+                                                                    .session
+                                                                    .game()
+                                                                    .position_before(index);
+                                                                Some(format!(
                                                                     "{}: {}",
                                                                     tr!("pv_line"),
-                                                                    format_pv(&a.pv)
-                                                                )
+                                                                    format_pv(
+                                                                        &position.board,
+                                                                        &analysis.pv
+                                                                    )
+                                                                ))
                                                             })
+                                                            .unwrap_or_default()
                                                     })
                                                 })
                                             },

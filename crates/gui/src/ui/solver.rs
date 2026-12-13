@@ -7,7 +7,7 @@ use super::analysis::activity_icon;
 use super::assets::icon;
 use super::format::{ScorePrecision, display_score, whole_score};
 use super::widgets::{control, flat_stone, focusable};
-use super::{ACCENT, Action, BACKGROUND, BLUE, PANEL, RED, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, BACKGROUND, BLUE, MONO_FONT, PANEL, RED, SECONDARY, Ui, color, rgba};
 use crate::session::Activity;
 
 pub(super) fn render_solver(ui: Ui) -> impl IntoElement {
@@ -113,7 +113,7 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             text(square.to_string())
                 .w_12()
                 .flex_shrink_0()
-                .font_family("Consolas")
+                .font_family(MONO_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || {
                     if best.get() {
@@ -137,7 +137,7 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             })
             .w(px(56.))
             .flex_shrink_0()
-            .font_family("Consolas")
+            .font_family(MONO_FONT)
             .text_right()
             .text_color(move || {
                 if best.get() {
@@ -185,7 +185,7 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             .truncate()
             .text_size(px(13.))
             .line_height(nsh_core::LineHeight::Multiple(1.5))
-            .font_family("Consolas")
+            .font_family(MONO_FONT)
             .text_color(color(SECONDARY)),
         )
 }

@@ -9,7 +9,8 @@ use super::assets::icon;
 use super::format::{ScorePrecision, display_score};
 use super::widgets::{control, flat_stone, focusable, single_line_text};
 use super::{
-    ACCENT, Action, BACKGROUND, BLUE, GOLD, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba,
+    ACCENT, Action, BACKGROUND, BLUE, GOLD, MONO_FONT, PANEL, RED, ReversiApp, SECONDARY, Ui,
+    color, rgba,
 };
 use crate::session::Activity;
 
@@ -398,7 +399,7 @@ fn player_card(ui: Ui, player: PlayerColor) -> impl IntoElement {
                             .bg(rgba(0xffffff0d))
                             .text_size(px(12.))
                             .line_height(nsh_core::LineHeight::Multiple(1.5))
-                            .font_family("Consolas")
+                            .font_family(MONO_FONT)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color(SECONDARY))
                             .child(icon("clock.svg", 14., SECONDARY))
@@ -474,7 +475,7 @@ fn history_row(ui: Ui, index: usize) -> impl IntoElement {
             text(format!("{}.", index + 1))
                 .w_8()
                 .text_center()
-                .font_family("Consolas")
+                .font_family(MONO_FONT)
                 .text_size(px(12.))
                 .line_height(nsh_core::LineHeight::Multiple(1.5))
                 .text_color(color(SECONDARY)),
@@ -552,7 +553,7 @@ fn history_row(ui: Ui, index: usize) -> impl IntoElement {
                                 })
                                 .text_size(px(12.))
                                 .line_height(nsh_core::LineHeight::Multiple(1.5))
-                                .font_family("Consolas")
+                                .font_family(MONO_FONT)
                                 .text_color(color(SECONDARY)),
                             )
                     },

@@ -8,7 +8,7 @@ use reversi_core::square::Square;
 
 use super::dialogs::{dialog_button, dialog_error, dialog_label, dialog_tab, dialog_tabs};
 use super::widgets::{flat_stone, focusable, move_board_cursor};
-use super::{ACCENT, Action, Modal, PANEL, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, MONO_FONT, Modal, PANEL, SECONDARY, Ui, color, rgba};
 use crate::game::{Position, SetupError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,7 +302,7 @@ fn setup_input(ui: Ui, tab: SetupTab) -> View {
                 .px_3()
                 .py(px(4.))
                 .rounded(px(8.))
-                .font_family("Consolas")
+                .font_family(MONO_FONT)
                 .text_size(move || {
                     px(if transcript && super::current_viewport().width.0 < 768. {
                         13.

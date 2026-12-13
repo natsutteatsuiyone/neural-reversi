@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 use reversi_core::level::MAX_LEVEL;
 
 use super::widgets::focusable;
-use super::{ACCENT, Action, ReversiApp, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, MONO_FONT, ReversiApp, SECONDARY, Ui, color, rgba};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SliderKind {
@@ -133,7 +133,7 @@ pub(super) fn render_level_slider(ui: Ui, kind: SliderKind) -> View {
         .pb_1()
         .child(
             text(move || ui.read(|app| format!("Lv.{}", kind.value(app))))
-                .font_family("Consolas")
+                .font_family(MONO_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(ACCENT)),
         )

@@ -5,6 +5,7 @@ use std::time::Duration;
 use crossterm::event::{
     self, Event as CrosstermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
+use ratatui::layout::Rect;
 
 /// Application events.
 #[derive(Debug, Clone)]
@@ -49,8 +50,8 @@ pub enum Event {
     Backspace,
 }
 
-/// Board area configuration for mouse click detection.
-/// These values should match the render layout.
+/// Screen layout of the rendered board, derived from its inner [`Rect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoardArea {
     pub start_row: u16,
     pub start_col: u16,
@@ -58,24 +59,44 @@ pub struct BoardArea {
     pub cell_height: u16,
 }
 
-impl Default for BoardArea {
-    fn default() -> Self {
-        Self {
-            // Layout calculation:
-            // - Title block: 3 rows (y=0-2)
-            // - Content starts at y=3
-            // - Board block border: +1 row
-            // - Board inner area starts at y=4
-            // - Column header row: y=4
-            // - Top border row: y=5
-            // - First cell row (row=0): y=6
-            start_row: 6,
-            // - Board block border: +1 col
-            // - Row number + separator: 3 chars ("1 │")
-            // - Cell content starts at x=4 (1 + 3)
-            start_col: 4,
-            cell_width: 4,  // Each cell is 4 chars wide (" X │")
-            cell_height: 2, // Each cell is 2 rows tall (content + separator)
+impl BoardArea {
+    /// Minimum inner dimensions required by `BoardWidget` to render.
+    pub const MIN_WIDTH: u16 = 36;
+    pub const MIN_HEIGHT: u16 = 18;
+
+    /// Builds a [`BoardArea`] from the inner [`Rect`] passed to `BoardWidget`.
+    /// Returns [`None`] when the area is too small to render the board.
+    #[must_use]
+    pub const fn from_inner_rect(area: Rect) -> Option<Self> {
+        if area.width < Self::MIN_WIDTH || area.height < Self::MIN_HEIGHT {
+            return None;
+        }
+        Some(Self {
+            start_row: area.y + 2,
+            start_col: area.x + 3,
+            cell_width: 4,
+            cell_height: 2,
+        })
+    }
+
+    /// Maps a terminal `(row, column)` click to a board `(row, col)` square.
+    #[must_use]
+    pub const fn hit_test(self, row: u16, column: u16) -> Option<(usize, usize)> {
+        if row < self.start_row || column < self.start_col {
+            return None;
+        }
+        let rel_row = row - self.start_row;
+        let rel_col = column - self.start_col;
+        let board_row = rel_row / self.cell_height;
+        let board_col = rel_col / self.cell_width;
+        if board_row < 8
+            && board_col < 8
+            && rel_row.is_multiple_of(self.cell_height)
+            && rel_col % self.cell_width < 3
+        {
+            Some((board_row as usize, board_col as usize))
+        } else {
+            None
         }
     }
 }
@@ -85,7 +106,11 @@ impl Default for BoardArea {
 /// When `text_input` is true, letter and digit keys are passed through as
 /// `Char` events instead of being mapped to game commands. This is used by
 /// text input dialogs like the board editor.
-pub fn poll_event(timeout: Duration, text_input: bool) -> std::io::Result<Option<Event>> {
+pub fn poll_event(
+    timeout: Duration,
+    text_input: bool,
+    board_area: Option<BoardArea>,
+) -> std::io::Result<Option<Event>> {
     if !event::poll(timeout)? {
         return Ok(None);
     }
@@ -94,7 +119,7 @@ pub fn poll_event(timeout: Duration, text_input: bool) -> std::io::Result<Option
         CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => {
             Ok(map_crossterm_key(key, text_input))
         }
-        CrosstermEvent::Mouse(mouse) => Ok(map_mouse_event(mouse)),
+        CrosstermEvent::Mouse(mouse) => Ok(map_mouse_event(mouse, board_area)),
         _ => Ok(None),
     }
 }
@@ -196,22 +221,15 @@ fn map_key_event_text_input(code: KeyCode) -> Event {
     }
 }
 
-/// Maps a mouse event to an application event.
-fn map_mouse_event(mouse: crossterm::event::MouseEvent) -> Option<Event> {
+/// Maps a mouse event to an application event using the rendered board area.
+fn map_mouse_event(
+    mouse: crossterm::event::MouseEvent,
+    board_area: Option<BoardArea>,
+) -> Option<Event> {
     match mouse.kind {
         MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-            let board_area = BoardArea::default();
-
-            // Check if click is within board area
-            if mouse.row >= board_area.start_row && mouse.column >= board_area.start_col {
-                let row = (mouse.row - board_area.start_row) / board_area.cell_height;
-                let col = (mouse.column - board_area.start_col) / board_area.cell_width;
-
-                if row < 8 && col < 8 {
-                    return Some(Event::Click(row as usize, col as usize));
-                }
-            }
-            None
+            let (row, col) = board_area?.hit_test(mouse.row, mouse.column)?;
+            Some(Event::Click(row, col))
         }
         _ => None,
     }
@@ -244,5 +262,27 @@ mod tests {
             map_crossterm_key(key('X', KeyModifiers::SHIFT), true),
             Some(Event::Char('X'))
         ));
+    }
+
+    #[test]
+    fn board_area_hit_test_tracks_rendered_rect_and_rejects_borders() {
+        assert!(BoardArea::from_inner_rect(Rect::new(0, 0, 35, 18)).is_none());
+        assert!(BoardArea::from_inner_rect(Rect::new(0, 0, 36, 17)).is_none());
+
+        let area = BoardArea::from_inner_rect(Rect::new(5, 10, 40, 20)).unwrap();
+        // Top-left cell (0, 0) spans x = 5 + 3 ..= 5 + 5, y = 10 + 2.
+        assert_eq!(area.hit_test(12, 8), Some((0, 0)));
+        assert_eq!(area.hit_test(12, 10), Some((0, 0)));
+        // Vertical separator between col 0 and col 1.
+        assert_eq!(area.hit_test(12, 11), None);
+        // Horizontal separator between row 0 and row 1.
+        assert_eq!(area.hit_test(13, 8), None);
+        // Bottom-right cell (7, 7) at x = 8 + 7*4 = 36, y = 12 + 7*2 = 26.
+        assert_eq!(area.hit_test(26, 36), Some((7, 7)));
+        assert_eq!(area.hit_test(26, 38), Some((7, 7)));
+        // Outside board bounds.
+        assert_eq!(area.hit_test(26, 39), None);
+        assert_eq!(area.hit_test(28, 36), None);
+        assert_eq!(area.hit_test(11, 8), None);
     }
 }

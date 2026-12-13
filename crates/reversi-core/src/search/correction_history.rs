@@ -170,4 +170,133 @@ mod tests {
         let expected = Score::from_raw(Score::SCALE + 3 * Score::SCALE / 4);
         assert_eq!(history.correct(&board, Score::ZERO), expected);
     }
+
+    #[test]
+    fn bound_filters_updates_by_gap_sign() {
+        let mut history = CorrectionHistory::new();
+        let board = Board::new();
+        let high = Score::from_disc_diff(DiscScore::new(4));
+        let low = Score::from_disc_diff(DiscScore::new(-4));
+
+        // Bound::None never updates; Lower ignores score <= eval; Upper ignores score >= eval.
+        history.update(&board, Score::ZERO, high, Bound::None, 16);
+        history.update(&board, Score::ZERO, low, Bound::Lower, 16);
+        history.update(&board, Score::ZERO, Score::ZERO, Bound::Lower, 16);
+        history.update(&board, Score::ZERO, high, Bound::Upper, 16);
+        history.update(&board, Score::ZERO, Score::ZERO, Bound::Upper, 16);
+        assert_eq!(history.correct(&board, Score::ZERO), Score::ZERO);
+
+        // Lower updates when score > eval, and Upper updates when score < eval.
+        history.update(&board, Score::ZERO, high, Bound::Lower, 16);
+        assert!(history.correct(&board, Score::ZERO) > Score::ZERO);
+
+        history.update(&board, Score::ZERO, low, Bound::Upper, 16);
+        assert!(history.correct(&board, Score::ZERO) < Score::from_disc_diff(DiscScore::new(1)));
+    }
+
+    #[test]
+    fn correction_and_corrected_eval_clamp_to_limits() {
+        let mut history = CorrectionHistory::new();
+        let board = Board::new();
+        let huge = Score::from_disc_diff(DiscScore::new(40));
+
+        for _ in 0..64 {
+            history.update(&board, Score::ZERO, huge, Bound::Exact, 32);
+        }
+        assert_eq!(history.correct(&board, Score::ZERO), CORRECTION_LIMIT);
+        assert_eq!(history.correct(&board, Score::MAX - 1), Score::MAX - 1);
+
+        for _ in 0..128 {
+            history.update(&board, Score::ZERO, -huge, Bound::Exact, 32);
+        }
+        assert_eq!(history.correct(&board, Score::ZERO), -CORRECTION_LIMIT);
+        assert_eq!(history.correct(&board, Score::MIN + 1), Score::MIN + 1);
+    }
+
+    #[test]
+    fn depth_scales_step_linearly_and_caps_at_full_step_depth() {
+        let board = Board::new();
+        let target = Score::from_disc_diff(DiscScore::new(4));
+
+        let mut shallow = CorrectionHistory::new();
+        shallow.update(&board, Score::ZERO, target, Bound::Exact, 4);
+        assert_eq!(
+            shallow.correct(&board, Score::ZERO),
+            Score::from_raw(target.value() * 4 / CORRECTION_STEP_DIV)
+        );
+
+        let mut at_cap = CorrectionHistory::new();
+        let mut above_cap = CorrectionHistory::new();
+        at_cap.update(
+            &board,
+            Score::ZERO,
+            target,
+            Bound::Exact,
+            CORRECTION_FULL_STEP_DEPTH,
+        );
+        above_cap.update(
+            &board,
+            Score::ZERO,
+            target,
+            Bound::Exact,
+            CORRECTION_FULL_STEP_DEPTH + 10,
+        );
+        assert_eq!(
+            at_cap.correct(&board, Score::ZERO),
+            above_cap.correct(&board, Score::ZERO)
+        );
+    }
+
+    #[test]
+    fn key_ignores_interior_squares_and_tracks_outer_ring_and_x_squares() {
+        use crate::square::Square;
+
+        let base = Board::new();
+        // D3 is interior (outside CORRECTION_KEY_MASK); A1 and B2 are inside the mask.
+        let interior_changed =
+            Board::from_bitboards(base.player() | Square::D3.bitboard(), base.opponent());
+        let corner_changed =
+            Board::from_bitboards(base.player() | Square::A1.bitboard(), base.opponent());
+        let x_sq_changed =
+            Board::from_bitboards(base.player() | Square::B2.bitboard(), base.opponent());
+
+        assert_eq!(
+            CorrectionHistory::index(&base),
+            CorrectionHistory::index(&interior_changed)
+        );
+        assert_ne!(
+            CorrectionHistory::index(&base),
+            CorrectionHistory::index(&corner_changed)
+        );
+        assert_ne!(
+            CorrectionHistory::index(&base),
+            CorrectionHistory::index(&x_sq_changed)
+        );
+    }
+
+    #[test]
+    fn correction_histories_persist_per_thread_and_clear_resets_them() {
+        let store = CorrectionHistories::default();
+        let board = Board::new();
+        let mut h = store.take(2);
+        h.update(
+            &board,
+            Score::ZERO,
+            Score::from_disc_diff(DiscScore::new(4)),
+            Bound::Exact,
+            16,
+        );
+        let saved = h.correct(&board, Score::ZERO);
+        assert!(saved > Score::ZERO);
+
+        store.put(2, h);
+        // Taking slot 0 does not disturb slot 2.
+        assert_eq!(store.take(0).correct(&board, Score::ZERO), Score::ZERO);
+        let restored = store.take(2);
+        assert_eq!(restored.correct(&board, Score::ZERO), saved);
+
+        store.put(2, restored);
+        store.clear();
+        assert_eq!(store.take(2).correct(&board, Score::ZERO), Score::ZERO);
+    }
 }

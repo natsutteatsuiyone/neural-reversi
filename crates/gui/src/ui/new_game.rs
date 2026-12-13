@@ -5,7 +5,7 @@ use reversi_core::player_color::PlayerColor;
 use super::dialogs::{DIALOG_LINE_HEIGHT, dialog_label, dialog_tab, dialog_tabs};
 use super::slider::{SliderKind, render_slider};
 use super::widgets::{flat_stone, focusable, single_line_text};
-use super::{ACCENT, Action, Ui, color, rgba};
+use super::{ACCENT, Action, MONO_FONT, Ui, color, rgba};
 use crate::settings::GameMode;
 
 pub(super) fn render_new_game_dialog(ui: Ui) -> View {
@@ -121,7 +121,7 @@ pub(super) fn render_new_game_dialog(ui: Ui) -> View {
                                             },
                                             DIALOG_LINE_HEIGHT,
                                         )
-                                        .font_family("Consolas")
+                                        .font_family(MONO_FONT)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(color(ACCENT)),
                                     ),
