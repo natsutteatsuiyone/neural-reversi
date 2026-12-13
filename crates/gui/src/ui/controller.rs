@@ -301,7 +301,9 @@ impl ReversiApp {
             Action::Pause => self.session.toggle_pause(&self.settings),
             Action::ExitSolver => {
                 self.session.exit_solver(&self.settings);
-                self.analysis_view.close();
+                if !self.session.is_solving() {
+                    self.analysis_view.close();
+                }
             }
             Action::Selectivity(index) => {
                 self.set_solver_option(|settings| settings.solver_selectivity = index)

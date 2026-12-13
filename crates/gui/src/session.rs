@@ -155,6 +155,10 @@ impl Session {
         self.ready
     }
 
+    pub fn is_initializing(&self) -> bool {
+        !self.ready || self.activity == Some(Activity::Initializing)
+    }
+
     pub fn initialization_failed(&self) -> bool {
         self.initialization_failed
     }
@@ -392,7 +396,7 @@ impl Session {
     }
 
     pub fn enter_solver(&mut self, position: Position, settings: &Settings) {
-        if !self.ready {
+        if self.is_initializing() {
             return;
         }
         self.cancel(settings);
@@ -424,7 +428,7 @@ impl Session {
     }
 
     pub fn exit_solver(&mut self, settings: &Settings) {
-        if !self.ready {
+        if self.is_initializing() {
             return;
         }
         self.cancel(settings);
@@ -443,14 +447,14 @@ impl Session {
     }
 
     pub fn solver_options_changed(&mut self, settings: &Settings) {
-        if !self.ready {
-            return;
-        }
-        self.cancel(settings);
         if let Mode::Solver { stopped, cache, .. } = &mut self.mode {
             *stopped = false;
             cache.clear();
         }
+        if self.is_initializing() {
+            return;
+        }
+        self.cancel(settings);
         self.automate(settings);
     }
 
@@ -485,8 +489,8 @@ impl Session {
             if matches!(&self.mode, Mode::Live { candidates, .. } if !candidates.complete) {
                 self.automate(settings);
             }
-        } else if self.ready
-            && !matches!(self.activity, Some(Activity::Initializing | Activity::Move))
+        } else if !self.is_initializing()
+            && self.activity != Some(Activity::Move)
             && !self.game.history.is_empty()
         {
             self.set_paused(true);
@@ -504,7 +508,7 @@ impl Session {
     }
 
     pub fn toggle_pause(&mut self, settings: &Settings) {
-        if !self.ready {
+        if self.is_initializing() {
             return;
         }
         if let Mode::Solver { stopped, .. } = &mut self.mode {
@@ -527,11 +531,8 @@ impl Session {
 
     pub fn play_move(&mut self, square: Square, settings: &Settings) {
         let position = self.game.position();
-        if !self.ready
-            || matches!(
-                self.activity,
-                Some(Activity::Initializing | Activity::Analysis)
-            )
+        if self.is_initializing()
+            || self.activity == Some(Activity::Analysis)
             || !position.board.is_legal_move(square)
             || (!self.is_solving() && settings.ai_color() == Some(position.turn))
         {
@@ -547,7 +548,7 @@ impl Session {
     }
 
     pub fn navigate(&mut self, cursor: usize, settings: &Settings) {
-        if !self.ready {
+        if self.is_initializing() {
             return;
         }
         let solving = self.is_solving();
@@ -1188,6 +1189,55 @@ mod tests {
         assert!(session.is_ready());
         assert!(!session.is_solving());
         assert_eq!(session.activity(), None);
+    }
+
+    #[test]
+    fn actions_during_reinitialize_do_not_cancel_initialization() {
+        let mut settings = Settings {
+            game_mode: GameMode::Human,
+            hash_size: 16,
+            ..Settings::default()
+        };
+        let mut session = Session::new(&settings);
+        run_until(&mut session, &settings, Session::is_ready);
+        session.play_move(Square::D3, &settings);
+
+        settings.hash_size = 32;
+        session.reinitialize(&settings);
+        assert!(session.is_ready());
+        assert!(session.is_initializing());
+        assert_eq!(session.activity(), Some(Activity::Initializing));
+
+        session.toggle_pause(&settings);
+        session.navigate(0, &settings);
+        session.enter_solver(Position::initial(), &settings);
+        session.solver_options_changed(&settings);
+        session.exit_solver(&settings);
+        session.toggle_analysis(&settings);
+        session.play_move(Square::C5, &settings);
+
+        assert_eq!(session.activity(), Some(Activity::Initializing));
+        assert!(!session.is_paused());
+        assert!(!session.is_solving());
+        assert_eq!(session.game().cursor, 1);
+
+        run_until(&mut session, &settings, |s| !s.is_initializing());
+        assert_eq!(session.activity(), None);
+
+        let ai_first = Settings {
+            game_mode: GameMode::AiBlack,
+            ai_level: 1,
+            hash_size: 16,
+            ..Settings::default()
+        };
+        session.new_game(Position::initial(), &ai_first);
+        assert_eq!(session.activity(), Some(Activity::Initializing));
+        session.toggle_pause(&ai_first);
+        assert_eq!(session.activity(), Some(Activity::Initializing));
+        assert!(!session.is_paused());
+
+        run_until(&mut session, &ai_first, |s| !s.game().history.is_empty());
+        assert_eq!(session.game().history.len(), 1);
     }
 
     #[test]

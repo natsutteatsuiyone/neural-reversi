@@ -23,11 +23,11 @@ pub(super) fn render_solver(ui: Ui) -> impl IntoElement {
             })).rounded_full().px_2().py(px(2.)).text_size(px(12.)).line_height(nsh_core::LineHeight::Multiple(1.5)).text_color(color(BLUE)).bg(rgba(0x7ba0c833))))
             .child(when(move||ui.read(|app|app.session.is_solver_stopped()),||text(move||tr!("solver_stopped")).text_size(px(12.))))
             .child(view().flex_1())
-            .child(control(ui,"solver-exit","x.svg",move||tr!("exit_solver"),Action::ExitSolver,||true)))
+            .child(control(ui,"solver-exit","x.svg",move||tr!("exit_solver"),Action::ExitSolver,move||ui.read(|app|!app.session.is_initializing()))))
         .child(view().flex_col().gap_3().px_4().py_3().border_b_1().border_color(rgba(0xffffff1a))
             .child(view().flex_row().items_center().gap_2()
                 .child(control(ui,"solver-back","arrow-left.svg",move||tr!("undo"),Action::Previous,
-                    move||ui.read(|app|app.session.game().cursor>0)).border_1().border_color(rgba(0xffffff0f)).bg(color(BACKGROUND)))
+                    move||ui.read(|app|!app.session.is_initializing()&&app.session.game().cursor>0)).border_1().border_color(rgba(0xffffff0f)).bg(color(BACKGROUND)))
                 .child(view().flex_1())
                 .child(when(move||searching.get()||ui.read(|app|app.session.is_solver_stopped()),move||
                     pause_button(ui,searching))))

@@ -226,7 +226,7 @@ pub(super) fn render_sidebar(ui: Ui) -> impl IntoElement {
 fn navigation(app: &ReversiApp) -> bool {
     !matches!(
         app.session.activity(),
-        Some(Activity::Move | Activity::Analysis)
+        Some(Activity::Initializing | Activity::Move | Activity::Analysis)
     )
 }
 

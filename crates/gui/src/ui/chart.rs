@@ -80,7 +80,7 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                     app.analysis_view.hover.is_some()
                         && !matches!(
                             app.session.activity(),
-                            Some(Activity::Move | Activity::Analysis)
+                            Some(Activity::Initializing | Activity::Move | Activity::Analysis)
                         )
                 })
             },
@@ -128,7 +128,7 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
             let index = ui.read(|app| {
                 if matches!(
                     app.session.activity(),
-                    Some(Activity::Move | Activity::Analysis)
+                    Some(Activity::Initializing | Activity::Move | Activity::Analysis)
                 ) {
                     None
                 } else {
