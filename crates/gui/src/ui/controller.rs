@@ -52,7 +52,11 @@ impl Ui {
         self.changed
             .update(|revision| *revision = revision.wrapping_add(1));
         if let Some(copy) = copy {
-            drop(set_clipboard(copy));
+            let write = set_clipboard(copy);
+            spawn(async move {
+                let outcome = write.await;
+                self.update(|app| app.finish_copy(outcome));
+            });
         }
         self.scroll_updates(updates);
         if next != previous {
@@ -295,7 +299,6 @@ impl ReversiApp {
                 .session
                 .navigate(self.session.game().history.len(), &self.settings),
             Action::Copy => {
-                self.copied_until = Some(Instant::now() + Duration::from_millis(1500));
                 return Some(self.session.game().transcript());
             }
             Action::Pause => self.session.toggle_pause(&self.settings),
@@ -351,6 +354,19 @@ impl ReversiApp {
             Action::AnalysisLevelMenu(open) => self.analysis_view.level_menu = open,
         }
         None
+    }
+
+    pub(super) fn finish_copy(&mut self, outcome: ClipboardWrite) {
+        match outcome {
+            ClipboardWrite::Written | ClipboardWrite::Requested => {
+                self.copied_until = Some(Instant::now() + Duration::from_millis(1500));
+            }
+            ClipboardWrite::Failed => {
+                self.copied_until = None;
+                self.notification
+                    .show_error(tr!("copy_failed").to_string(), String::new());
+            }
+        }
     }
 
     fn set_solver_option(&mut self, apply: impl FnOnce(&mut Settings)) {

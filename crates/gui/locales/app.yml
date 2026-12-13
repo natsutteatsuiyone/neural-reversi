@@ -275,6 +275,9 @@ settings:
 copy_transcript:
   en: "Copy transcript through this move"
   ja: "この手までの棋譜をコピー"
+copy_failed:
+  en: "Failed to copy transcript to clipboard."
+  ja: "棋譜をクリップボードにコピーできませんでした。"
 
 previous_move:
   en: "Previous move"

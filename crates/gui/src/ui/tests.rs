@@ -631,3 +631,68 @@ fn headless_rapid_second_move_cancels_previous_flip_animation() -> Result<(), St
     );
     Ok(())
 }
+
+#[test]
+fn clipboard_write_failure_does_not_mark_copied_and_shows_error() -> Result<(), String> {
+    #[component]
+    fn CopyFailureTestApp() -> impl IntoElement {
+        let settings = Settings {
+            game_mode: GameMode::Human,
+            language: Language::English,
+            hash_size: 16,
+            ..Settings::default()
+        };
+        let ui = Ui::with_settings(settings, None, |_| Ok(()));
+        view()
+            .relative()
+            .size_full()
+            .flex_col()
+            .child(ui.render())
+            .child(
+                view()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(10.))
+                    .test_id("trigger-copy-written")
+                    .on_press(move || ui.update(|app| app.finish_copy(ClipboardWrite::Written))),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .top_0()
+                    .left(px(12.))
+                    .size(px(10.))
+                    .test_id("trigger-copy-failed")
+                    .on_press(move || ui.update(|app| app.finish_copy(ClipboardWrite::Failed))),
+            )
+            .child(when(
+                move || ui.read(|app| app.copied_until.is_some()),
+                || {
+                    view()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(1.))
+                        .pointer_events(PointerEvents::None)
+                        .test_id("copy-indicator-active")
+                },
+            ))
+    }
+
+    let _locale = lock_locale();
+    let mut app = Headless::start(headless_config_with_motion(
+        windowed_root::<CopyFailureTestApp>(),
+        true,
+    ))
+    .map_err(|error| error.to_string())?;
+    wait_for_engine(&mut app, "role:button[New Game]", Duration::from_secs(60))?;
+
+    app.press("id:trigger-copy-written")?;
+    app.wait_for("id:copy-indicator-active")?;
+
+    app.press("id:trigger-copy-failed")?;
+    app.wait_for_gone("id:copy-indicator-active", Duration::from_secs(2))?;
+    app.wait_for("text:Failed to copy transcript to clipboard.")?;
+    Ok(())
+}
