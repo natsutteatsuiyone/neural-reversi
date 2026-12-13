@@ -17,7 +17,7 @@ Below a window width of 1024 px the sidebar moves under the board. The divider p
 ## Prerequisites
 
 - Rust via [rustup](https://rustup.rs/) and the native build tools for your OS.
-- `eval-*.zst` and `eval_sm-*.zst` from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases/latest) in the repository root before compiling. They are embedded in the executable.
+- `eval-*.nrw` and `eval_sm-*.nrw` (named in `crates/eval-weights/src/lib.rs`) from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases) in the repository root before compiling. They are embedded in release executables.
 
 ### Windows
 

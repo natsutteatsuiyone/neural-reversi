@@ -76,6 +76,8 @@ jobs:
 
     - name: Setup Rust environment
       uses: $/.github/actions/setup-rust
+      with:
+        download-weights: 'false'
 
     - name: Check formatting
       run: cargo fmt --all -- --check

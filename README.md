@@ -63,7 +63,7 @@ version: [docs/6.4.0/benchmarks.md](docs/6.4.0/benchmarks.md).
 2. Download the neural network weight files from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases)
    and place them in the project root directory. The build embeds the exact
    file names written in the source, which are not always in the latest release:
-   - `eval-*.zst` and `eval_sm-*.zst`, named in `crates/eval-weights/src/lib.rs`
+   - `eval-*.nrw` and `eval_sm-*.nrw`, named in `crates/eval-weights/src/lib.rs`
 
 3. Run the interface you want to use:
    ```bash
@@ -132,7 +132,7 @@ Distribution builds are driven by [cargo-make](https://github.com/sagiegurari/ca
 2. Download the neural network weight files from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases)
    and place them in the project root directory. The build embeds the exact
    file names written in the source, which are not always in the latest release:
-   - `eval-*.zst` and `eval_sm-*.zst`, named in `crates/eval-weights/src/lib.rs`
+   - `eval-*.nrw` and `eval_sm-*.nrw`, named in `crates/eval-weights/src/lib.rs`
 
 ### Distribution builds
 
@@ -142,7 +142,7 @@ Use one task for every binary, platform, and CPU tier:
 cargo make build-dist <cli|gui|all> <windows|linux|macos|all> <portable|native|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1>
 ```
 
-`native` optimizes for the build host. `portable` expands to `x86-64-v2`/`x86-64-v3`/`x86-64-v4` on Windows and Linux, and `apple-m1` on macOS. Choose a tier supported by the destination CPU; "portable" does not mean every CPU can run every tier. Build each GUI on its destination OS with its native toolchain; `all` does not install cross-compilers or platform SDKs. Builds are emitted under `dist/`; macOS packaging requires macOS and produces an ad-hoc signed, non-notarized `.app` and `.dmg`. See [GUI distribution and platform notes](crates/gui/README.md#distribution-and-platform-notes).
+`native` optimizes for the build host. `portable` expands to `x86-64-v2`/`x86-64-v3`/`x86-64-v4` on Windows and Linux, and `apple-m1` on macOS. Choose a tier supported by the destination CPU; "portable" does not mean every CPU can run every tier. Build each GUI on its destination OS with its native toolchain; `all` does not install cross-compilers or platform SDKs. Builds are emitted under `dist/`; macOS packaging requires macOS and produces an ad-hoc signed, non-notarized `.app` and `.dmg`. See [GUI distribution and platform notes](crates/gui/README.md#distribution).
 
 ```bash
 # Native CLI and GUI for Windows

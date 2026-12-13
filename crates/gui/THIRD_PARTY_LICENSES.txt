@@ -7,7 +7,7 @@ below. Each crate's license text is reproduced in full.
 Overview
 --------
 Apache License 2.0 (240)
-MIT License (76)
+MIT License (75)
 Unicode License v3 (20)
 BSD 3-Clause "New" or "Revised" License (12)
 GNU General Public License v3.0 or later (3)
@@ -7178,7 +7178,6 @@ MIT License
 Applies to:
   * aho-corasick 1.1.5
   * byteorder-lite 0.1.0
-  * byteorder 1.5.0
   * globset 0.4.22
   * ignore 0.4.35
   * memchr 2.8.3

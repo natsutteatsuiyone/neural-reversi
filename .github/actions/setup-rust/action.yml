@@ -5,6 +5,9 @@ inputs:
   cache-key:
     description: Extra cache key for Swatinem/rust-cache
     default: ''
+  download-weights:
+    description: Whether to download neural network weight files
+    default: 'true'
 
 runs:
   using: composite
@@ -29,13 +32,14 @@ runs:
       key: ${{ inputs.cache-key }}
 
   - name: Download weights
+    if: inputs.download-weights == 'true'
     shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
     run: |
       set -euo pipefail
       repo=natsutteatsuiyone/neural-reversi-weights
-      names=$(grep -ohE 'eval(_sm)?-[0-9a-f]{8}\.zst' \
+      names=$(grep -ohE 'eval(_sm)?-[0-9a-f]{8}\.nrw' \
         crates/eval-weights/src/lib.rs | sort -u)
       for name in $names; do
         # Releases are listed newest first.
@@ -50,4 +54,4 @@ runs:
         gh release download "$tag" -R "$repo" -p "$name" --clobber
       done
 
-      ls -l eval*.zst
+      ls -l eval*.nrw

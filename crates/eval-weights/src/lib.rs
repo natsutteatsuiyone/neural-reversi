@@ -2,7 +2,7 @@
 //!
 //! Release builds embed the weight files via `include_bytes!`. Debug and test
 //! builds (`debug_assertions`) load them lazily from the workspace root so
-//! every test and dev binary does not link ~88 MiB of weight data.
+//! every test and dev binary does not link the weight data.
 
 macro_rules! eval_main_weights_literal {
     () => {
