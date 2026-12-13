@@ -221,12 +221,7 @@ impl GtpEngine {
         for line in stdin.lock().lines() {
             match line {
                 Ok(input) => {
-                    let input = input.trim();
-                    if input.is_empty() || input.starts_with('#') {
-                        continue;
-                    }
-
-                    let (id, cmd, args) = self.parse_input_line(input);
+                    let (id, cmd, args) = self.parse_input_line(&input);
                     if cmd.is_empty() {
                         continue;
                     }
@@ -267,6 +262,13 @@ impl GtpEngine {
     /// - Command name as string slice
     /// - Vector of argument string slices
     fn parse_input_line<'a>(&self, input: &'a str) -> (Option<usize>, &'a str, Vec<&'a str>) {
+        let input = input
+            .split_once('#')
+            .map_or(input, |(before, _)| before)
+            .trim();
+        if input.is_empty() {
+            return (None, "", Vec::new());
+        }
         let (id, command) = self.extract_id_and_command(input);
         self.split_command_and_args(id, command)
     }
@@ -456,6 +458,7 @@ impl GtpEngine {
             }
             Ok(board) => {
                 self.game = GameState::from_board(board, side);
+                self.clocks = [None; 2];
                 self.engine.reset(self.search);
                 GtpResponse::Success(String::new())
             }
@@ -898,7 +901,10 @@ mod tests {
     }
 
     fn exec_line(engine: &mut GtpEngine, line: &str) -> String {
-        let (id, cmd, args) = engine.parse_input_line(line.trim());
+        let (id, cmd, args) = engine.parse_input_line(line);
+        if cmd.is_empty() {
+            return String::new();
+        }
         let response = match Command::from_str_with_args(cmd, &args) {
             Ok(command) => engine.handle_command(command),
             Err(err) => GtpResponse::from(err),
@@ -1139,6 +1145,12 @@ mod tests {
     #[test]
     fn clear_board_and_setboard_reset_player_clocks() {
         let mut engine = test_engine();
+        let start_board = format!("{}OX------XO{}", "-".repeat(27), "-".repeat(27));
+        let default_clock = TimeControlMode::Fischer {
+            main_time_ms: 60_000,
+            increment_ms: 5_000,
+        };
+
         assert_eq!(exec_line(&mut engine, "time_settings 60 5 0"), "= \n\n");
         assert_eq!(exec_line(&mut engine, "time_left b 12 0"), "= \n\n");
         assert_eq!(
@@ -1150,12 +1162,46 @@ mod tests {
         );
 
         assert_eq!(exec_line(&mut engine, "clear_board"), "= \n\n");
+        assert_eq!(engine.current_time_control(), default_clock);
+
+        assert_eq!(exec_line(&mut engine, "time_left b 15 0"), "= \n\n");
+        assert_eq!(exec_line(&mut engine, "time_left w 20 0"), "= \n\n");
+        assert!(exec_line(&mut engine, "setboard xo b").starts_with("? "));
         assert_eq!(
             engine.current_time_control(),
             TimeControlMode::Fischer {
-                main_time_ms: 60_000,
+                main_time_ms: 15_000,
                 increment_ms: 5_000,
             }
+        );
+
+        assert_eq!(
+            exec_line(&mut engine, &format!("setboard {start_board} w")),
+            "= \n\n"
+        );
+        assert_eq!(engine.current_time_control(), default_clock);
+        assert_eq!(exec_line(&mut engine, "play w e3"), "= \n\n");
+        assert_eq!(engine.current_time_control(), default_clock);
+    }
+
+    #[test]
+    fn gtp_strips_full_line_and_inline_comments() {
+        let mut engine = test_engine();
+
+        assert_eq!(exec_line(&mut engine, "# full-line comment"), "");
+        assert_eq!(exec_line(&mut engine, "   # indented comment"), "");
+        assert_eq!(exec_line(&mut engine, "   "), "");
+        assert_eq!(
+            exec_line(&mut engine, "1 known_command genmove # inline comment"),
+            "=1 true\n\n"
+        );
+        assert_eq!(
+            exec_line(&mut engine, "play b d3#no-space comment"),
+            "= \n\n"
+        );
+        assert_eq!(
+            exec_line(&mut engine, "2 time_left w 30 0 # remaining clock"),
+            "=2 \n\n"
         );
     }
 }
