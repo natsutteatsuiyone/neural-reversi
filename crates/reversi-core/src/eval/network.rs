@@ -139,7 +139,11 @@ impl Network {
         })
     }
 
-    /// Evaluates a board position using the neural network.
+    /// Returns the score from the perspective encoded by `pattern_feature`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ply >= 60`.
     #[inline(always)]
     pub fn evaluate(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         cfg_select! {
@@ -238,7 +242,7 @@ impl Network {
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
-        any(test, not(target_feature = "i8mm"))
+        any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
     ))]
     #[target_feature(enable = "neon,dotprod")]
     #[inline(never)]
@@ -265,17 +269,17 @@ impl Network {
         stack.forward_neon_base_regs(l1_input)
     }
 
-    #[cfg(any(
-        test,
-        not(any(
-            all(
+    #[cfg(all(
+        not(all(target_arch = "aarch64", target_feature = "neon")),
+        any(
+            test,
+            not(all(
                 target_arch = "x86_64",
                 target_feature = "avx512bw",
                 target_feature = "avx512vl",
                 target_feature = "avx512vnni"
-            ),
-            all(target_arch = "aarch64", target_feature = "neon")
-        ))
+            ))
+        )
     ))]
     #[inline(always)]
     fn evaluate_default(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
@@ -296,18 +300,20 @@ mod tests {
     fn nrw1_main_weights_produce_the_expected_score_for_every_ply() {
         let mut w = NrwWriter::new();
 
-        // All eight views hit the maximum pooled sum on unit 0 (8 * 8128).
+        // One view sees pattern 0 = 1 (row 1); the other seven views see only bias.
         let mut shared_bias = [0i16; SHARED_OUTPUT_DIMS];
-        shared_bias[0] = 255;
-        let shared_weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
+        shared_bias[0] = 150;
+        let mut shared_weights = vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS];
+        shared_weights[SHARED_OUTPUT_DIMS] = 20; // row 1, unit 0
         w.write_i16(&shared_bias);
         w.write_i8(&shared_weights);
 
-        // Phased inputs: constant bias 96 + 16 * phase on unit 0, zero weights.
+        // Phased inputs: distinct unsaturated bias and row-1 weight per phase on unit 0.
         for phase in 0..NUM_PHASED_INPUTS {
             let mut phased_bias = [0i16; PHASED_OUTPUT_DIMS];
             phased_bias[0] = 96 + 16 * phase as i16;
-            let phased_weights = vec![0i8; INPUT_FEATURE_DIMS * PHASED_OUTPUT_DIMS];
+            let mut phased_weights = vec![0i8; INPUT_FEATURE_DIMS * PHASED_OUTPUT_DIMS];
+            phased_weights[PHASED_OUTPUT_DIMS] = -12 - 2 * phase as i8; // row 1, unit 0
             w.write_i16(&phased_bias);
             w.write_i8(&phased_weights);
         }
@@ -344,13 +350,19 @@ mod tests {
 
         let bytes = w.finish();
         let network = Network::from_bytes(&bytes).unwrap();
-        let pf = PatternFeature::new();
+        let mut pf = PatternFeature::new();
+        pf.set(0, 1);
 
-        let shared = 255;
+        let pool = |bias: u32, row1_acc: u32| -> i32 {
+            let v0 = (row1_acc * row1_acc + 4) >> 3;
+            let rest = ((bias * bias + 4) >> 3) * 7;
+            ((v0 + rest + 64) >> 7).min(255) as i32
+        };
+        let shared = pool(150, 170);
         for ply in 0..NUM_LAYER_STACKS {
             let phase = (ply / PHASED_INPUT_BUCKET_SIZE) as u32;
             let pb = 96 + 16 * phase;
-            let phased = ((((pb * pb + 4) >> 3) * 8 + 64) >> 7).min(255) as i32;
+            let phased = pool(pb, pb - (12 + 2 * phase));
             let ply_i32 = ply as i32;
             let l1_0 = -256 + 24 * ply_i32 + 15 * shared - 2 * phased;
             let a1_sqr = (((i64::from(l1_0).pow(2) as u64 + (1 << 19)) >> 20).min(255)) as i32;
@@ -365,6 +377,7 @@ mod tests {
             let expected = raw.div_euclid(64);
 
             assert_eq!(network.evaluate(&pf, ply).value(), expected, "ply {ply}");
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             assert_eq!(
                 network.evaluate_default(&pf, ply).value(),
                 expected,
@@ -414,6 +427,12 @@ mod tests {
                 .unwrap()
                 .kind(),
             io::ErrorKind::UnexpectedEof
+        );
+        let mut extra = bytes;
+        extra.push(0);
+        assert_eq!(
+            Network::from_bytes(&extra).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 

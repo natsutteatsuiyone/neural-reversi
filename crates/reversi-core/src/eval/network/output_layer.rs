@@ -19,7 +19,7 @@ pub struct OutputLayer<const INPUT_DIMS: usize> {
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
-        any(test, not(target_feature = "i8mm"))
+        any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
     ))]
     bias_sdot: i32,
     #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "dotprod"))))]
@@ -49,7 +49,7 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         #[cfg(all(
             target_arch = "aarch64",
             target_feature = "neon",
-            any(test, not(target_feature = "i8mm"))
+            any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
         ))]
         let bias_sdot = {
             let sum_hi = weights_hi
@@ -60,19 +60,19 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         };
 
         Ok(Self {
-            bias: bias[0],
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_feature = "neon",
-                any(test, not(target_feature = "i8mm"))
-            ))]
-            bias_sdot,
-            #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "dotprod"))))]
-            weights,
             #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             weights_lo,
             #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             weights_hi,
+            bias: bias[0],
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
+            ))]
+            bias_sdot,
+            #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "dotprod"))))]
+            weights,
         })
     }
 
@@ -102,19 +102,13 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         }
     }
 
-    /// Scalar forward pass over `INPUT_DIMS` `u8` activations.
-    #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "dotprod"))))]
-    #[allow(dead_code)]
-    pub fn forward(&self, input: &Align64<[u8; INPUT_DIMS]>) -> i32 {
-        let mut sum = self.bias;
-        for (&x, &w) in input.0.iter().zip(self.weights.0.iter()) {
-            sum = sum.wrapping_add(i32::from(x) * i32::from(w));
-        }
-        sum
-    }
-
-    /// Fused AVX-512 output dot product consuming `a1` (32 `u8` in a YMM),
+    /// Computes the fused AVX-512 output dot product over `a1` (32 `u8` in a YMM),
     /// `a2_sqr`, `a2_relu` (32 `i16` each in ZMMs), and `l1_input` (64 `u8`).
+    ///
+    /// # Safety
+    ///
+    /// `avx512bw` must be available, and when `USE_VNNI` is `true`, `avx512vnni`
+    /// must also be available.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[inline(always)]
     pub(super) unsafe fn forward_avx512_with_regs<const USE_VNNI: bool>(
@@ -146,12 +140,17 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         }
     }
 
-    /// Fused AVX2 output dot product consuming `a1` (32 `u8` in a YMM),
+    /// Computes the fused AVX2 output dot product over `a1` (32 `u8` in a YMM),
     /// `a2_sqr0..1`, `a2_relu0..1` (16 `i16` each in YMMs), and `l1_input` (64 `u8`).
+    ///
+    /// # Safety
+    ///
+    /// `avx2` must be available, and when `USE_VNNI` is `true`, `avxvnni` must
+    /// also be available.
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
-        not(target_feature = "avx512bw")
+        any(test, not(target_feature = "avx512bw"))
     ))]
     #[inline(always)]
     pub(super) unsafe fn forward_avx2_with_regs<const USE_VNNI: bool>(
@@ -204,8 +203,8 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         }
     }
 
-    /// Fused NEON+I8MM output dot product over 160 `u8` activations held in 10
-    /// `uint8x16_t` registers (`a1[2]`, `a2[4]`, `l1_input[4]`).
+    /// Computes the fused NEON+I8MM output dot product over 160 `u8` activations held
+    /// in 10 `uint8x16_t` registers (`a1[2]`, `a2[4]`, `l1_input[4]`).
     ///
     /// Splits each `i16` weight into `w_lo: u8` + `256 * w_hi: i8` at load time so
     /// the dot product reduces to 10 `UDOT` + 10 `USDOT` instructions with zero
@@ -269,15 +268,15 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         }
     }
 
-    /// Fused NEON+DotProd output dot product over 160 `u8` activations held in 10
-    /// `uint8x16_t` registers (`a1[2]`, `a2[4]`, `l1_input[4]`).
+    /// Computes the fused NEON+DotProd output dot product over 160 `u8` activations
+    /// held in 10 `uint8x16_t` registers (`a1[2]`, `a2[4]`, `l1_input[4]`).
     ///
     /// Uses `UDOT` for `w_lo` and signed `SDOT` on `x ^ 0x80` for `w_hi`, folding
     /// the `+128 * 256 * sum(w_hi)` offset into `self.bias_sdot` at load time.
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
-        any(test, not(target_feature = "i8mm"))
+        any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
     ))]
     #[target_feature(enable = "neon,dotprod")]
     #[inline]
@@ -341,8 +340,8 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
         }
     }
 
-    /// Fused base-NEON output dot product (no `dotprod` / `i8mm`) over 160 `u8`
-    /// activations held in 10 `uint8x16_t` registers using `vmovl_u8` + `vmlal_s16`.
+    /// Computes the fused base-NEON output dot product (no `dotprod` / `i8mm`) over 160
+    /// `u8` activations held in 10 `uint8x16_t` registers using `vmovl_u8` + `vmlal_s16`.
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -394,5 +393,304 @@ impl<const INPUT_DIMS: usize> OutputLayer<INPUT_DIMS> {
             let total = vaddq_s32(vaddq_s32(acc0, acc1), vaddq_s32(acc2, acc3));
             self.bias.wrapping_add(vaddvq_s32(total))
         }
+    }
+
+    /// Computes the scalar forward pass over `INPUT_DIMS` `u8` activations.
+    #[cfg(any(
+        test,
+        not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        ))
+    ))]
+    pub fn forward(&self, input: &Align64<[u8; INPUT_DIMS]>) -> i32 {
+        let mut sum = self.bias;
+        for (&x, &w) in input.0.iter().zip(self.weights.0.iter()) {
+            sum = sum.wrapping_add(i32::from(x) * i32::from(w));
+        }
+        sum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::nrw1::test_util::NrwWriter;
+
+    fn load_nrw_output<const N: usize>(bias: i32, weights: &[i16; N]) -> OutputLayer<N> {
+        let mut w = NrwWriter::new();
+        w.write_i32(&[bias]);
+        w.write_i16(weights);
+        let bytes = w.finish();
+
+        let mut reader = NrwReader::new(&bytes).unwrap();
+        let layer = OutputLayer::load(&mut reader).unwrap();
+        reader.expect_eof().unwrap();
+        layer
+    }
+
+    fn reference_output_forward<const N: usize>(
+        bias: i32,
+        weights: &[i16; N],
+        input: &[u8; N],
+    ) -> i32 {
+        weights.iter().zip(input).fold(bias, |acc, (&w, &x)| {
+            acc.wrapping_add(i32::from(x) * i32::from(w))
+        })
+    }
+
+    fn boundary_case(seed: usize) -> (i32, [i16; 160], Align64<[u8; 160]>) {
+        const EDGE_WEIGHTS: [i16; 14] = [
+            i16::MIN,
+            -32_767,
+            -257,
+            -256,
+            -255,
+            -128,
+            -1,
+            0,
+            1,
+            127,
+            255,
+            256,
+            257,
+            i16::MAX,
+        ];
+        const EDGE_INPUTS: [u8; 6] = [0, 1, 127, 128, 254, 255];
+
+        let bias = match seed % 5 {
+            0 => i32::MAX,
+            1 => i32::MIN,
+            2 => 0,
+            3 => -4_321,
+            _ => 123_456,
+        };
+        let weights: [i16; 160] = std::array::from_fn(|i| match seed {
+            0 => i16::MIN,
+            1 => i16::MAX,
+            2 => EDGE_WEIGHTS[(i + seed) % EDGE_WEIGHTS.len()],
+            _ => ((i * 521 + seed * 173) % 65_536) as u16 as i16,
+        });
+        let input: Align64<[u8; 160]> = Align64(std::array::from_fn(|i| match seed {
+            0 | 1 => u8::MAX,
+            2 => EDGE_INPUTS[(i * 3 + seed) % EDGE_INPUTS.len()],
+            _ => ((i * 53 + seed * 29 + 7) & 0xff) as u8,
+        }));
+        (bias, weights, input)
+    }
+
+    fn permuted_160_case(seed: usize) -> (OutputLayer<160>, Align64<[u8; 160]>, i32) {
+        let (bias, raw_weights, input) = boundary_case(seed);
+        let a1_order: [usize; 32] = std::array::from_fn(|i| (31 - i + seed) % 32);
+        let a2_order: [usize; 64] = std::array::from_fn(|i| (63 - i + seed * 3) % 64);
+
+        let mut layer = load_nrw_output(bias, &raw_weights);
+        layer.permute_weights_range(0, &a1_order);
+        layer.permute_weights_range(32, &a2_order);
+
+        let mut logical_weights = raw_weights;
+        for (i, &src) in a1_order.iter().enumerate() {
+            logical_weights[i] = raw_weights[src];
+        }
+        for (i, &src) in a2_order.iter().enumerate() {
+            logical_weights[32 + i] = raw_weights[32 + src];
+        }
+
+        let expected = reference_output_forward(bias, &logical_weights, &input.0);
+        (layer, input, expected)
+    }
+
+    #[test]
+    fn load_and_permute_weights_range_reorder_only_target_slices_and_reject_truncation() {
+        for seed in 0..6 {
+            let (layer, input, expected) = permuted_160_case(seed);
+            assert_eq!(layer.forward(&input), expected, "seed={seed}");
+        }
+
+        let weights: [i16; 8] = [-32_768, -256, -1, 0, 1, 255, 256, 32_767];
+        let mut w = NrwWriter::new();
+        w.write_i32(&[-99]);
+        w.write_i16(&weights);
+        let valid = w.finish();
+
+        // Truncated inside the 4-byte `i32` bias (after the 8-byte NRW1 header).
+        let mut short_bias = NrwReader::new(&valid[..10]).unwrap();
+        assert_eq!(
+            OutputLayer::<8>::load(&mut short_bias)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+
+        // Truncated inside the Rice-coded `i16` weights.
+        let mut short_weights = NrwReader::new(&valid[..valid.len() - 1]).unwrap();
+        assert_eq!(
+            OutputLayer::<8>::load(&mut short_weights)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    fn avx512_output_kernel_matches_reference() {
+        use std::arch::x86_64::*;
+
+        #[target_feature(enable = "avx512bw,avx512vnni")]
+        unsafe fn run_vnni(
+            layer: &OutputLayer<160>,
+            a1: __m256i,
+            a2_sqr: __m512i,
+            a2_relu: __m512i,
+            l1_input: &Align64<[u8; 64]>,
+        ) -> i32 {
+            unsafe { layer.forward_avx512_with_regs::<true>(a1, a2_sqr, a2_relu, l1_input) }
+        }
+
+        let has_vnni = std::arch::is_x86_feature_detected!("avx512vnni");
+        for seed in 0..8 {
+            let (layer, input, expected) = permuted_160_case(seed);
+            let a2_sqr_words: Align64<[i16; 32]> =
+                Align64(std::array::from_fn(|i| i16::from(input[32 + i])));
+            let a2_relu_words: Align64<[i16; 32]> =
+                Align64(std::array::from_fn(|i| i16::from(input[64 + i])));
+            let l1_input: Align64<[u8; 64]> = Align64(std::array::from_fn(|i| input[96 + i]));
+
+            unsafe {
+                let a1 = _mm256_load_si256(input.as_ptr().cast::<__m256i>());
+                let a2_sqr = _mm512_load_si512(a2_sqr_words.as_ptr().cast::<__m512i>());
+                let a2_relu = _mm512_load_si512(a2_relu_words.as_ptr().cast::<__m512i>());
+
+                assert_eq!(
+                    layer.forward_avx512_with_regs::<false>(a1, a2_sqr, a2_relu, &l1_input),
+                    expected,
+                    "avx512 no_vnni seed={seed}"
+                );
+                if has_vnni {
+                    assert_eq!(
+                        run_vnni(&layer, a1, a2_sqr, a2_relu, &l1_input),
+                        expected,
+                        "avx512 vnni seed={seed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    fn avx2_output_kernel_matches_reference() {
+        use std::arch::x86_64::*;
+
+        #[target_feature(enable = "avx2,avxvnni")]
+        unsafe fn run_vnni(
+            layer: &OutputLayer<160>,
+            a1: __m256i,
+            a2_sqr0: __m256i,
+            a2_sqr1: __m256i,
+            a2_relu0: __m256i,
+            a2_relu1: __m256i,
+            l1_input: &Align64<[u8; 64]>,
+        ) -> i32 {
+            unsafe {
+                layer.forward_avx2_with_regs::<true>(
+                    a1, a2_sqr0, a2_sqr1, a2_relu0, a2_relu1, l1_input,
+                )
+            }
+        }
+
+        let has_vnni = std::arch::is_x86_feature_detected!("avxvnni");
+        for seed in 0..8 {
+            let (layer, input, expected) = permuted_160_case(seed);
+            let a2_words: Align64<[i16; 64]> =
+                Align64(std::array::from_fn(|i| i16::from(input[32 + i])));
+            let l1_input: Align64<[u8; 64]> = Align64(std::array::from_fn(|i| input[96 + i]));
+
+            unsafe {
+                let a1 = _mm256_load_si256(input.as_ptr().cast::<__m256i>());
+                let a2_ptr = a2_words.as_ptr().cast::<__m256i>();
+                let a2_sqr0 = _mm256_load_si256(a2_ptr);
+                let a2_sqr1 = _mm256_load_si256(a2_ptr.add(1));
+                let a2_relu0 = _mm256_load_si256(a2_ptr.add(2));
+                let a2_relu1 = _mm256_load_si256(a2_ptr.add(3));
+
+                assert_eq!(
+                    layer.forward_avx2_with_regs::<false>(
+                        a1, a2_sqr0, a2_sqr1, a2_relu0, a2_relu1, &l1_input
+                    ),
+                    expected,
+                    "avx2 no_vnni seed={seed}"
+                );
+                if has_vnni {
+                    assert_eq!(
+                        run_vnni(&layer, a1, a2_sqr0, a2_sqr1, a2_relu0, a2_relu1, &l1_input),
+                        expected,
+                        "avx2 vnni seed={seed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn neon_output_kernels_match_reference() {
+        use std::arch::aarch64::*;
+
+        let has_i8mm = std::arch::is_aarch64_feature_detected!("i8mm")
+            && std::arch::is_aarch64_feature_detected!("dotprod");
+        let has_dotprod = std::arch::is_aarch64_feature_detected!("dotprod");
+
+        for seed in 0..8 {
+            let (layer, input, expected) = permuted_160_case(seed);
+            unsafe {
+                let ptr = input.as_ptr();
+                let a1 = [vld1q_u8(ptr), vld1q_u8(ptr.add(16))];
+                let a2 = [
+                    vld1q_u8(ptr.add(32)),
+                    vld1q_u8(ptr.add(48)),
+                    vld1q_u8(ptr.add(64)),
+                    vld1q_u8(ptr.add(80)),
+                ];
+                let l1_input = [
+                    vld1q_u8(ptr.add(96)),
+                    vld1q_u8(ptr.add(112)),
+                    vld1q_u8(ptr.add(128)),
+                    vld1q_u8(ptr.add(144)),
+                ];
+
+                if has_i8mm {
+                    assert_eq!(
+                        layer.forward_neon_i8mm_with_regs(a1, a2, l1_input),
+                        expected,
+                        "neon i8mm seed={seed}"
+                    );
+                }
+                if has_dotprod {
+                    assert_eq!(
+                        layer.forward_neon_dotprod_with_regs(a1, a2, l1_input),
+                        expected,
+                        "neon dotprod seed={seed}"
+                    );
+                }
+                assert_eq!(
+                    layer.forward_neon_base_with_regs(a1, a2, l1_input),
+                    expected,
+                    "neon base seed={seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_output_forward_wraps_on_i32_overflow() {
+        let pos = load_nrw_output(i32::MAX, &[1, 0, 0, 0]);
+        assert_eq!(pos.forward(&Align64([1, 0, 0, 0])), i32::MIN);
+
+        let neg = load_nrw_output(i32::MIN, &[-1, 0, 0, 0]);
+        assert_eq!(neg.forward(&Align64([1, 0, 0, 0])), i32::MAX);
     }
 }

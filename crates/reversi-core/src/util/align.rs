@@ -10,16 +10,6 @@ use std::ops::{Deref, DerefMut};
 #[derive(Clone, Copy)]
 pub struct Align64<T>(pub T);
 
-impl<T> Align64<T> {
-    /// Returns a mutable raw pointer to the wrapped value.
-    ///
-    /// The returned pointer is guaranteed to be 64-byte aligned.
-    #[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2")))]
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        &mut self.0 as *mut T
-    }
-}
-
 #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 impl<T: Copy, const N: usize> Align64<[MaybeUninit<T>; N]> {
     /// Creates an uninitialized 64-byte-aligned array.

@@ -6,20 +6,6 @@ public import NeuralReversi.Eval.LinearLayer.Dot
 
 namespace NeuralReversi.Eval.LinearLayer
 
-def biasPrefix {α : Type} (count : Nat) (biases : List α) : List α :=
-  biases.take count
-
-def BiasPrefixContract : Prop :=
-  ∀ (α : Type) (count : Nat) (biases : List α), count ≤ biases.length →
-    (biasPrefix count biases).length = count ∧
-      ∀ i, i < count → (biasPrefix count biases)[i]? = biases[i]?
-
-theorem biasPrefixContract_proven : BiasPrefixContract := by
-  intro α count biases fits
-  unfold biasPrefix
-  exact ⟨by rw [List.length_take, Nat.min_eq_left fits],
-    fun _ hi => by rw [List.getElem?_take, ite_eq_left hi]⟩
-
 def loadedWeight (inputs chunks outputs : Nat) (disk : Nat → Int) (slot : Nat) : Int :=
   let chunk := slot / 4 / outputs
   let row := slot / 4 % outputs
@@ -60,13 +46,11 @@ theorem loadedWeightsContract_proven : LoadedWeightsContract := by
 inductive DotKernel where
   | mixed
   | x86Emulated
-  | sdot
   | widened
 
 def kernelDot : DotKernel → (Nat → Int) → (Nat → Int) → Int
   | .mixed => byteDot
   | .x86Emulated => x86EmulatedDot
-  | .sdot => sdotEmulatedDot
   | .widened => widenedDot
 
 def sumPrefix (f : Nat → Int) : Nat → Int
@@ -162,7 +146,6 @@ theorem denseForwardContract_proven : DenseForwardContract := by
         · rfl
         · exact hw.1
         · exact hw.2.1
-        · exact hw.2.2.1
       have term (lane : Nat) (hl : lane < 4) :
           input (4 * chunk + lane) * w lane = paddedTerm (4 * chunk + lane) := by
         rw [weight lane hl, diskRowColumn, paddedTerm_def]

@@ -6,8 +6,6 @@ namespace NeuralReversi.Eval.LinearLayer
 
 def low7 (a : Int) : Int := a % 128
 def highBit (a : Int) : Int := a / 128 * 128
-def signedHighBit (a : Int) : Int :=
-  if 128 ≤ highBit a then highBit a - 256 else highBit a
 
 def byteDot (a b : Nat → Int) : Int :=
   a 0 * b 0 + a 1 * b 1 + a 2 * b 2 + a 3 * b 3
@@ -21,17 +19,14 @@ def x86EmulatedDot (a b : Nat → Int) : Int :=
   (satPair (highBit (a 0)) (highBit (a 1)) (b 0) (b 1) +
     satPair (highBit (a 2)) (highBit (a 3)) (b 2) (b 3))
 
-def sdotEmulatedDot (a b : Nat → Int) : Int :=
-  byteDot (fun lane => low7 (a lane)) b - byteDot (fun lane => signedHighBit (a lane)) b
-
 def widenedDot (a b : Nat → Int) : Int :=
   (a 0 * b 0 + a 1 * b 1) + (a 2 * b 2 + a 3 * b 3)
 
 private theorem splitByte {a : Int} (h : 0 ≤ a ∧ a ≤ 255) :
     0 ≤ low7 a ∧ low7 a ≤ 127 ∧ 0 ≤ highBit a ∧ highBit a ≤ 128 ∧
-    low7 a + highBit a = a ∧ low7 a - signedHighBit a = a := by
-  unfold low7 signedHighBit highBit
-  split <;> omega
+    low7 a + highBit a = a := by
+  unfold low7 highBit
+  omega
 
 private theorem productBound {a b : Int}
     (aLo : 0 ≤ a) (bLo : -128 ≤ b) (bHi : b ≤ 127) :
@@ -60,7 +55,7 @@ private theorem x86EmulatedExact (a b : Nat → Int)
     exact ⟨s.2.2.1, s.2.2.2.1⟩
   have product (lane) (h : lane < 4) :
       low7 (a lane) * b lane + highBit (a lane) * b lane = a lane * b lane := by
-    rw [← Int.add_mul, (splitByte (ha lane h)).2.2.2.2.1]
+    rw [← Int.add_mul, (splitByte (ha lane h)).2.2.2.2]
   unfold x86EmulatedDot byteDot
   rw [exactPair (low 0 (by decide)) (low 1 (by decide)) (hb 0 (by decide)) (hb 1 (by decide)),
     exactPair (low 2 (by decide)) (low 3 (by decide)) (hb 2 (by decide)) (hb 3 (by decide)),
@@ -72,26 +67,11 @@ private theorem x86EmulatedExact (a b : Nat → Int)
   have p₃ := product 3 (by decide)
   omega
 
-private theorem sdotEmulatedExact (a b : Nat → Int)
-    (ha : ∀ lane, lane < 4 → 0 ≤ a lane ∧ a lane ≤ 255) :
-    sdotEmulatedDot a b = byteDot a b := by
-  have product (lane) (h : lane < 4) :
-      low7 (a lane) * b lane - signedHighBit (a lane) * b lane = a lane * b lane := by
-    rw [← Int.sub_mul, (splitByte (ha lane h)).2.2.2.2.2]
-  have p₀ := product 0 (by decide)
-  have p₁ := product 1 (by decide)
-  have p₂ := product 2 (by decide)
-  have p₃ := product 3 (by decide)
-  unfold sdotEmulatedDot byteDot
-  dsimp
-  omega
-
 def MixedDotContract : Prop :=
   ∀ (a b : Nat → Int),
     (∀ lane, lane < 4 → 0 ≤ a lane ∧ a lane ≤ 255) →
     (∀ lane, lane < 4 → -128 ≤ b lane ∧ b lane ≤ 127) →
-    x86EmulatedDot a b = byteDot a b ∧ sdotEmulatedDot a b = byteDot a b ∧
-    widenedDot a b = byteDot a b ∧
+    x86EmulatedDot a b = byteDot a b ∧ widenedDot a b = byteDot a b ∧
     (∀ lane, lane < 4 → -32640 ≤ a lane * b lane ∧ a lane * b lane ≤ 32385) ∧
     -130560 ≤ byteDot a b ∧ byteDot a b ≤ 129540
 
@@ -101,7 +81,7 @@ theorem mixedDotContract_proven : MixedDotContract := by
     have p := productBound (ha lane h).1 (hb lane h).1 (hb lane h).2
     have hi := (ha lane h).2
     omega
-  refine ⟨x86EmulatedExact a b ha hb, sdotEmulatedExact a b ha, ?_, bounds, ?_⟩
+  refine ⟨x86EmulatedExact a b ha hb, ?_, bounds, ?_⟩
   · unfold widenedDot byteDot
     omega
   · have p₀ := bounds 0 (by decide)

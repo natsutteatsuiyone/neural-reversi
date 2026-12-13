@@ -19,7 +19,6 @@ homepage = "https://neural-reversi.net/"
 publish = false
 
 [workspace.dependencies]
-byteorder = "1.5.0"
 clap = { version = "4", features = ["derive"] }
 colored = "3"
 eval-weights = { path = "crates/eval-weights" }

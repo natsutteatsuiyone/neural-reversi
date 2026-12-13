@@ -2,18 +2,9 @@ use std::io;
 
 use crate::eval::nrw1::NrwReader;
 use crate::score::Score;
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 use crate::util::align::Align64;
 
-#[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
-use super::L2_ACT_DIMS;
-#[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
-use super::activations::{sqr_clipped_and_clipped_relu_16, sqr_clipped_and_clipped_relu_32};
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
@@ -38,6 +29,14 @@ use super::output_layer::OutputLayer;
 use super::{
     L1_INPUT_DIMS, L1_OUTPUT_DIMS, L1_PADDED_INPUT_DIMS, L1_PADDED_OUTPUT_DIMS, L2_INPUT_DIMS,
     L2_OUTPUT_DIMS, L2_PADDED_INPUT_DIMS, L2_PADDED_OUTPUT_DIMS, LO_INPUT_DIMS,
+};
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
+use super::{
+    L2_ACT_DIMS,
+    activations::{sqr_clipped_and_clipped_relu_16, sqr_clipped_and_clipped_relu_32},
 };
 
 const OUTPUT_WEIGHT_SCALE_BITS: u32 = 6;
@@ -149,8 +148,19 @@ impl LayerStack {
         }
     }
 
+    #[cfg(all(
+        not(all(target_arch = "aarch64", target_feature = "neon")),
+        any(
+            test,
+            not(all(
+                target_arch = "x86_64",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl",
+                target_feature = "avx512vnni"
+            ))
+        )
+    ))]
     #[inline(always)]
-    #[allow(dead_code)]
     pub(super) fn forward(&self, l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>) -> Score {
         cfg_select! {
             all(
@@ -168,162 +178,8 @@ impl LayerStack {
                 // SAFETY: `select_forward_fn` returns only a kernel valid for this CPU.
                 unsafe { (self.forward_fn)(self, l1_input) }
             }
-            all(target_arch = "aarch64", target_feature = "neon") => {
-                self.forward_neon_dispatch(l1_input)
-            }
             _ => self.forward_default(l1_input),
         }
-    }
-
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[allow(dead_code)]
-    fn forward_neon_dispatch(&self, l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>) -> Score {
-        use std::arch::aarch64::vld1q_u8;
-
-        let ptr = l1_input.0.as_ptr();
-        let regs = unsafe {
-            [
-                vld1q_u8(ptr),
-                vld1q_u8(ptr.add(16)),
-                vld1q_u8(ptr.add(32)),
-                vld1q_u8(ptr.add(48)),
-            ]
-        };
-        cfg_select! {
-            all(target_feature = "dotprod", target_feature = "i8mm") => {
-                // SAFETY: `neon`, `dotprod`, and `i8mm` are statically enabled.
-                unsafe { self.forward_neon_i8mm_regs(regs) }
-            }
-            target_feature = "dotprod" => {
-                if std::arch::is_aarch64_feature_detected!("i8mm") {
-                    // SAFETY: `dotprod` is statically enabled and `i8mm` was detected.
-                    unsafe { self.forward_neon_i8mm_regs(regs) }
-                } else {
-                    // SAFETY: `neon` and `dotprod` are statically enabled.
-                    unsafe { self.forward_neon_dotprod_regs(regs) }
-                }
-            }
-            _ => {
-                if std::arch::is_aarch64_feature_detected!("i8mm")
-                    && std::arch::is_aarch64_feature_detected!("dotprod")
-                {
-                    unsafe { self.forward_neon_i8mm_regs(regs) }
-                } else if std::arch::is_aarch64_feature_detected!("dotprod") {
-                    unsafe { self.forward_neon_dotprod_regs(regs) }
-                } else {
-                    unsafe { self.forward_neon_base_regs(regs) }
-                }
-            }
-        }
-    }
-
-    /// Materializes four layer base pointers in scratch GPRs in a single `asm!`
-    /// barrier without letting LLVM fold their constant offsets back into
-    /// `&LayerStack`, so the AArch64 load/store optimizer pairs adjacent 16-byte
-    /// loads into `ldp q, q` (whose signed scaled immediate is limited to
-    /// `[-1024, +1008]`).
-    ///
-    /// Called once at the entry of `forward_neon_*_regs` (omitting `pure` so it is
-    /// not hoisted above the feature transformer) so it introduces no scheduling
-    /// barriers between `L1`, `A1`, `L2`, `A2`, and `OutputLayer`.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[inline(always)]
-    unsafe fn anchor_layer_ptrs(
-        mut l1_w: *const i8,
-        mut l1_b: *const i32,
-        mut l2_b: *const i32,
-        mut lo: *const FinalOutputLayer,
-    ) -> (*const i8, *const i32, *const i32, *const FinalOutputLayer) {
-        unsafe {
-            std::arch::asm!(
-                "/* {0} {1} {2} {3} */",
-                inout(reg) l1_w,
-                inout(reg) l1_b,
-                inout(reg) l2_b,
-                inout(reg) lo,
-                options(nostack, readonly),
-            );
-        }
-        (l1_w, l1_b, l2_b, lo)
-    }
-
-    /// Fused register-resident NEON+I8MM layer stack forward pass.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[target_feature(enable = "neon,dotprod,i8mm")]
-    #[inline(always)]
-    pub(super) fn forward_neon_i8mm_regs(
-        &self,
-        l1_input: [std::arch::aarch64::uint8x16_t; 4],
-    ) -> Score {
-        let (l1_w, l1_b, l2_b, lo) = unsafe {
-            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
-                self.l1.weights_ptr(),
-                self.l1.biases_ptr(),
-                self.l2.biases_ptr(),
-                &self.lo,
-            );
-            (l1_w, l1_b, l2_b, &*lo_ptr)
-        };
-        let l1 = self.l1.forward_neon_i8mm_16_regs(l1_input, l1_w, l1_b);
-        let (a1_sqr, a1_relu) =
-            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
-        let l2 = self.l2.forward_neon_i8mm_32_regs(a1_sqr, a1_relu, l2_b);
-        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
-        let lo_raw = lo.forward_neon_i8mm_with_regs([a1_sqr, a1_relu], a2, l1_input);
-        Self::finalize_score(lo_raw)
-    }
-
-    /// Fused register-resident NEON+DotProd layer stack forward pass.
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        any(test, not(target_feature = "i8mm"))
-    ))]
-    #[target_feature(enable = "neon,dotprod")]
-    #[inline(always)]
-    pub(super) fn forward_neon_dotprod_regs(
-        &self,
-        l1_input: [std::arch::aarch64::uint8x16_t; 4],
-    ) -> Score {
-        let (l1_w, l1_b, l2_b, lo) = unsafe {
-            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
-                self.l1.weights_ptr(),
-                self.l1.biases_sdot_ptr(),
-                self.l2.biases_sdot_ptr(),
-                &self.lo,
-            );
-            (l1_w, l1_b, l2_b, &*lo_ptr)
-        };
-        let l1 = self.l1.forward_neon_dotprod_16_regs(l1_input, l1_w, l1_b);
-        let (a1_sqr, a1_relu) =
-            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
-        let l2 = self.l2.forward_neon_dotprod_32_regs(a1_sqr, a1_relu, l2_b);
-        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
-        let lo_raw = lo.forward_neon_dotprod_with_regs([a1_sqr, a1_relu], a2, l1_input);
-        Self::finalize_score(lo_raw)
-    }
-
-    /// Fused register-resident base-NEON layer stack forward pass (no `dotprod` / `i8mm`).
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        any(test, not(target_feature = "dotprod"))
-    ))]
-    #[target_feature(enable = "neon")]
-    #[inline]
-    pub(super) fn forward_neon_base_regs(
-        &self,
-        l1_input: [std::arch::aarch64::uint8x16_t; 4],
-    ) -> Score {
-        let l1 = self.l1.forward_neon_base_16_regs(l1_input);
-        let (a1_sqr, a1_relu) =
-            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
-        let l2 = self.l2.forward_neon_base_32_regs(a1_sqr, a1_relu);
-        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
-        let lo_raw = self
-            .lo
-            .forward_neon_base_with_regs([a1_sqr, a1_relu], a2, l1_input);
-        Self::finalize_score(lo_raw)
     }
 
     #[inline(always)]
@@ -445,6 +301,112 @@ impl LayerStack {
             );
             Self::finalize_score(lo_raw)
         }
+    }
+
+    /// Materializes four layer base pointers in scratch GPRs in a single `asm!`
+    /// barrier without letting LLVM fold their constant offsets back into
+    /// `&LayerStack`, so the AArch64 load/store optimizer pairs adjacent 16-byte
+    /// loads into `ldp q, q` (whose signed scaled immediate is limited to
+    /// `[-1024, +1008]`).
+    ///
+    /// Called once at the entry of `forward_neon_*_regs` (omitting `pure` so it is
+    /// not hoisted above the feature transformer) so it introduces no scheduling
+    /// barriers between `L1`, `A1`, `L2`, `A2`, and `OutputLayer`.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(always)]
+    unsafe fn anchor_layer_ptrs(
+        mut l1_w: *const i8,
+        mut l1_b: *const i32,
+        mut l2_b: *const i32,
+        mut lo: *const FinalOutputLayer,
+    ) -> (*const i8, *const i32, *const i32, *const FinalOutputLayer) {
+        unsafe {
+            std::arch::asm!(
+                "/* {0} {1} {2} {3} */",
+                inout(reg) l1_w,
+                inout(reg) l1_b,
+                inout(reg) l2_b,
+                inout(reg) lo,
+                options(nostack, readonly),
+            );
+        }
+        (l1_w, l1_b, l2_b, lo)
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon,dotprod,i8mm")]
+    #[inline(always)]
+    pub(super) fn forward_neon_i8mm_regs(
+        &self,
+        l1_input: [std::arch::aarch64::uint8x16_t; 4],
+    ) -> Score {
+        let (l1_w, l1_b, l2_b, lo) = unsafe {
+            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
+                self.l1.weights_ptr(),
+                self.l1.biases_ptr(),
+                self.l2.biases_ptr(),
+                &self.lo,
+            );
+            (l1_w, l1_b, l2_b, &*lo_ptr)
+        };
+        let l1 = self.l1.forward_neon_i8mm_16_regs(l1_input, l1_w, l1_b);
+        let (a1_sqr, a1_relu) =
+            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
+        let l2 = self.l2.forward_neon_i8mm_32_regs(a1_sqr, a1_relu, l2_b);
+        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
+        let lo_raw = lo.forward_neon_i8mm_with_regs([a1_sqr, a1_relu], a2, l1_input);
+        Self::finalize_score(lo_raw)
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        any(test, not(all(target_feature = "dotprod", target_feature = "i8mm")))
+    ))]
+    #[target_feature(enable = "neon,dotprod")]
+    #[inline(always)]
+    pub(super) fn forward_neon_dotprod_regs(
+        &self,
+        l1_input: [std::arch::aarch64::uint8x16_t; 4],
+    ) -> Score {
+        let (l1_w, l1_b, l2_b, lo) = unsafe {
+            let (l1_w, l1_b, l2_b, lo_ptr) = Self::anchor_layer_ptrs(
+                self.l1.weights_ptr(),
+                self.l1.biases_sdot_ptr(),
+                self.l2.biases_sdot_ptr(),
+                &self.lo,
+            );
+            (l1_w, l1_b, l2_b, &*lo_ptr)
+        };
+        let l1 = self.l1.forward_neon_dotprod_16_regs(l1_input, l1_w, l1_b);
+        let (a1_sqr, a1_relu) =
+            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
+        let l2 = self.l2.forward_neon_dotprod_32_regs(a1_sqr, a1_relu, l2_b);
+        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
+        let lo_raw = lo.forward_neon_dotprod_with_regs([a1_sqr, a1_relu], a2, l1_input);
+        Self::finalize_score(lo_raw)
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        any(test, not(target_feature = "dotprod"))
+    ))]
+    #[target_feature(enable = "neon")]
+    #[inline]
+    pub(super) fn forward_neon_base_regs(
+        &self,
+        l1_input: [std::arch::aarch64::uint8x16_t; 4],
+    ) -> Score {
+        let l1 = self.l1.forward_neon_base_16_regs(l1_input);
+        let (a1_sqr, a1_relu) =
+            sqr_clipped_and_clipped_relu_16_neon_regs(l1[0], l1[1], l1[2], l1[3]);
+        let l2 = self.l2.forward_neon_base_32_regs(a1_sqr, a1_relu);
+        let a2 = sqr_clipped_and_clipped_relu_32_neon_regs(l2);
+        let lo_raw = self
+            .lo
+            .forward_neon_base_with_regs([a1_sqr, a1_relu], a2, l1_input);
+        Self::finalize_score(lo_raw)
     }
 
     #[cfg(not(any(
@@ -570,6 +532,7 @@ mod tests {
             let expected = (lo_raw >> OUTPUT_WEIGHT_SCALE_BITS)
                 .clamp(Score::MIN.value() + 1, Score::MAX.value() - 1);
 
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             assert_eq!(stack.forward(&l1_input).value(), expected);
 
             #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
@@ -626,18 +589,6 @@ mod tests {
                     vld1q_u8(ptr.add(32)),
                     vld1q_u8(ptr.add(48)),
                 ];
-                assert_eq!(
-                    stack.forward_neon_base_regs(regs).value(),
-                    expected,
-                    "neon base"
-                );
-                if std::arch::is_aarch64_feature_detected!("dotprod") {
-                    assert_eq!(
-                        stack.forward_neon_dotprod_regs(regs).value(),
-                        expected,
-                        "neon dotprod"
-                    );
-                }
                 if std::arch::is_aarch64_feature_detected!("i8mm")
                     && std::arch::is_aarch64_feature_detected!("dotprod")
                 {
@@ -647,6 +598,18 @@ mod tests {
                         "neon i8mm"
                     );
                 }
+                if std::arch::is_aarch64_feature_detected!("dotprod") {
+                    assert_eq!(
+                        stack.forward_neon_dotprod_regs(regs).value(),
+                        expected,
+                        "neon dotprod"
+                    );
+                }
+                assert_eq!(
+                    stack.forward_neon_base_regs(regs).value(),
+                    expected,
+                    "neon base"
+                );
             }
         }
     }

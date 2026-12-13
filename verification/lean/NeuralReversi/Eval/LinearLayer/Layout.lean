@@ -123,24 +123,4 @@ theorem vectorWindowsContract_proven : VectorWindowsContract := by
     exact scaled
   · rw [stride, ← Nat.mul_assoc, ← Nat.add_mul, Nat.add_mul_mod_self_right, aligned]
 
-def i8mmMaxRegs : Nat := 16
-
-def useI8mm (neonShape cpuI8mm : Bool) (outputs : Nat) : Bool :=
-  neonShape && decide (outputs / 4 ≤ i8mmMaxRegs) && cpuI8mm
-
-def I8mmBoundsContract : Prop :=
-  ∀ neonShape cpuI8mm outputs,
-    useI8mm neonShape cpuI8mm outputs = true →
-    outputs / 4 ≤ i8mmMaxRegs ∧
-    (∀ reg, reg < outputs / 4 → reg < i8mmMaxRegs) ∧
-    (outputs / 4 ≤ 4 → ∀ reg lane, reg < outputs / 4 → lane < 4 →
-      reg * 4 + lane < i8mmMaxRegs)
-
-theorem i8mmBoundsContract_proven : I8mmBoundsContract := by
-  intro neonShape cpuI8mm outputs enabled
-  simp [useI8mm] at enabled
-  have cap := enabled.1.2
-  unfold i8mmMaxRegs at *
-  exact ⟨cap, fun _ _ => by omega, fun _ _ _ _ _ => by omega⟩
-
 end NeuralReversi.Eval.LinearLayer
