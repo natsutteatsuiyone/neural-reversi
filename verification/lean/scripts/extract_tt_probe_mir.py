@@ -8,6 +8,7 @@ from extract_tt_reader_mir import read_method
 from extract_tt_lookup_mir import dependencies, probe_receivers
 
 
+METADATA = ("front", "back")
 KINDS = ("busy", "empty", "matching", "other")
 SIGNATURE = "(_1: &TranspositionTable, _2: &Board, _3: u64) -> TTProbeResult<'_>"
 
@@ -15,10 +16,16 @@ SIGNATURE = "(_1: &TranspositionTable, _2: &Board, _3: u64) -> TTProbeResult<'_>
 def hint_bodies(dump):
     return [code(dump, name) for name in (
         "transposition_table-{impl#2}-best_move", "transposition_table-{impl#3}-best_move",
-        "square-{impl#0}-from_u8", "square-{impl#0}-from_u8_unchecked")]
+        "transposition_table-{impl#2}-slot", "square-{impl#0}-from_u8", "square-{impl#0}-from_u8_unchecked")]
 
 
-def check_hint(result, entry, square, cast):
+def check_hint(result, entry, slot, square, cast):
+    checked(slot == {
+        0: ["_2 = discriminant((*_1));", "switchInt(move _2) -> [0: bb2, 1: bb3, otherwise: bb1];"],
+        1: ["unreachable;"], 2: ["falseEdge -> [real: bb4, imaginary: bb3];"],
+        3: ["_3 = &(((*_1) as Miss).0: transposition_table::TTSlot<'_>);", "goto -> bb5;"],
+        4: ["_3 = &(((*_1) as Hit).1: transposition_table::TTSlot<'_>);", "goto -> bb5;"],
+        5: ["_0 = copy (*_3);", "return;"]}, "slot and hint of probe hit/miss")
     checked(result == {
         0: ["_2 = discriminant((*_1));", "switchInt(move _2) -> [0: bb2, 1: bb3, otherwise: bb1];"],
         1: ["unreachable;"], 2: ["falseEdge -> [real: bb4, imaginary: bb3];"],
@@ -80,19 +87,22 @@ def helpers(dump, repo):
 def loop(body):
     for i, statements, end in [
         (11, ["PlaceMention(_30);", "_32 = move _30;"], "goto -> bb12;"),
-        (12, [], "falseUnwind -> [real: bb13, unwind: bb65];"),
+        (12, [], "falseUnwind -> [real: bb13, unwind: bb66];"),
         (13, ["_37 = &mut _32;", "_36 = &mut (*_37);"],
-         "_35 = <std::ops::Range<u32> as Iterator>::next(move _36) -> [return: bb14, unwind: bb65];"),
+         "_35 = <std::ops::Range<u32> as Iterator>::next(move _36) -> [return: bb14, unwind: bb66];"),
         (14, ["PlaceMention(_35);", "_38 = discriminant(_35);"], "switchInt(move _38) -> [0: bb16, 1: bb17, otherwise: bb15];"),
         (15, ["FakeRead(ForMatchedPlace(None), _35);"], "unreachable;"),
         (16, [], "falseEdge -> [real: bb18, imaginary: bb17];"),
-        (18, ["_120 = copy _28;", "_121 = &(*_13);"],
-         "_119 = Option::<&TTEntry>::unwrap_or(move _120, move _121) -> [return: bb60, unwind: bb65];"),
-        (60, ["_118 = &(*_119);", "_117 = TTSlot::<'_>(move _118);", "_0 = TTProbeResult::<'_>::Miss { slot: move _117 };"],
-         "goto -> bb64;"),
-        (64, [], "return;"), (65, [], "resume;"),
+        (18, ["_134 = copy _28;", "_135 = &(*_13);"],
+         "_133 = Option::<&TTEntry>::unwrap_or(move _134, move _135) -> [return: bb60, unwind: bb66];"),
+        (60, ["_132 = &(*_133);"],
+         "_136 = TTEntryData::from_u64(const 0_u64) -> [return: bb61, unwind: bb66];"),
+        (61, ["_131 = TTSlot::<'_>(move _132, const 1_u64, move _136);",
+              "_0 = TTProbeResult::<'_>::Miss { slot: move _131 };"], "goto -> bb65;"),
+        (65, [], "return;"),
+        (66, [], "resume;"),
     ]:
-        checked(body[i] == Block(statements, end, i == 65), f"probe loop or exhausted return bb{i}")
+        checked(body[i] == Block(statements, end, i == 66), f"probe loop or exhausted return bb{i}")
 
 
 def project(expr, env):
@@ -100,27 +110,38 @@ def project(expr, env):
         return env[m[1]]
     if m := re.fullmatch(r"const (true|false)", expr):
         return m[1] == "true"
-    if expr == "Option::<TTEntryData>::None":
+    if expr == "Option::<TTSlot<'_>>::None":
         return None
-    if m := re.fullmatch(r"(?:Option::<(?:TTEntryData|&TTEntry)>::Some|TTSlot::<'_>)\(move (_\d+)\)", expr):
+    if m := re.fullmatch(r"Option::<(?:TTSlot<'_>|&TTEntry)>::Some\(move (_\d+)\)", expr):
         return env[m[1]]
+    if m := re.fullmatch(r"TTSlot::<'_>\(move (_\d+), move (_\d+), move (_\d+)\)", expr):
+        # Lean's cluster selection projects away the hint only after checking
+        # both words originate in the validated read of this particular slot.
+        slot, seq, data = (env[r] for r in m.groups())
+        checked((seq, data) == (f"seq{slot}", METADATA[slot]), "mismatched probe snapshot")
+        return slot, seq, data
+    if m := re.fullmatch(r"&\((_\d+)\.2: transposition_table::TTEntryData\)", expr):
+        return env[m[1]][2]
+    if m := re.fullmatch(r"copy \((_\d+)\.0: &transposition_table::TTEntry\)", expr):
+        return env[m[1]][0]
     if m := re.fullmatch(r"discriminant\((_\d+)\)", expr):
         return int(env[m[1]] is not None)
     if m := re.fullmatch(r"copy \(\(\((_\d+) as Some\)\.0: \(u64, u64, u64, transposition_table::TTEntryData\)\)\.([0-3]): (?:u64|transposition_table::TTEntryData)\)", expr):
         return env[m[1]][int(m[2])]
-    if m := re.fullmatch(r"copy \(\((_\d+) as Some\)\.0: transposition_table::TTEntryData\)", expr):
+    if m := re.fullmatch(r"copy \(\((_\d+) as Some\)\.0: transposition_table::TTSlot<'_>\)", expr):
         return env[m[1]]
     if m := re.fullmatch(r"Lt\(move (_\d+), move (_\d+)\)", expr):
         return env[m[1]] < env[m[2]]
     if m := re.fullmatch(r"TTProbeResult::<'_>::Hit \{ data: move (_\d+), slot: move (_\d+) \}", expr):
-        return f".done (.hit {env[m[2]]} {env[m[1]]})"
+        slot, _, data = env[m[2]]
+        checked(data == env[m[1]], "hit metadata differs from slot hint")
+        return f".done (.hit {slot} {data})"
     if m := re.fullmatch(r"TTProbeResult::<'_>::Miss \{ slot: move (_\d+) \}", expr):
-        return f".done (.miss {env[m[1]]})"
+        return f".done (.miss {env[m[1]][0]})"
     raise ValueError(f"unsupported probe expression: {expr}")
 
 
 def evaluate(body, kinds, scores):
-    names = ["front", "back"]
     env = {"_1": "table", "_13": 0, "_14": 1, "_28": "previous", "_7": "P", "_10": "O"}
     effects = []
     pc = 17
@@ -145,16 +166,16 @@ def evaluate(body, kinds, scores):
                 slot, = args
                 effects.append(f".read {slot}")
                 key = ("P", "O") if kinds[slot] == "matching" else (f"P{slot}", f"O{slot}")
-                value = None if kinds[slot] == "busy" else (*key, f"seq{slot}", names[slot])
+                value = None if kinds[slot] == "busy" else (*key, f"seq{slot}", METADATA[slot])
             elif name == "TTEntryData::is_occupied":
-                value = kinds[names.index(args[0])] != "empty"
+                value = kinds[METADATA.index(args[0])] != "empty"
             elif name == "same_board_bits":
                 p, o, qp, qo = args
                 slot = 0 if effects[-1] == ".read 0" else 1
                 actual = ("P", "O") if kinds[slot] == "matching" else (f"P{slot}", f"O{slot}")
                 checked((p, o) == actual and (qp, qo) == ("P", "O"), "probe board operands")
                 value = (p, o) == (qp, qo)
-            elif name == "Option::<TTEntryData>::is_some":
+            elif name == "Option::<TTSlot<'_>>::is_some":
                 value = args[0] is not None
             elif name == "TranspositionTable::generation":
                 checked(args == ["table"], "probe generation receiver")
@@ -163,7 +184,7 @@ def evaluate(body, kinds, scores):
             elif name == "TTEntryData::replacement_score":
                 entry, generation = args
                 checked(generation == "generation", "probe victim generation")
-                value = scores[names.index(entry)]
+                value = scores[METADATA.index(entry)]
             elif name == "spin_loop":
                 effects.append(".spin")
                 value = None
@@ -227,15 +248,25 @@ def check_mutants(dump):
     body = read_method(dump, "probe", SIGNATURE)
     expected = program(body)
     mutations = [
-        (18, "_121 = &(*_13)", "_121 = &(*_14)"),
+        (18, "_135 = &(*_13)", "_135 = &(*_14)"),
+        (26, "_56 = copy _48", "_56 = copy _46"),
+        (28, "_68 = copy _48", "_68 = copy _47"),
+        (29, "_73 = copy _48", "_73 = copy _46"),
+        (38, "_89 = copy _81", "_89 = copy _79"),
         (39, "0: bb41", "0: bb40"),
-        (40, "_91 = &(*_14)", "_91 = &(*_13)"),
-        (45, "_99 = &_75", "_99 = &_94"),
-        (47, "Lt(move _98, move _101)", "Lt(move _101, move _98)"),
+        (40, "_100 = &(*_14)", "_100 = &(*_13)"),
+        (40, "_101 = copy _81", "_101 = copy _80"),
+        (42, "_119 = copy _81", "_119 = copy _80"),
+        (45, "_110 = &_82", "_110 = &(_105.2: transposition_table::TTEntryData)"),
+        (47, "Lt(move _109, move _112)", "Lt(move _112, move _109)"),
+        (48, "_116 = copy _81", "_116 = copy _48"),
+        (48, "_117 = copy _82", "_117 = copy _49"),
         (51, "0: bb52", "0: bb53"),
-        (55, "_115 = &(*_13)", "_115 = &(*_14)"),
-        (58, "_116 = spin_loop() -> [return: bb59, unwind: bb65];", "goto -> bb59;"),
+        (55, "_129 = &(*_13)", "_129 = &(*_14)"),
+        (58, "_130 = spin_loop() -> [return: bb59, unwind: bb66];", "goto -> bb59;"),
         (59, "goto -> bb12", "goto -> bb18"),
+        (60, "const 0_u64", "const 1_u64"),
+        (61, "const 1_u64", "const 0_u64"),
     ]
     for block, old, new in mutations:
         src = body[block]
@@ -250,16 +281,17 @@ def check_mutants(dump):
         checked(result != expected, f"unchanged probe after mutation in bb{block}")
     getters = hint_bodies(dump)
     checks = [(0,0,"0: bb2, 1: bb3","0: bb3, 1: bb2"), (1,0,".1: u8",".4: u8"),
-              (2,0,"Lt(move _3","Le(move _3"), (3,7,"copy _1","const 0_u8")]
+              (2,0,"0: bb2, 1: bb3","0: bb3, 1: bb2"), (3,0,"Lt(move _3","Le(move _3"),
+              (4,7,"copy _1","const 0_u8")]
     for method, pc, old, new in checks:
         original = getters[method][pc]
         changed = [op.replace(old, new) for op in original]
-        checked(original != changed, "best move mutation missing")
+        checked(original != changed, "probe accessor mutation missing")
         bodies = getters.copy()
         bodies[method] = {**getters[method], pc: changed}
         try:
             check_hint(*bodies)
         except ValueError:
             continue
-        raise ValueError("accepted best move mutation: " + new)
+        raise ValueError("accepted probe accessor mutation: " + new)
     return len(mutations) + len(checks)

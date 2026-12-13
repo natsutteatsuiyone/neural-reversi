@@ -7,6 +7,23 @@ namespace NeuralReversi.TranspositionTable.WriterMir
 
 open SeqLock (Word)
 
+def probedStep (cas : Bool) (seq p o : Word) (entry old : EntryData) : SourceStep :=
+  let step0 : SourceStep := ⟨[.claim ⟨seq, p, o, entry⟩], false⟩
+  let step1 : SourceStep := ⟨[.claim ⟨seq, p, o, entry⟩], true⟩
+  let step2 : SourceStep := if cas then step0 else step1
+  let step3 : SourceStep := ⟨[], true⟩
+  let step4 : SourceStep := if entry.generation ≠ old.generation then step2 else step3
+  let step5 : SourceStep := if old.depth.toNat ≤ (entry.depth.setWidth 32 + 4).toNat then step2 else step4
+  let step6 : SourceStep := if selectivityRank old.selectivity < entry.selectivity.toNat then step5 else step4
+  let step7 : SourceStep := if old.depth.toNat ≤ (entry.depth.setWidth 32 + 2).toNat then step2 else step6
+  let step8 : SourceStep := if entry ≠ old then step7 else step3
+  let step9 : SourceStep := if old.bestMove = Packing.noMove then step8 else step3
+  let step10 : SourceStep := if entry.bestMove ≠ Packing.noMove then step8 else step9
+  let step11 : SourceStep := if old.bound ≠ 0 then step10 else step2
+  let step12 : SourceStep := if entry.bound = Packing.boundByte .exact then step2 else step11
+  let step13 : SourceStep := if seq &&& 1 = 0 then step12 else step3
+  step13
+
 def saveStep (more found cas : Bool) (p o : Word) (entry : EntryData) (saved : SeqLock.Snapshot) (old : EntryData) : SourceStep :=
   let step0 : SourceStep := ⟨[.exact p o entry], false⟩
   let step1 : SourceStep := ⟨[.snapshot], false⟩

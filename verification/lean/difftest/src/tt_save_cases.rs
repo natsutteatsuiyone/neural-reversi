@@ -5,7 +5,6 @@ use std::{fmt, mem};
 use flip_scalar_difftest::opt_or_dash;
 
 use crate::board::Board;
-use crate::constants::CACHE_LINE_SIZE;
 use crate::engine::node_type::NodeType;
 use crate::probcut::Selectivity;
 use crate::score::Score;
@@ -116,7 +115,7 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                                 .read_for_lookup(new_player, new_opponent)
                                 .map(TTEntryData::to_u64),
                         );
-                        entry.save(&query, new);
+                        entry.save_probed(&query, new, seq, old);
                         writeln!(
                             out,
                             "{endian} {seq} {old_player} {old_opponent} {old_raw} {new_player} {new_opponent} {new_raw} {access} {snapshot} {lookup} {} {} {} {}",

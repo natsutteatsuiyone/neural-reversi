@@ -7,10 +7,9 @@ EXTENDS Integers, FiniteSets, Sequences, TLC
 \*   - Lookup (read_for_lookup): scans slots, checks even seq1, board match,
 \*     reads meta in a separate atomic step, validates seq1 = seq2 and
 \*     bound # "None"
-\*   - Probe + Save (probe, TTEntry::save, save_exact, try_load_snapshot,
-\*     seqlock_write): selects slot via cluster scan, runs Exact bypass or
-\*     non-Exact snapshot + replacement policy with bounded CAS retry loop
-\*     (SAVE_RETRIES = 4)
+\*   - Probe + Save (probe, TTEntry::save_probed, save_exact, try_load_snapshot,
+\*     seqlock_write): optionally claims a snapshot from the cluster scan,
+\*     then uses the Exact or snapshot fallback (SAVE_RETRIES = 4)
 \*   - Shared clear (clear_shared): clears each slot via SeqLock with
 \*     fast-skip on empty entries and bounded CAS retry loop (SAVE_RETRIES = 4)
 
@@ -45,7 +44,7 @@ NoReq == [kind |-> "None", board |-> 0, meta |-> EmptyMeta]
 \* - Writer 1 exercises strong vs shallow non-Exact same-board saves (both
 \*   accepting and rejecting replacement via ShouldReplace).
 \* - Writer 2+ exercises Exact bypass, non-Exact Upper cross-board/newer-gen
-\*   overwrite, and clear_shared.
+\*   overwrite, clear_shared, and a shallow save racing Writer 1.
 W1Ops == {
     [kind |-> "Save", board |-> 1,
      meta |-> [bound |-> "Lower", depth |-> 3, score |-> 1, gen |-> 0]],
@@ -54,6 +53,8 @@ W1Ops == {
 }
 
 W2Ops == {
+    [kind |-> "Save", board |-> 1,
+     meta |-> [bound |-> "Lower", depth |-> 0, score |-> 2, gen |-> 0]],
     [kind |-> "Save", board |-> 2,
      meta |-> [bound |-> "Exact", depth |-> 0, score |-> 2, gen |-> 1]],
     [kind |-> "Save", board |-> 2,
@@ -84,6 +85,18 @@ PickProbeSlot(b, g, sq, bd, mt) ==
     ELSE IF sq[1] % 2 = 0 THEN 1
     ELSE 0
 
+\* A stable hit, empty slot or pair of occupied misses yields a hint.
+\* Exhausting probe retries with a busy slot carries no usable sequence.
+HasHint(sl, b, sq, bd, mt) ==
+    /\ sq[sl] % 2 = 0
+    /\ (mt[sl].bound = "None" \/ bd[sl] = b \/ sq[1 - sl] % 2 = 0)
+
+\* A store may supply a different board than probe. A direct non-Exact
+\* store must win even against the same board, without reading board words.
+CanReuse(op, old) ==
+    \/ op.meta.bound = "Exact"
+    \/ ShouldReplace(op.board, op.meta, op.board, old)
+
 (* --algorithm TranspositionTable
 
 variables
@@ -105,7 +118,7 @@ variables
     \* Shared budget of writer/clearer operations across all Writers
     opBudget = MaxOps,
 
-    \* Latest accepted snapshot from try_load_snapshot (writers) and
+    \* Latest probe hint or accepted snapshot from try_load_snapshot and
     \* read_for_lookup (readers), validated by NoTornRead / BoundNoneNeverHits
     lastSnap = [w \in Writers |-> NoSnap],
     lastLookup = [r \in Readers |-> NoSnap];
@@ -151,7 +164,7 @@ define
         \A r \in Readers :
             lastLookup[r].valid => lastLookup[r].meta.bound # "None"
 
-    \* save and clear_shared never exceed MaxRetries (SAVE_RETRIES = 4) per slot.
+    \* The optional probe CAS precedes the bounded save loop.
     BoundedRetries ==
         \A w \in Writers : retryCount[w] <= MaxRetries
 
@@ -184,13 +197,23 @@ W_Loop:
             req := op;
             opBudget := opBudget - 1;
             retryCount[self] := 0;
-            lastSnap[self] := NoSnap;
             if op.kind = "Clear" then
+                lastSnap[self] := NoSnap;
                 targetSlot := 0;
                 goto C_Seq1;
             else
                 targetSlot := PickProbeSlot(op.board, op.meta.gen, seq, board, meta);
-                if op.meta.bound = "Exact" then
+                lastSnap[self] :=
+                    IF HasHint(targetSlot, op.board, seq, board, meta)
+                    THEN [valid |-> TRUE, slot |-> targetSlot, seq |-> seq[targetSlot],
+                          board |-> board[targetSlot], meta |-> meta[targetSlot]]
+                    ELSE NoSnap;
+                if lastSnap[self].valid /\ CanReuse(op, lastSnap[self].meta) then
+                    \* A direct claim uses the probe sequence exactly once.
+                    \* A failed claim falls through to the full retry budget.
+                    s1 := lastSnap[self].seq;
+                    goto S_Claim;
+                elsif op.meta.bound = "Exact" then
                     goto S_ExactSeq;
                 else
                     goto S_SnapSeq1;
@@ -283,7 +306,8 @@ S_Claim:
             sb := 0;
             sm := EmptyMeta;
             lastSnap[self] := NoSnap;
-            if req.meta.bound = "Exact" then
+            if req.meta.bound = "Exact" \/
+               (Mutant = "reuse_stale_decision" /\ retryCount[self] = 0) then
                 goto S_ExactSeq;
             else
                 goto S_SnapSeq1;
@@ -494,4 +518,16 @@ end process;
 end algorithm; *)
 \* BEGIN TRANSLATION
 \* END TRANSLATION
+
+\* Validate against the publication displaced by the actual CAS, even
+\* when another writer changed the slot since the probe.
+SaveRespectsPolicy ==
+    \A w \in Writers :
+        pc[w] = "S_WriteBoard" =>
+            LET sl == targetSlot[w]
+                prev == published[sl][s1[w]]
+            IN /\ seq[sl] = s1[w] + 1
+               /\ (req[w].meta.bound = "Exact" \/
+                   ShouldReplace(req[w].board, req[w].meta, prev[1], prev[2]))
+
 =============================================================================

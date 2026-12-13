@@ -73,9 +73,15 @@ def source_checks(repo, dump):
                      1: ["return;"]}, "from_u64")
 
 
-def attempt(cfg, method, locs, taken):
-    values = {"_1": "slot", "_2": "board" if method == "save" else "p",
-              "_3": "entry" if method == "save" else "o", "_4": "entry"}
+def attempt(cfg, method, locs, taken, *, policy=None, fallback=None, inputs=None):
+    if method == "save_probed":
+        values = {"_1": "slot", "_2": "board", "_3": "entry", "_4": "seq", "_5": "old"}
+    elif method == "can_replace":
+        values = {"_1": "entry", "_2": "old"}
+    elif method == "save":
+        values = inputs.copy()
+    else:
+        values = {"_1": "slot", "_2": "p", "_3": "o", "_4": "entry"}
     events = []
     reads = 0
     visited = set()
@@ -145,7 +151,9 @@ def attempt(cfg, method, locs, taken):
             return {
                 ("Eq","entry.bound","Packing.boundByte .exact"): "entry.bound = Packing.boundByte .exact",
                 ("Ne","entry.bestMove","Packing.noMove"): "entry.bestMove ≠ Packing.noMove",
+                ("Eq","old.bestMove","Packing.noMove"): "old.bestMove = Packing.noMove",
                 ("BitAnd","seq","1"): "(seq &&& 1)",
+                ("Eq","(seq &&& 1)","0"): "seq &&& 1 = 0",
                 ("Ne","(seq &&& 1)","0"): stable,
                 ("Ge","(entry.depth.setWidth 32 + 2).toNat","old.depth.toNat"):
                     "old.depth.toNat ≤ (entry.depth.setWidth 32 + 2).toNat",
@@ -169,6 +177,11 @@ def attempt(cfg, method, locs, taken):
 
     def call(name, args):
         nonlocal reads
+        if name == "TTEntryData::can_replace":
+            checked(args == ["entry", "old"] and policy is not None, "replacement policy inputs")
+            return attempt(policy, "can_replace", locs, taken)
+        if name == "<TTEntryData as PartialEq>::ne" and args == ["entry", "old"]:
+            return "entry ≠ old"
         if name == "Atomic::<u64>::load":
             loc, order = args
             events.append(f".load {loc} {order}")
@@ -225,8 +238,13 @@ def attempt(cfg, method, locs, taken):
         checked(args == expected, f"{name}: expected {expected}, got {args}")
         return result
 
-    pc = 0
+    pc = fallback if method == "save" else 0
     while pc not in visited:
+        if method == "save_probed" and pc == fallback:
+            # Only these unchanged inputs may flow into the fresh-snapshot loop.
+            for reg, origin in inputs.items():
+                checked(values[reg] == origin, "changed fallback input")
+            return (tuple(events), True)
         visited.add(pc)
         *statements,end = cfg[pc]
         for statement in statements:
@@ -249,8 +267,12 @@ def attempt(cfg, method, locs, taken):
             pc = int(m[2])
         else:
             checked(end == "return;",f"{method}: unexpected exit {end}")
+            if method == "can_replace":
+                checked(not events, "impure replacement helper")
+                return branch(values["_0"])
             return (tuple(events),False)
-    checked(cfg[pc][-1].startswith("falseUnwind -> "), f"unexpected cycle bb{pc}")
+    checked(method not in ("save_probed", "can_replace") and cfg[pc][-1].startswith("falseUnwind -> "),
+            f"{method}: unexpected cycle bb{pc}")
     return (tuple(events),True)
 
 
@@ -280,10 +302,21 @@ def render(dump, repo):
     source_checks(repo,dump)
     lines = ["module", "public import NeuralReversi.TranspositionTable.WriterMir.SourceSyntax", "",
              "@[expose] public section", "", "namespace NeuralReversi.TranspositionTable.WriterMir", "", "open SeqLock (Word)", ""]
-    signatures = {
-        "save": ("(_1: &TTEntry, _2: &Board, _3: TTEntryData) -> ()",
-                 "def saveStep (more found cas : Bool) (p o : Word) (entry : EntryData)"
+    policy = read_cfg(dump, "{impl#3}", "can_replace", "(_1: TTEntryData, _2: TTEntryData) -> bool")
+    save = read_cfg(dump, "{impl#6}", "save_probed",
+                    "(_1: &TTEntry, _2: &Board, _3: TTEntryData, _4: u64, _5: TTEntryData) -> ()")
+    # Split the speculative prefix from the retry loop at its shared continuation.
+    # The loop has no access to the probe's old metadata or sequence.
+    inputs = {"_1": "slot", "_3": "entry", "_6": "p", "_9": "o"}
+    for method, params in [
+        ("save_probed", "def probedStep (cas : Bool) (seq p o : Word) (entry old : EntryData)"),
+        ("save", "def saveStep (more found cas : Bool) (p o : Word) (entry : EntryData)"
                  " (saved : SeqLock.Snapshot) (old : EntryData)"),
+    ]:
+        tree = guards(lambda taken: attempt(save, method, locs, taken, policy=policy,
+                                            fallback=28, inputs=inputs), {})
+        lines.extend([params + " : SourceStep :=", *lean_tree(tree), ""])
+    signatures = {
         "save_exact": ("(_1: &TTEntry, _2: u64, _3: u64, _4: TTEntryData) -> ()",
                        "def exactStep (more cas : Bool) (seq p o : Word) (entry : EntryData)"),
         "clear_shared": ("(_1: &TTEntry) -> ()",

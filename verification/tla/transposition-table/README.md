@@ -18,7 +18,9 @@ python3 verification/tla/transposition-table/check.py --all      # clean + deep 
 
 - **Cluster layout**: 1 cluster of 2 slots (`Slots = {0, 1}`), each holding `seq` (even/odd), `board \in {0, 1, 2}` (`0` = empty/cleared), and `meta = [bound, depth, score, gen]` (`bound \in {"None", "Exact", "Lower", "Upper"}`), plus a ghost publish history `published[slot][evenSeq] = <<board, meta>>`.
 - **Reader (`lookup` / `read_for_lookup`)**: scans slots `0` and `1`; reads `seq1` (rejects odd), reads `board` in a separate atomic step (fast-exiting on mismatch without `seq2`), reads `meta` in a separate step, then reads `seq2`; accepts only when `seq1 = seq2` and `meta.bound # "None"`.
-- **Writer (`probe` + `save` / `save_exact` / `try_load_snapshot` / `seqlock_write`)**: selects a slot via replacement scoring (`depth - 8 * relative_age`), runs `save_exact` or `save` (`try_load_snapshot` + `ShouldReplace`), claims odd `seq` via CAS (at most `MaxRetries = 4` attempts), writes `board` and `meta` in separate steps, and publishes `seq := s1 + 2`.
+- **Writer (`probe` and `save_probed`)** selects a slot using the cluster scan and replacement score (`depth - 8 * relative_age`). A stable snapshot permits one CAS against its sequence for `Exact` or for a request that wins even on the same board. Other writers may publish between the scan and the claim.
+  - A missing or ineligible hint, or a failed CAS, starts the full `MaxRetries = 4` loop. Each attempt reads a sequence for `Exact` or a fresh snapshot for a non-exact replacement decision.
+  - Both paths claim an odd sequence, write `board` and `meta` separately, then publish `seq := s1 + 2`.
 - **Shared clear (`clear_shared`)**: iterates slots `0` and `1`; fast-skips already-empty slots, otherwise claims odd `seq` via CAS (at most `MaxRetries = 4`), writes `board := 0` and `meta := EmptyMeta`, and publishes `seq := s1 + 2`. Leaves a slot untouched if all retries contend.
 
 ## Checked properties
@@ -27,9 +29,10 @@ python3 verification/tla/transposition-table/check.py --all      # clean + deep 
 
 - `TypeOK`: all slot words, ghost histories, writer ownership sets, retry counters, and snapshots stay within their domains.
 - `SingleWriterPerSlot`: at most one writer/clearer owns a slot at any time, and ownership is non-empty iff `seq[slot]` is odd.
-- `NoTornRead`: every accepted `lookup` hit and `try_load_snapshot` matches `published[slot][seq]`.
+- `NoTornRead`: every probe hint, accepted `lookup` hit and fallback snapshot matches `published[slot][seq]`.
 - `BoundNoneNeverHits`: `lookup` never returns an entry with `bound = "None"`, even when querying `board = 0` on an empty or cleared slot.
-- `BoundedRetries`: neither `save` nor `clear_shared` exceeds `MaxRetries` (`4`) attempts per slot.
+- `BoundedRetries` checks that the save fallback and `clear_shared` each use at most `MaxRetries` (`4`) attempts per slot. Only the initial probe can enter the claim step before this count starts.
+- `SaveRespectsPolicy` checks that a successful save claim must replace the publication at the claimed sequence according to `ShouldReplace` or the `Exact` bypass. This also checks the decision after losing a race to a deeper same-board save.
 
 ### Liveness
 
@@ -39,16 +42,18 @@ python3 verification/tla/transposition-table/check.py --all      # clean + deep 
 
 | Mutant | Simulated regression | Expected catch |
 | --- | --- | --- |
+| `reuse_stale_decision` | A failed probe CAS retries with a fresh sequence but skips the replacement check | `SaveRespectsPolicy` |
 | `skip_seq2_check` | `read_for_lookup` skips checking `seq1 = seq2` | `NoTornRead` |
 | `accept_odd_seq` | `read_for_lookup` does not reject odd `seq1` | `NoTornRead` |
 | `publish_before_payload` | `seqlock_write` publishes even `seq` before writing `meta` | `NoTornRead` |
 | `ignore_bound_none` | `lookup` accepts `Bound::None` when `board = 0` matches an empty/cleared slot | `BoundNoneNeverHits` |
 | `clear_without_cas` | `clear_shared` overwrites a slot without claiming odd `seq` via CAS | `SingleWriterPerSlot` |
 | `exceed_retry_budget` | Retry loop checks `<= MaxRetries` instead of `< MaxRetries` | `BoundedRetries` |
-| `livelock_reject_loop` | Non-`Exact` `save` loops forever on `!ShouldReplace` instead of returning | `Temporal` (`EventuallyDone`) |
+| `livelock_reject_loop` | Non-`Exact` fallback loops forever on `!ShouldReplace` instead of returning | `Temporal` (`EventuallyDone`) |
 
 ## Scope and assumptions
 
+- **Probe abstraction** uses one atomic scan to represent the final probe pass. A busy slot with no decisive hit or empty slot forces the fallback. The model uses the same board for probe and store, a fixed selectivity and no move inheritance. The split snapshot reads in the fallback remain separate steps.
 - **Memory ordering**: PlusCal steps are sequentially consistent and do not model acquire/release fence reordering; relaxed payload readback is checked in [`../lean-witnesses/TTReadback.qnt`](../lean-witnesses/TTReadback.qnt).
-- **No sequence wraparound**: `seq` is unbounded (`Nat`); in Rust, 64-bit `seq` increments by 2 per write and does not wrap during a single read.
+- **Sequence reuse** is excluded by unbounded `Nat` counters. Rust's 64-bit `seq` increments by two per publication. The model assumes fewer than `2^63` publications per slot between snapshot and validation, including the interval from probe to store.
 - **Outside this model**: `penalize`, `duplicate`, `usage_rate`, hash-to-cluster indexing (`mul_hi64`), and multi-cluster allocation sizing (covered in Lean under `verification/lean/NeuralReversi/TranspositionTable/`).

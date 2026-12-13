@@ -66,6 +66,10 @@ def run(cfg, values, closure, truth):
         if expr == "&(*(_2.0: &transposition_table::TTEntry))":
             checked(values["_2"] == "slot","TTSlot receiver")
             return "slot"
+        if expr == "copy (_2.1: u64)":
+            return "slot.seq"
+        if expr == "copy (_2.2: transposition_table::TTEntryData)":
+            return "slot.old"
         if m := re.fullmatch(r"(BitAnd|BitOr)\((.+), (.+)\)",expr):
             left,right = val(m[2]), val(m[3])
             op = {"BitAnd":"&&&","BitOr":"|||"}[m[1]]
@@ -99,9 +103,10 @@ def run(cfg, values, closure, truth):
                 call = "(generation &&& 127)"
             elif name == "TTEntryData::new":
                 call = "(makeData " + " ".join(args) + ")"
-            elif name == "TTEntry::save":
+            elif name == "TTEntry::save_probed":
                 checked(result is None,"multiple TT writes in store")
-                result = "some (" + ", ".join(args) + ")"
+                checked(args[-2:] == ["slot.seq", "slot.old"], "save did not forward the probe snapshot")
+                result = "some (" + ", ".join(args[:-2]) + ")"
                 call = "()"
             elif name == f"Option::<Square>::map_or::<u8, {closure}>" and args == ["move","Packing.noMove",closure]:
                 call = "(Packing.encodeBestMove move)"

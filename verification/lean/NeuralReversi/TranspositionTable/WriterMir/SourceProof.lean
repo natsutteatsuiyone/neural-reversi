@@ -141,6 +141,90 @@ def publishRound (event : Nat → Nat) (endian : Bool) (current : Word) (s : Sou
     return (req, ← publication event trace)
   else none
 
+/-- A same-key proposal of exactly the incoming data also works for any other key.
+`retry` here enters the ordinary four-attempt loop. -/
+def ProbedStep : Prop :=
+  ∀ (cas : Bool) (seq p o : Word) (entry old : EntryData),
+    probedStep cas seq p o entry old =
+      if seq &&& 1 = 0 ∧ Save.proposal (p,o) (p,o) entry old = some entry then
+        ⟨[.claim ⟨seq,p,o,entry⟩], !cas⟩
+      else ⟨[], true⟩
+
+theorem probed_step : ProbedStep := by
+  intro cas seq p o entry old
+  have same : sameBoardBits p o p o = true := (sameBoardBits_exact ..).2 ⟨rfl,rfl⟩
+  by_cases stable : seq &&& 1#64 = 0#64
+  case neg => simp [probedStep, stable]
+  by_cases exactBound : entry.bound = Packing.boundByte .exact
+  · cases cas <;> simp [probedStep, Save.proposal, exactBound, stable]
+  by_cases empty : old.bound = 0#8
+  · cases cas <;> simp [probedStep, Save.proposal, empty, exactBound, stable]
+  simp [probedStep, Save.proposal, exactBound, empty, stable, same]
+  by_cases m : entry.bestMove = Packing.noMove
+  · by_cases n : old.bestMove = Packing.noMove
+    · have eq : Packing.withBestMoveOf entry old = entry := by
+        simp [Packing.withBestMoveOf, n, ← m]
+      cases cas <;> simp [m, n, eq] <;> grind only
+    · have ne : Packing.withBestMoveOf entry old ≠ entry := by
+        intro h
+        exact n ((congrArg EntryData.bestMove h).trans m)
+      cases cas <;> simp [m, n, ne] <;> grind only
+  · cases cas <;> simp [m] <;> grind only
+
+def ProbedRequest : Prop :=
+  ∀ cas seq p o entry old req,
+    requested (probedStep cas seq p o entry old).ops = some req →
+    req = ⟨seq,p,o,entry⟩ ∧ seq &&& 1 = 0 ∧
+      ∀ stored, Save.proposal (p,o) stored entry old = some entry
+
+theorem probed_request : ProbedRequest := by
+  intro cas seq p o entry old req issued
+  rw [probed_step] at issued
+  split at issued
+  · rename_i guard
+    refine ⟨(Option.some.inj issued).symm, guard.1, ?_⟩
+    rintro ⟨sp,so⟩
+    by_cases same : p = sp ∧ o = so
+    · obtain ⟨rfl,rfl⟩ := same
+      exact guard.2
+    · have diff : sameBoardBits p o sp so = false :=
+        Bool.eq_false_iff.mpr (mt (sameBoardBits_exact ..).mp same)
+      simp [Save.proposal, diff]
+  · contradiction
+
+def ProbedPublication : Prop :=
+  ∀ (event : Nat → Nat) (endian : Bool) (payload : Nat → SeqLock.Payload)
+    (seen now : Nat) (p o : Word) (entry : EntryData) (req : Request) (call : WriterTrace.Call Nat),
+    seen ≤ now → now < seen + SeqLock.modulus →
+    publishRound event endian (SeqLock.seqWord now)
+      (probedStep (decide (SeqLock.seqWord now = SeqLock.seqWord seen))
+        (SeqLock.seqWord seen) p o entry (Packing.unpack endian (payload seen).metadata)) =
+      some (req, call) →
+    seen = now ∧ call.expected = SeqLock.seqWord now ∧
+      call.payload = ⟨p, o, Packing.pack endian entry⟩ ∧
+      Save.proposal (p,o) ((payload now).player, (payload now).opponent) entry
+        (Packing.unpack endian (payload now).metadata) = some entry
+
+theorem probed_publication : ProbedPublication := by
+  intro event endian payload seen now p o entry req call ordered noWrap hit
+  unfold publishRound at hit
+  generalize issued : requested _ = candidate at hit
+  cases candidate with
+  | none => contradiction
+  | some candidate =>
+    obtain ⟨rfl, _, proposal⟩ := probed_request _ _ _ _ _ _ _ issued
+    by_cases fresh : SeqLock.seqWord now = SeqLock.seqWord seen
+    · obtain rfl := SeqLock.seqWord_local_injective seen now ordered noWrap fresh.symm
+      simp [published] at hit
+      obtain ⟨_,rfl,rfl⟩ := hit
+      exact ⟨rfl, rfl, rfl, proposal _⟩
+    · simp [fresh, writeStable, publication] at hit
+
+def ProbedContract : Prop := ProbedStep ∧ ProbedRequest ∧ ProbedPublication
+
+theorem probedContract_proven : ProbedContract :=
+  ⟨probed_step, probed_request, probed_publication⟩
+
 theorem save_publication {board : PvsBoardTree.Position}
     {event endian entry obs req call}
     (hit : publishRound event endian obs.current

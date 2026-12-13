@@ -171,18 +171,18 @@ def probe_receivers(dump, repo, fields):
         "_14 = copy (_15.1: &transposition_table::TTEntry);", "_28 = Option::<&TTEntry>::None;",
         "_31 = std::ops::Range::<u32> { start: const 0_u32, end: const transposition_table::TranspositionTable::PROBE_RETRIES };"],
         "probe receiver setup")
-    checked(body[10].end == "_30 = <std::ops::Range<u32> as IntoIterator>::into_iter(move _31) -> [return: bb11, unwind: bb65];",
+    checked(body[10].end == "_30 = <std::ops::Range<u32> as IntoIterator>::into_iter(move _31) -> [return: bb11, unwind: bb66];",
             "probe retry range")
     refs = [stmt for i, block in body.items() if i != 10 for stmt in block.statements
             if re.match(r"_(?:13|14|15) =", stmt)]
     checked(not refs, "mutable slot aliases in probe")
     loads = [(i, block) for i, block in body.items() if "TTEntry::try_load_snapshot(" in block.end]
     checked([i for i, _ in loads] == [17, 30], "probe snapshot call sites")
-    checked(body[17].statements == ["_40 = const false;", "_41 = Option::<TTEntryData>::None;", "_44 = &(*_13);"]
-            and body[17].end == "_43 = TTEntry::try_load_snapshot(move _44) -> [return: bb19, unwind: bb65];",
+    checked(body[17].statements == ["_40 = const false;", "_41 = Option::<TTSlot<'_>>::None;", "_44 = &(*_13);"]
+            and body[17].end == "_43 = TTEntry::try_load_snapshot(move _44) -> [return: bb19, unwind: bb66];",
             "first probe read")
-    checked(body[30].statements == ["_70 = &(*_14);"]
-            and body[30].end == "_69 = TTEntry::try_load_snapshot(move _70) -> [return: bb31, unwind: bb65];",
+    checked(body[30].statements == ["_77 = &(*_14);"]
+            and body[30].end == "_76 = TTEntry::try_load_snapshot(move _77) -> [return: bb31, unwind: bb66];",
             "second probe read")
     for i, statements, end in [
         (19, ["PlaceMention(_43);", "_45 = discriminant(_43);"], "switchInt(move _45) -> [0: bb22, 1: bb21, otherwise: bb20];"),
@@ -191,16 +191,23 @@ def probe_receivers(dump, repo, fields):
         (22, ["_40 = const true;"], "goto -> bb30;"),
         (23, [f"_{46+i} = copy (((_43 as Some).0: (u64, u64, u64, transposition_table::TTEntryData)).{i}: {ty});"
               for i, ty in enumerate(["u64", "u64", "u64", "transposition_table::TTEntryData"])] + ["_52 = &_49;"],
-         "_51 = TTEntryData::is_occupied(move _52) -> [return: bb24, unwind: bb65];"),
+         "_51 = TTEntryData::is_occupied(move _52) -> [return: bb24, unwind: bb66];"),
         (24, [], "switchInt(move _51) -> [0: bb26, otherwise: bb25];"),
-        (25, ["_58 = copy _46;", "_59 = copy _47;", "_60 = copy _7;", "_61 = copy _10;"],
-         "_57 = same_board_bits(move _58, move _59, move _60, move _61) -> [return: bb27, unwind: bb65];"),
-        (26, ["_55 = &(*_13);", "_54 = TTSlot::<'_>(move _55);", "_0 = TTProbeResult::<'_>::Miss { slot: move _54 };"], "goto -> bb62;"),
-        (27, [], "switchInt(move _57) -> [0: bb29, otherwise: bb28];"),
-        (28, ["_63 = copy _49;", "_65 = &(*_13);", "_64 = TTSlot::<'_>(move _65);",
-              "_0 = TTProbeResult::<'_>::Hit { data: move _63, slot: move _64 };"], "goto -> bb62;"),
-        (29, ["_67 = copy _49;", "_66 = Option::<TTEntryData>::Some(move _67);", "_41 = move _66;"], "goto -> bb30;"),
-        (62, [], "goto -> bb63;"), (63, [], "goto -> bb64;"), (64, [], "return;"),
+        (25, ["_60 = copy _46;", "_61 = copy _47;", "_62 = copy _7;", "_63 = copy _10;"],
+         "_59 = same_board_bits(move _60, move _61, move _62, move _63) -> [return: bb27, unwind: bb66];"),
+        (26, ["_55 = &(*_13);", "_56 = copy _48;", "_57 = copy _49;",
+              "_54 = TTSlot::<'_>(move _55, move _56, move _57);",
+              "_0 = TTProbeResult::<'_>::Miss { slot: move _54 };"], "goto -> bb63;"),
+        (27, [], "switchInt(move _59) -> [0: bb29, otherwise: bb28];"),
+        (28, ["_65 = copy _49;", "_67 = &(*_13);", "_68 = copy _48;", "_69 = copy _49;",
+              "_66 = TTSlot::<'_>(move _67, move _68, move _69);",
+              "_0 = TTProbeResult::<'_>::Hit { data: move _65, slot: move _66 };"], "goto -> bb63;"),
+        (29, ["_72 = &(*_13);", "_73 = copy _48;", "_74 = copy _49;",
+              "_71 = TTSlot::<'_>(move _72, move _73, move _74);",
+              "_70 = Option::<TTSlot<'_>>::Some(move _71);", "_41 = move _70;"], "goto -> bb30;"),
+        (63, [], "goto -> bb64;"),
+        (64, [], "goto -> bb65;"),
+        (65, [], "return;"),
     ]:
         checked(body[i] == Block(statements, end, False), f"probe second-slot selection bb{i}")
     stop = (10, pair.groups())

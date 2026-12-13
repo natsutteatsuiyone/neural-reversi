@@ -7,6 +7,7 @@ from tlc_runner import SuiteSpec, run_suite_cli
 MODEL_DIR = Path(__file__).resolve().parent
 
 MUTANTS = {
+    "reuse_stale_decision": "SaveRespectsPolicy",
     "skip_seq2_check": "NoTornRead",
     "accept_odd_seq": "NoTornRead",
     "publish_before_payload": "NoTornRead",
