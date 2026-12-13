@@ -1,6 +1,7 @@
 module
 public import NeuralReversi.PvsBoardTree
 public import NeuralReversi.PrincipalVariation.Buffer
+public import NeuralReversi.TranspositionTable.Packing
 
 @[expose] public section
 
@@ -129,52 +130,100 @@ theorem replayContract_proven : ReplayContract := by
   intro mc fc board line after
   exact ⟨⟨replay_sound mc fc board line after, replay_complete⟩, line_stats⟩
 
-/-- One lookup observation per remaining buffer slot. A miss or an illegal
-    TT move ends the line. Forced passes between placements consume no slot. -/
-def followTT (mc : X86Config) (fc : FlipConfig) (board : Position) :
-    List (Option Square) → List Square
-  | some sq :: rest =>
-    if h : (Board.getMoves mc board.val).getLsbD sq.val = true then
-      let next := (play mc fc board ⟨sq, h⟩).val
-      sq :: (if hasLegalMoves mc next.val then followTT mc fc next rest
-             else if hasLegalMoves mc (pass next).val then followTT mc fc (pass next) rest
-             else [])
-    else []
+open TranspositionTable (EntryData Selectivity isEndgame selectivityRank)
+
+/-- The first observation is the resolving snapshot, subsequent ones are fresh
+    probes. Both callers have already checked depth, selectivity and phase for
+    the first observation and supply its score as the initial expectation. -/
+def ttMove (board : Position) (sel : Selectivity) (expected : Int) (e : EntryData) : Option Square :=
+  if isEndgame e ∧ e.bound = 3 ∧ (emptyCount board.val).toNat ≤ e.depth.toNat ∧
+      sel.val ≤ selectivityRank e.selectivity ∧ e.score.toInt = expected then
+    TranspositionTable.Packing.decodeBestMove e.bestMove
+  else none
+
+def followTT (mc : X86Config) (fc : FlipConfig) (sel : Selectivity) (board : Position)
+    (expected : Int) : List (Option EntryData) → List Square
+  | some e :: rest =>
+    match ttMove board sel expected e with
+    | none => []
+    | some sq =>
+      if h : (Board.getMoves mc board.val).getLsbD sq.val = true then
+        let next := (play mc fc board ⟨sq, h⟩).val
+        sq :: (if hasLegalMoves mc next.val then followTT mc fc sel next (-e.score.toInt) rest
+               else if hasLegalMoves mc (pass next).val then followTT mc fc sel (pass next) e.score.toInt rest
+               else [])
+      else []
   | _ => []
 
+/-- Each reported move has an exact witness at the expected score. Passing
+    returns the turn to the mover, preserving the sign for the next witness. -/
+inductive Consistent (mc : X86Config) (fc : FlipConfig) (sel : Selectivity) :
+    Position → Int → List (Option EntryData) → List Square → Prop where
+  | done : Consistent mc fc sel board score replies []
+  | step {board : Position} {e : EntryData} (move : GeneratedSquare mc board.val)
+      (hit : e.flags.getLsbD 0 = true ∧ e.bound = 3 ∧
+        (emptyCount board.val).toNat ≤ e.depth.toNat ∧ sel.val ≤ min e.selectivity.toNat 5 ∧
+        e.score.toInt = score ∧ TranspositionTable.Packing.decodeBestMove e.bestMove = some move.val)
+      (tail : let next := (play mc fc board move).val
+              Consistent mc fc sel (playable mc next) (if hasLegalMoves mc next.val then -score else score)
+                rest line) :
+      Consistent mc fc sel board score (some e :: rest) (move.val :: line)
+
 def TTLineContract : Prop :=
-  ∀ mc fc board replies,
-    let line := followTT mc fc board replies
-    line.length ≤ replies.length ∧ ∃ after, Legal mc fc board line after
+  ∀ mc fc sel board score replies,
+    let line := followTT mc fc sel board score replies
+    line.length ≤ replies.length ∧ (∃ after, Legal mc fc board line after) ∧
+      Consistent mc fc sel board score replies line
 
 theorem ttLineContract_proven : TTLineContract := by
-  intro mc fc board replies
-  induction replies generalizing board with
-  | nil => exact ⟨Nat.le_refl 0, _, .empty⟩
+  intro mc fc sel board score replies
+  induction replies generalizing board score with
+  | nil => exact ⟨Nat.le_refl 0, ⟨_, .empty⟩, .done⟩
   | cons reply rest ih =>
     cases reply with
-    | none => exact ⟨Nat.zero_le _, _, .empty⟩
-    | some sq =>
+    | none => exact ⟨Nat.zero_le _, ⟨_, .empty⟩, .done⟩
+    | some e =>
       simp only [followTT]
       split
-      next h =>
-        let move : GeneratedSquare mc board.val := ⟨sq, h⟩
-        let next := (play mc fc board move).val
+      · exact ⟨Nat.zero_le _, ⟨_, .empty⟩, .done⟩
+      next sq accepted =>
         split
-        · obtain ⟨bound, after, legal⟩ := ih next
-          exact ⟨Nat.succ_le_succ bound, after, .move move legal⟩
-        next immobile =>
-          split
-          next mobile =>
-            obtain ⟨bound, after, legal⟩ := ih (pass next)
-            refine ⟨Nat.succ_le_succ bound, ?_⟩
-            cases line : followTT mc fc (pass next) rest with
-            | nil => exact ⟨next, .move move .empty⟩
-            | cons first later =>
-              rw [line] at legal
-              exact ⟨after, .move move (.forcedPass (Bool.eq_false_iff.mpr immobile) mobile legal)⟩
-          next => exact ⟨Nat.succ_le_succ (Nat.zero_le _), next, .move move .empty⟩
-      next => exact ⟨Nat.zero_le _, _, .empty⟩
+        next h =>
+          let move : GeneratedSquare mc board.val := ⟨sq, h⟩
+          let next := (play mc fc board move).val
+          unfold ttMove at accepted
+          split at accepted
+          case isFalse => contradiction
+          next ok =>
+            rw [isEndgame, (TranspositionTable.byte_masks e.flags).1,
+              TranspositionTable.selectivityRank_eq_min] at ok
+            obtain ⟨phase, exactBound, depth, rank, rfl⟩ := ok
+            refine ⟨?_, ?_, .step move ⟨phase, exactBound, depth, rank, rfl, accepted⟩ ?_⟩
+            · split
+              · exact Nat.succ_le_succ (ih next (-e.score.toInt)).1
+              · split
+                · exact Nat.succ_le_succ (ih (pass next) e.score.toInt).1
+                · exact Nat.succ_le_succ (Nat.zero_le _)
+            · split
+              · obtain ⟨after, legal⟩ := (ih next (-e.score.toInt)).2.1
+                exact ⟨after, .move move legal⟩
+              next immobile =>
+                split
+                next mobile =>
+                  obtain ⟨after, legal⟩ := (ih (pass next) e.score.toInt).2.1
+                  cases line : followTT mc fc sel (pass next) e.score.toInt rest with
+                  | nil => exact ⟨next, .move move .empty⟩
+                  | cons first later =>
+                    rw [line] at legal
+                    exact ⟨after, .move move (.forcedPass (Bool.eq_false_iff.mpr immobile) mobile legal)⟩
+                next => exact ⟨next, .move move .empty⟩
+            · simp only [playable, move]
+              split
+              · exact (ih next (-e.score.toInt)).2.2
+              · split
+                · exact (ih (pass next) e.score.toInt).2.2
+                · exact .done
+        next => exact ⟨Nat.zero_le _, ⟨_, .empty⟩, .done⟩
 
 def InstallContract : Prop :=
   ∀ (mc : X86Config) (fc : FlipConfig) (board after : Position)

@@ -102,7 +102,6 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     let tt_key = board.hash();
     ctx.tt.prefetch(tt_key);
 
-    // Move generation
     let mut move_list = if NT::ROOT_NODE {
         ctx.root_moves.reset_scores_from_pv_idx();
         let moves = board.legal_moves() & ctx.root_moves.moves_bb_from_pv_idx();
@@ -143,7 +142,6 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         }
     }
 
-    // Transposition table probe
     let tt_probe_result = ctx.tt.probe(board, tt_key);
     ctx.stats.increment_tt_probe();
     let tt_move = tt_probe_result.best_move();
@@ -160,8 +158,6 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     let mut etc_hints = EtcHints::empty();
     let events_before = ctx.selective_events;
 
-    // NonPV cutoffs (and exact TT hits on non-root parallel endgame PV nodes,
-    // reconstructing the PV line from TT without re-searching the subtree).
     if NT::PV_NODE {
         if SS::IS_ENDGAME
             && !NT::ROOT_NODE
@@ -175,7 +171,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
             if tt_data.selectivity() != Selectivity::None {
                 ctx.mark_selective_event();
             }
-            populate_pv_from_tt(ctx, board, ctx.ply());
+            populate_pv_from_tt(ctx, board, ctx.ply(), tt_data);
             ctx.stats.increment_tt_hit();
             return tt_data.score();
         }
@@ -204,7 +200,6 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
             }
         }
 
-        // Enhanced Transposition Cutoff
         if frame.depth >= SS::MIN_ETC_DEPTH {
             ctx.stats.increment_etc_attempt();
             match enhanced_transposition_cutoff::<SS>(
@@ -247,17 +242,17 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         frame.depth -= 1;
     }
 
+    // Midgame ProbCut and correction history are calibrated for the main network.
+    let probcut_enabled = !NT::ROOT_NODE
+        && ctx.selectivity.is_enabled()
+        && frame.depth >= SS::MIN_PROBCUT_DEPTH
+        && (SS::IS_ENDGAME || ctx.eval_mode.uses_main_network(ctx.ply()));
     // The correction history is updated against `raw_eval` corrected with the
     // table at update time: descendants may have moved the same entry.
-    let raw_eval = (!SS::IS_ENDGAME
-        && !NT::ROOT_NODE
-        && ctx.selectivity.is_enabled()
-        && frame.depth >= SS::MIN_PROBCUT_DEPTH)
-        .then(|| {
-            debug_assert!(ctx.eval_mode.uses_main_network(ctx.ply()));
-            ctx.eval
-                .evaluate_main(ctx.pattern_feature(), ctx.ply(), board.hash())
-        });
+    let raw_eval = (!SS::IS_ENDGAME && probcut_enabled).then(|| {
+        ctx.eval
+            .evaluate_main(ctx.pattern_feature(), ctx.ply(), board.hash())
+    });
     let static_eval = raw_eval.map(|eval| ctx.correct_eval(board, eval));
 
     let orig_move_count = move_list.count() as u32;
@@ -277,8 +272,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         tt_move = etc_hints.prior_cut_move;
     }
 
-    // ProbCut
-    if !NT::PV_NODE && ctx.selectivity.is_enabled() && frame.depth >= SS::MIN_PROBCUT_DEPTH {
+    if !NT::PV_NODE && probcut_enabled {
         ctx.stats.increment_probcut_attempt();
         if let Some(score) = SS::try_probcut(
             ctx,
@@ -469,7 +463,7 @@ impl NodeBest {
 enum EarlyExit {
     /// The search was stopped; the score is meaningless.
     Stopped,
-    /// A TT entry cuts an ancestor and the search is unwinding to it.
+    /// A TT entry cuts an ancestor or a PV sibling speculation was cancelled.
     AncestorUnwind,
     /// Another thread stored a result that cuts this node.
     ParentCutoff(Score),
@@ -1192,6 +1186,25 @@ mod tests {
     use crate::probcut::Selectivity;
     use crate::search::node_type::{NonPV, PV};
     use crate::search::strategy::MidGameStrategy;
+
+    #[test]
+    fn small_network_midgame_skips_main_network_probcut() {
+        use crate::engine::Engine;
+        use crate::eval::EvalMode;
+        use crate::level::Level;
+        use crate::search::SearchRunOptions;
+
+        let board = Board::from_bitboards(0x804f_2b22_6314_1e1a, 0x3f10_9418_1c2a_4120);
+        let engine = Engine::from_eval(Eval::shared_for_tests(), 4, Some(1));
+        let options =
+            SearchRunOptions::with_level(Level::preset(5)).with_eval_mode(EvalMode::Small);
+        let result = engine.search(engine.open(), &board, &options);
+
+        assert_eq!(result.depth(), 5);
+        assert_eq!(result.selectivity(), Selectivity::Mid);
+        #[cfg(feature = "search-stats")]
+        assert_eq!(result.counters().probcut_attempts, 0);
+    }
 
     #[test]
     fn enhanced_cutoff_stores_the_first_child_bound_that_beats_alpha() {

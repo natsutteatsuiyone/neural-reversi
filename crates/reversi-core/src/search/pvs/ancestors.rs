@@ -156,8 +156,6 @@ impl AncestorStack {
         self.next_check_nodes = n_nodes + ANCESTOR_CHECK_INTERVAL;
     }
 
-    /// Returns `true` when `n_nodes` has reached the next periodic check
-    /// threshold.
     #[inline(always)]
     pub(in crate::search) fn is_check_due(&self, n_nodes: u64) -> bool {
         n_nodes >= self.next_check_nodes

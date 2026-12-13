@@ -17,7 +17,7 @@ use crate::search::endgame;
 use crate::search::node_type::{NodeType, NonPV, PV};
 use crate::search::strategy::SearchStrategy;
 use crate::search::threading::{Claim, FreshClaim, Thread};
-use crate::transposition_table::{Bound, TranspositionTable};
+use crate::transposition_table::{Bound, TTEntryData, TranspositionTable};
 
 use super::ancestors::AncestorStack;
 use super::{EarlyExit, NodeBest, NodeFrame, check_child_exit};
@@ -57,8 +57,6 @@ const LEAF_WAIT_LIMIT: Duration = Duration::from_micros(10);
 /// critical-path subtrees finish quickly without stalling siblings.
 const PV_SINGLE_ELDEST_MAX_DEPTH: Depth = 26;
 
-/// Depth up to which PV nodes allocate half the pool to the first child before
-/// speculating on siblings; deeper roots allocate three-quarters.
 const PV_HALF_ELDEST_MAX_DEPTH: Depth = 30;
 
 /// Cold target metadata for an active PV sibling speculation.
@@ -86,7 +84,6 @@ pub(in crate::search) struct AbdadaState {
     /// `defer_depth`, so the joining thread splits work against the first
     /// searcher instead of replaying the same move order.
     defer_first_once: bool,
-    /// Cold target metadata for an active abortable PV sibling speculation.
     speculation: Option<SpeculationTarget>,
 }
 
@@ -275,20 +272,22 @@ pub(super) fn parent_tt_cutoff<NT: NodeType>(
     }
 }
 
-/// Populates the PV table of `ctx` at `ply` by following TT best moves from `start`.
+/// Follows the score-consistent prefix from the TT snapshot that resolved the node.
 #[cold]
 #[inline(never)]
-pub(super) fn populate_pv_from_tt(ctx: &mut SearchContext, start: &Board, ply: usize) {
+pub(super) fn populate_pv_from_tt(
+    ctx: &mut SearchContext,
+    start: &Board,
+    ply: usize,
+    mut tt_data: TTEntryData,
+) {
     if ply >= crate::constants::MAX_PLY {
         return;
     }
     let mut pv = [None; crate::constants::MAX_PLY];
     let mut board = *start;
     let mut len = 0usize;
-    while len < crate::constants::MAX_PLY - 1 {
-        let Some(tt_data) = ctx.tt.lookup(&board, board.hash()) else {
-            break;
-        };
+    while len < crate::constants::MAX_PLY - 1 && tt_data.bound() == Bound::Exact {
         let Some(sq) = tt_data.best_move() else {
             break;
         };
@@ -298,14 +297,26 @@ pub(super) fn populate_pv_from_tt(ctx: &mut SearchContext, start: &Board, ply: u
         pv[len] = Some(sq);
         len += 1;
         board = board.make_move(sq);
-        if !board.has_legal_moves() {
-            let switched = board.switch_players();
-            if switched.has_legal_moves() {
-                board = switched;
-            } else {
+        let expected = if board.has_legal_moves() {
+            -tt_data.score()
+        } else {
+            board = board.switch_players();
+            if !board.has_legal_moves() {
                 break;
             }
+            tt_data.score()
+        };
+        let Some(next) = ctx.tt.lookup(&board, board.hash()) else {
+            break;
+        };
+        if !next.is_endgame()
+            || next.depth() < board.empty_count()
+            || next.selectivity() < ctx.selectivity
+            || next.score() != expected
+        {
+            break;
         }
+        tt_data = next;
     }
     ctx.set_pv_at(ply, &pv);
 }
@@ -692,7 +703,7 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
                 if tt_data.selectivity() != Selectivity::None {
                     ctx.mark_selective_event();
                 }
-                populate_pv_from_tt(ctx, &next, ctx.ply() + 1);
+                populate_pv_from_tt(ctx, &next, ctx.ply() + 1, tt_data);
                 ctx.increment_nodes();
                 ctx.stats.increment_tt_hit();
                 return Ok(child_score);
@@ -768,7 +779,6 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
     Ok(score)
 }
 
-/// Searches the moves the node deferred, least contended first.
 pub(super) fn search_deferred_moves<NT: NodeType, SS: SearchStrategy>(
     ctx: &mut SearchContext,
     frame: NodeFrame<'_>,
@@ -906,6 +916,67 @@ mod tests {
         assert!(ctx.abdada.speculation.is_none());
         assert!(!ctx.abdada.ancestors.is_unwinding());
         assert!(!ctx.abdada.take_defer_first_once());
+    }
+
+    #[test]
+    fn exact_tt_pv_stops_at_incompatible_entries_and_preserves_passes() {
+        use crate::square::Square::{C1, F2, G6};
+
+        let board = Board::from_bitboards(0x3fdd_87b1_b3cd_c361, 0xc022_384e_4c32_1c9a);
+        let passed = board.make_move(G6);
+        assert!(!passed.has_legal_moves());
+        let next = passed.switch_players();
+        let last = next.make_move(C1);
+        let score = exact_endgame_score(board);
+        assert_eq!(score, exact_endgame_score(next));
+        assert_eq!(-score, exact_endgame_score(last));
+
+        let pool = ThreadPool::new(2);
+        let eval = Eval::shared_for_tests();
+        for (endgame, bound, depth, sel, value, valid) in [
+            (true, Bound::Exact, 2, Selectivity::None, score, true),
+            (false, Bound::Exact, 2, Selectivity::None, score, false),
+            (true, Bound::Lower, 2, Selectivity::None, score, false),
+            (true, Bound::Exact, 1, Selectivity::None, score, false),
+            (true, Bound::Exact, 2, Selectivity::Level4, score, false),
+            (true, Bound::Exact, 2, Selectivity::None, -score, false),
+        ] {
+            let tt = TranspositionTable::new(1);
+            for (pos, sq, v, b, d, s, end) in [
+                (board, G6, score, Bound::Exact, 3, Selectivity::None, true),
+                (next, C1, value, bound, depth, sel, endgame),
+                (last, F2, -score, Bound::Exact, 1, Selectivity::None, true),
+            ] {
+                tt.store(
+                    tt.probe(&pos, pos.hash()).slot(),
+                    &pos,
+                    v,
+                    b,
+                    d,
+                    Some(sq),
+                    s,
+                    end,
+                    true,
+                );
+            }
+            let roots = RootMoves::new(&board);
+            let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
+            let actual = super::super::search::<PV, EndGameStrategy>(
+                &mut ctx,
+                &board,
+                3,
+                -Score::INF,
+                Score::INF,
+                pool.main(),
+                false,
+            );
+            assert_eq!(actual, score);
+            if valid {
+                assert_eq!(&ctx.pv()[..4], &[Some(G6), Some(C1), Some(F2), None]);
+            } else {
+                assert_eq!(&ctx.pv()[..2], &[Some(G6), None]);
+            }
+        }
     }
 
     #[test]
