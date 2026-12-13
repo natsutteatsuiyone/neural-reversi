@@ -11,7 +11,7 @@
 
 use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, handle_alloc_error};
 use std::fmt;
-use std::mem;
+use std::mem::{self, MaybeUninit};
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 
@@ -26,6 +26,8 @@ use crate::util::large_pages;
 /// value of `Self`.
 pub(crate) unsafe trait Zeroable {}
 
+// SAFETY: all-zero bytes represent 0 for integer primitives.
+unsafe impl Zeroable for i8 {}
 // SAFETY: all-zero bytes represent 0 for integer primitives.
 unsafe impl Zeroable for i16 {}
 // SAFETY: all-zero bytes represent 0 for integer primitives.
@@ -149,7 +151,7 @@ impl<T> AlignedBuffer<T> {
 
     /// Creates a buffer of `len` zeroed elements.
     ///
-    /// Unlike [`AlignedBuffer::from_elem`] this does not write the elements;
+    /// Unlike [`AlignedBuffer::from_iter`] this does not write the elements;
     /// the allocation itself is zeroed.
     pub fn zeroed(len: usize) -> Self
     where
@@ -161,14 +163,6 @@ impl<T> AlignedBuffer<T> {
             len,
             large_pages,
         }
-    }
-
-    /// Creates a buffer of `len` elements, each a clone of `value`.
-    pub fn from_elem(value: T, len: usize) -> Self
-    where
-        T: Clone,
-    {
-        Self::from_iter(std::iter::repeat_n(value, len))
     }
 
     /// Creates a buffer from an iterator of known length.
@@ -225,6 +219,36 @@ impl<T> AlignedBuffer<T> {
     #[inline(always)]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         self
+    }
+}
+
+impl<T> AlignedBuffer<MaybeUninit<T>> {
+    /// Creates a buffer of `len` uninitialized elements without zeroing the
+    /// global-allocator backing.
+    pub fn uninit(len: usize) -> Self {
+        let (ptr, large_pages) = Self::alloc_raw(len, false);
+        AlignedBuffer {
+            ptr,
+            len,
+            large_pages,
+        }
+    }
+
+    /// Converts to [`AlignedBuffer<T>`] assuming every element is initialized.
+    ///
+    /// # Safety
+    ///
+    /// All `self.len()` elements must have been initialized before calling this.
+    pub unsafe fn assume_init(self) -> AlignedBuffer<T> {
+        let ptr = self.ptr.cast::<T>();
+        let len = self.len;
+        let large_pages = self.large_pages;
+        mem::forget(self);
+        AlignedBuffer {
+            ptr,
+            len,
+            large_pages,
+        }
     }
 }
 
@@ -322,10 +346,10 @@ mod tests {
 
     #[test]
     fn base_pointer_is_aligned() {
-        let v = AlignedBuffer::<i16>::from_elem(0, 257);
+        let v = AlignedBuffer::<i16>::zeroed(257);
         assert_eq!(v.as_ptr() as usize % CACHE_LINE_SIZE, 0);
 
-        let v8 = AlignedBuffer::<i8>::from_elem(0, 1);
+        let v8 = AlignedBuffer::<i8>::zeroed(1);
         assert_eq!(v8.as_ptr() as usize % CACHE_LINE_SIZE, 0);
     }
 
@@ -340,7 +364,7 @@ mod tests {
 
     #[test]
     fn clone_is_independent() {
-        let mut a = AlignedBuffer::<i32>::from_elem(1, 16);
+        let mut a = AlignedBuffer::<i32>::from_iter(std::iter::repeat_n(1, 16));
         let b = a.clone();
         a[0] = 999;
         assert_eq!(b[0], 1);
@@ -349,7 +373,7 @@ mod tests {
 
     #[test]
     fn empty_buffer_is_safe() {
-        let v = AlignedBuffer::<i64>::from_elem(0, 0);
+        let v = AlignedBuffer::<i64>::from_iter(std::iter::empty());
         assert_eq!(v.len(), 0);
         assert_eq!(v.as_slice(), &[] as &[i64]);
         assert_eq!(v.as_ptr() as usize % CACHE_LINE_SIZE, 0);
@@ -360,6 +384,24 @@ mod tests {
         let v = AlignedBuffer::<[u16; 3]>::zeroed(23);
         assert_eq!(v.as_slice(), &[[0; 3]; 23]);
         assert_eq!(v.as_ptr().addr() % CACHE_LINE_SIZE, 0);
+
+        let bytes = AlignedBuffer::<i8>::zeroed(128);
+        assert_eq!(bytes.as_slice(), &[0i8; 128]);
+        assert_eq!(bytes.as_ptr().addr() % CACHE_LINE_SIZE, 0);
+    }
+
+    #[test]
+    fn uninit_buffer_initializes_and_preserves_alignment() {
+        let mut buf = AlignedBuffer::<MaybeUninit<u32>>::uninit(17);
+        assert_eq!(buf.as_ptr().addr() % CACHE_LINE_SIZE, 0);
+        for (i, slot) in buf.iter_mut().enumerate() {
+            slot.write(i as u32 * 3);
+        }
+        // SAFETY: every slot in `0..17` was written above.
+        let init = unsafe { buf.assume_init() };
+        assert_eq!(init.as_ptr().addr() % CACHE_LINE_SIZE, 0);
+        let expected: Vec<u32> = (0..17).map(|i| i * 3).collect();
+        assert_eq!(init.as_slice(), expected.as_slice());
     }
 
     #[test]
@@ -383,7 +425,7 @@ mod tests {
 
     #[test]
     fn debug_formats_as_slice() {
-        let v = AlignedBuffer::<i32>::from_elem(7, 2);
+        let v = AlignedBuffer::<i32>::from_iter([7, 7]);
         assert_eq!(format!("{v:?}"), "[7, 7]");
     }
 

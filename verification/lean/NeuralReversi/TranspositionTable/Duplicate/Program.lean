@@ -21,7 +21,7 @@ def zeroEntries (before : Bytes) (dest len : Nat) : Bytes :=
   fun addr => if dest ≤ addr ∧ addr < dest + len*32 then 0 else before addr
 
 def copyEntries (before : Bytes) (source dest len : Nat) : Bytes :=
-  copy (zeroEntries before dest len) source dest (len*32)
+  copy before source dest (len*32)
 
 def exclusiveStores : List (SeqLock.Location × SeqLock.Word) :=
   [(.sequence,0), (.payload .player,0), (.payload .opponent,0), (.payload .metadata,0)]

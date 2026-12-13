@@ -287,7 +287,7 @@ impl CompactD4PairTable {
             reader.read_rice_i8(&mut phased_weights)?;
 
             let mut weights =
-                AlignedBuffer::<i8>::from_elem(0, pair_layout::TOTAL_ROWS * Self::ROW_WIDTH);
+                AlignedBuffer::<i8>::zeroed(pair_layout::TOTAL_ROWS * Self::ROW_WIDTH);
             Self::pack_orbit_weights(
                 &remaps,
                 &shared_weights,
@@ -1259,7 +1259,7 @@ impl OrbitD4SmallTable {
         reader.read_rice_i8(&mut compact)?;
 
         let remaps = D4DigitRemaps::build();
-        let mut weights = AlignedBuffer::<i8>::from_elem(0, small_layout::TOTAL_BYTES);
+        let mut weights = AlignedBuffer::<i8>::zeroed(small_layout::TOTAL_BYTES);
         Self::pack_weights(&remaps, &compact, weights.as_mut_slice());
 
         Ok(Self { biases, weights })

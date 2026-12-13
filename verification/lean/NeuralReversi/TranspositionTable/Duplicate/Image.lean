@@ -114,15 +114,7 @@ def Buffers.after (b : Buffers) (prior : Bytes) := copyEntries prior b.source b.
 theorem Buffers.image_eq (b : Buffers) (prior : Bytes) (valid : index < b.clusters*2) :
     image (b.after prior) b.dest index = image prior b.source index := by
   unfold Buffers.after copyEntries
-  rw [copied_image b.bits b.mib b.clusters _ b.source b.dest b.width b.admitted b.sourceAlign b.destAlign
-    b.sourceEnd b.destEnd b.apart valid]
-  funext i
-  simp only [image,zeroEntries]
-  have outside : ¬ (b.dest ≤ slotAddress b.source index i.val ∧
-      slotAddress b.source index i.val < b.dest + b.clusters*2*32) := by
-    have := i.isLt
-    unfold slotAddress
-    rcases b.apart with h | h <;> omega
-  rw [ite_eq_right outside]
+  exact copied_image b.bits b.mib b.clusters prior b.source b.dest b.width b.admitted b.sourceAlign
+    b.destAlign b.sourceEnd b.destEnd b.apart valid
 
 end NeuralReversi.TranspositionTable.Duplicate

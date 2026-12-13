@@ -13,7 +13,7 @@ use crate::util::aligned_buffer::{AlignedBuffer, Zeroable};
 use std::{
     fmt,
     hint::{Locality, prefetch_read},
-    mem,
+    mem::{self, MaybeUninit},
     sync::atomic::{AtomicU8, AtomicU64, Ordering, fence},
 };
 
@@ -703,16 +703,18 @@ impl TranspositionTable {
     /// non-atomically.
     pub unsafe fn duplicate(&self) -> Self {
         let len = self.entries.len();
-        let mut entries = AlignedBuffer::<TTEntry>::zeroed(len);
+        let mut entries = AlignedBuffer::<MaybeUninit<TTEntry>>::uninit(len);
         // SAFETY: the buffers are disjoint and equally sized. The caller orders
-        // writes to the source before or after the copy.
-        unsafe {
+        // writes to the source before or after the copy, and the copy
+        // initializes every slot before `assume_init`.
+        let entries = unsafe {
             std::ptr::copy_nonoverlapping(
                 self.entries.as_ptr(),
-                entries.as_mut_slice().as_mut_ptr(),
+                entries.as_mut_slice().as_mut_ptr().cast::<TTEntry>(),
                 len,
             );
-        }
+            entries.assume_init()
+        };
         TranspositionTable {
             entries,
             cluster_count: self.cluster_count,

@@ -11,11 +11,16 @@ def check_copy(cfg):
     registers = {}
     calls = {
         "AlignedBuffer::<TTEntry>::len": (("entries",), "len"),
-        "AlignedBuffer::<TTEntry>::zeroed": (("len",), "dest"),
+        "AlignedBuffer::<MaybeUninit<TTEntry>>::uninit": (("len",), "dest.uninit"),
         "AlignedBuffer::<TTEntry>::as_ptr": (("entries",), "source.ptr"),
-        "AlignedBuffer::<TTEntry>::as_mut_slice": (("dest",), "dest.slice"),
-        "core::slice::<impl [TTEntry]>::as_mut_ptr": (("dest.slice",), "dest.ptr"),
+        "AlignedBuffer::<MaybeUninit<TTEntry>>::as_mut_slice": (("dest.uninit",), "dest.slice"),
+        "core::slice::<impl [MaybeUninit<TTEntry>]>::as_mut_ptr": (("dest.slice",), "dest.uninit_ptr"),
+        "std::ptr::mut_ptr::<impl *mut MaybeUninit<TTEntry>>::cast::<TTEntry>": (
+            ("dest.uninit_ptr",),
+            "dest.ptr",
+        ),
         "std::ptr::copy_nonoverlapping::<TTEntry>": (("source.ptr", "dest.ptr", "len"), "copied"),
+        "AlignedBuffer::<MaybeUninit<TTEntry>>::assume_init": (("dest.uninit",), "dest"),
         "Atomic::<u8>::load": (("generation", "relaxed"), "observed"),
         "Atomic::<u8>::new": (("observed",), "new.generation"),
     }
@@ -57,7 +62,10 @@ def check_copy(cfg):
             checked(actual == expected, f"duplicate {name} operands")
             operations.append(name)
         elif m := re.fullmatch(r"drop\((_\d+)\) -> \[return: bb(\d+), unwind: bb\d+\];", term):
-            checked(registers[m[1]] == "dest" and registers.get("_0") == "result", "duplicate drop")
+            checked(
+                registers[m[1]] in ("dest", "dest.uninit") and registers.get("_0") == "result",
+                "duplicate drop",
+            )
             pc = m[2]
         else:
             raise ValueError(f"unexpected duplicate terminator {term}")
@@ -155,7 +163,7 @@ def zeroEntries (before : Bytes) (dest len : Nat) : Bytes :=
   fun addr => if dest ≤ addr ∧ addr < dest + len*32 then 0 else before addr
 
 def copyEntries (before : Bytes) (source dest len : Nat) : Bytes :=
-  copy (zeroEntries before dest len) source dest (len*32)
+  copy before source dest (len*32)
 
 def exclusiveStores : List (SeqLock.Location × SeqLock.Word) :=
   [""" + stores + """]
@@ -181,8 +189,8 @@ def check_mutants(dump, repo):
         raise ValueError("accepted incorrect table initialization or copy")
 
     clone = read_cfg(dump, "{impl#7}", "duplicate", "(_1: &TranspositionTable) -> TranspositionTable")
-    rejected(check_copy, mutated(clone, 5, "move _8, move _10", "move _10, move _8"))
-    rejected(check_copy, mutated(clone, 5, "_14 = copy _2", "_14 = const 1_usize"))
+    rejected(check_copy, mutated(clone, 6, "move _8, move _10", "move _10, move _8"))
+    rejected(check_copy, mutated(clone, 6, "_15 = copy _2", "_15 = const 1_usize"))
     new = read_cfg(dump, "{impl#7}", "new", "(_1: usize) -> TranspositionTable")
     rejected(zeroed_return, mutated(new, 7, "success: bb8", "success: bb9"))
     clear = read_cfg(dump, "{impl#7}", "clear", "(_1: &mut TranspositionTable) -> ()")
