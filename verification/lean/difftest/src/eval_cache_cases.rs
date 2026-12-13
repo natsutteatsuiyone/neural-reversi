@@ -35,12 +35,17 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
             pack(key ^ 1, Score::from_raw(7)),
             (((key ^ 1) & KEY_MASK) << 16) | EMPTY_ENTRY,
         ];
-        for mut layout in 0..5usize.pow(4) {
-            let bucket = std::array::from_fn(|_| {
+        let layouts = (0..5usize.pow(4)).map(|mut layout| {
+            std::array::from_fn(|_| {
                 let value = words[layout % words.len()];
                 layout /= words.len();
                 value
-            });
+            })
+        });
+        // The layouts above already include a tag that differs only at bit 0.
+        let tag_misses = (1..KEY_MASK.count_ones())
+            .map(|bit| [pack(key ^ (1_u64 << bit), Score::from_raw(7)); 4]);
+        for bucket in layouts.chain(tag_misses) {
             let [a, b, c, d] = bucket;
             for victim in 0..4 {
                 let (score, way) = select_way(key, &bucket, victim);

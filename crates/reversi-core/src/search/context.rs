@@ -251,9 +251,9 @@ impl<'a> SearchContext<'a> {
     /// Evaluates `board` with the main network, probing the eval cache with
     /// `key`, and applies the search's corrections.
     ///
-    /// `key` must come from [`prefetch_eval_cache`](Self::prefetch_eval_cache)
-    /// for the same board, and the [`update`](Self::update) for the move
-    /// reaching `board` must already have been applied.
+    /// `key` must equal `board.hash()`, as returned by
+    /// [`prefetch_eval_cache`](Self::prefetch_eval_cache). Apply the move with
+    /// [`update`](Self::update) before evaluating the child.
     #[inline(always)]
     pub fn evaluate_main_with_key(&self, board: &Board, key: u64) -> Score {
         let eval = self

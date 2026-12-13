@@ -10,8 +10,7 @@ use crate::util::aligned_buffer::AlignedBuffer;
 
 use self::policy::{EMPTY_ENTRY, WAYS, bucket_count, location, pack, select_way};
 
-/// One cache set. `align(32)` keeps every bucket inside a single 64-byte line,
-/// so a probe of all `WAYS` entries touches exactly one line.
+/// A 32-byte bucket aligned so it cannot straddle a 64-byte cache line.
 #[repr(C, align(32))]
 struct Bucket {
     entries: [AtomicU64; WAYS],
@@ -19,23 +18,23 @@ struct Bucket {
 
 /// A four-way set-associative cache for neural network evaluation results.
 ///
-/// Bit layout of each entry (`AtomicU64`):
-/// - Bits 16-63 (48 bits): Truncated position hash key
-/// - Bits 0-15 (16 bits): Evaluation score as a signed 16-bit integer
+/// Each atomic entry packs the low 48 bits of the key above a signed 16-bit
+/// score. The reserved score `i16::MIN` marks an empty entry.
 ///
-/// The otherwise invalid score `i16::MIN` marks an empty entry.
-///
-/// The bucket index takes the low bits of the key rotated by 16, so a lookup
-/// depends on all 64 key bits as long as the index keeps at least the 16 bits
-/// that the stored 48-bit tag drops.
+/// With at least `2^18` entries, the bucket index covers the remaining 16 key
+/// bits. Smaller caches can return a hit for a different key.
 pub struct EvalCache {
     table: AlignedBuffer<Bucket>,
     mask: u64,
 }
 
 impl EvalCache {
-    /// Creates a new cache with `2^size_log2` entries, rounded up to one bucket
-    /// when `size_log2` is smaller than a bucket.
+    /// Creates a cache of `2^size_log2` entries, rounded up to at least one bucket.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `size_log2 >= usize::BITS` or the table's byte size exceeds
+    /// `isize::MAX`.
     pub fn new(size_log2: u32) -> Self {
         let bucket_count = bucket_count(size_log2);
         let mask = bucket_count as u64 - 1;
@@ -48,18 +47,17 @@ impl EvalCache {
         }
     }
 
-    /// Returns the cached evaluation score for `key`, or [`None`] if not found.
     #[cfg(test)]
     fn probe(&self, key: u64) -> Option<Score> {
         self.probe_for_store(key).0
     }
 
     /// Returns a cached score or evaluates and stores it on a miss.
+    /// Concurrent misses may evaluate the same key more than once.
     ///
     /// # Panics
     ///
-    /// On a miss, panics if the evaluator returns a score outside the inclusive
-    /// range between the score sentinels.
+    /// Panics on a miss if `evaluate` returns a score outside `-Score::INF..=Score::INF`.
     #[inline(always)]
     pub fn get_or_insert_with(&self, key: u64, evaluate: impl FnOnce() -> Score) -> Score {
         let (cached, slot) = self.probe_for_store(key);
@@ -72,26 +70,27 @@ impl EvalCache {
         score
     }
 
-    /// Probes every way and returns the replacement slot on a miss.
+    /// Returns the matching slot on a hit or the replacement slot on a miss.
     #[inline(always)]
     fn probe_for_store(&self, key: u64) -> (Option<Score>, &AtomicU64) {
         let (index, victim_way) = self.location(key);
         // SAFETY: `location()` masks `index` to `0..self.table.len()`.
         let bucket = unsafe { self.table.get_unchecked(index) };
 
-        // All ways share one cache line, so loading them unconditionally is
-        // cheaper than branching per way on a compare that rarely predicts.
-        let entries: [u64; WAYS] = std::array::from_fn(|way| {
-            // SAFETY: `way` is bounded by the array length.
-            unsafe { bucket.entries.get_unchecked(way) }.load(Ordering::Relaxed)
-        });
+        // Read all four ways from one cache line to avoid a branch per way.
+        let entries: [u64; WAYS] = bucket
+            .entries
+            .each_ref()
+            .map(|entry| entry.load(Ordering::Relaxed));
 
         let (score, way) = select_way(key, &entries, victim_way);
-        // SAFETY: `select_way` returns a way below `WAYS`.
+        // SAFETY: Hit and empty masks only contain bits for existing ways.
+        // `location` guarantees the fallback victim is also below `WAYS`.
         (score, unsafe { bucket.entries.get_unchecked(way) })
     }
 
-    /// Prefetches the bucket that `probe(key)` will read into L1.
+    /// Prefetches the bucket for `key` into L1 for
+    /// [`get_or_insert_with`](Self::get_or_insert_with).
     #[inline(always)]
     pub fn prefetch(&self, key: u64) {
         let (index, _) = self.location(key);
@@ -101,13 +100,12 @@ impl EvalCache {
         prefetch_read(addr, Locality::L1);
     }
 
-    /// Calculates the bucket and the way to evict from the position key.
     #[inline(always)]
     fn location(&self, key: u64) -> (usize, usize) {
         location(key, self.mask)
     }
 
-    /// Clears all entries in the cache.
+    /// Clears each slot independently. Concurrent inserts may survive the clear.
     pub fn clear(&self) {
         for bucket in self.table.iter() {
             for entry in &bucket.entries {
@@ -123,9 +121,7 @@ mod tests {
     use super::*;
 
     fn colliding_keys() -> (u64, u64) {
-        // `location()` uses the high bits after `rotate_left(16)`, so these
-        // share a bucket for a 16-entry cache while keeping distinct stored
-        // 48-bit keys.
+        // Same bucket, distinct 48-bit tags.
         (0x1234_0000_0000_0001, 0x1234_0000_0000_0002)
     }
 
@@ -188,26 +184,20 @@ mod tests {
 
     #[test]
     fn production_sizes_distinguish_every_key_bit() {
-        // A lookup depends on the whole key only while the bucket index carries
-        // the key bits that the stored tag drops.
         const MIN_SIZE_LOG2: u32 = WAY_BITS + (u64::BITS - KEY_MASK.count_ones());
         const { assert!(crate::eval::EVAL_CACHE_SIZE_LOG2 >= MIN_SIZE_LOG2) };
 
         let key = 0x1234_5678_9ABC_DEF0;
+        let score = Score::from_raw(100);
 
         for size_log2 in [MIN_SIZE_LOG2, MIN_SIZE_LOG2 + 1] {
             let cache = EvalCache::new(size_log2);
-            let (index, _) = cache.location(key);
-            let fingerprint = key & KEY_MASK;
+            cache.get_or_insert_with(key, || score);
+            assert_eq!(cache.probe(key), Some(score), "size {size_log2}");
 
-            for bit in 0..64 {
+            for bit in 0..u64::BITS {
                 let other = key ^ (1_u64 << bit);
-                let (other_index, _) = cache.location(other);
-                let other_fingerprint = other & KEY_MASK;
-                assert!(
-                    index != other_index || fingerprint != other_fingerprint,
-                    "size {size_log2}, bit {bit}"
-                );
+                assert_eq!(cache.probe(other), None, "size {size_log2}, bit {bit}");
             }
         }
     }
@@ -239,6 +229,37 @@ mod tests {
 
         assert_eq!(cache.probe(old_key), Some(Score::from_raw(11)));
         assert_eq!(cache.probe(new_key), Some(Score::from_raw(22)));
+    }
+
+    #[test]
+    fn insert_evicts_only_the_victim_way_when_bucket_is_full() {
+        for expected_victim in 0..WAYS {
+            let cache = EvalCache::new(0);
+            let initial_keys = [1_u64, 2, 3, 4];
+            for (way, &key) in initial_keys.iter().enumerate() {
+                cache.get_or_insert_with(key, || Score::from_raw((way as i32 + 1) * 10));
+            }
+
+            let new_key = ((expected_victim as u64) << (u64::BITS - WAY_BITS - SCORE_BITS)) | 5;
+            assert_eq!(cache.location(new_key), (0, expected_victim));
+
+            let new_score = Score::from_raw(99);
+            assert_eq!(cache.get_or_insert_with(new_key, || new_score), new_score);
+            assert_eq!(cache.probe(new_key), Some(new_score));
+
+            for (way, &key) in initial_keys.iter().enumerate() {
+                let expected = if way == expected_victim {
+                    None
+                } else {
+                    Some(Score::from_raw((way as i32 + 1) * 10))
+                };
+                assert_eq!(
+                    cache.probe(key),
+                    expected,
+                    "victim {expected_victim}, way {way}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -348,15 +369,13 @@ mod tests {
     #[test]
     fn clear_removes_all_stored_entries_and_resets_backing_slots() {
         let cache = EvalCache::new(4);
-        let keys = [
-            0x0001_0000_0000_0001,
-            0x0002_0000_0000_0002,
-            0x0003_0000_0000_0003,
-        ];
+        let keys: [u64; 16] = std::array::from_fn(|i| ((i as u64) << 48) | i as u64);
 
         for (idx, &key) in keys.iter().enumerate() {
             cache.get_or_insert_with(key, || Score::from_raw((idx as i32 + 1) * 100));
-            assert!(cache.probe(key).is_some(), "precondition key {idx}");
+        }
+        for &key in &keys {
+            assert!(cache.probe(key).is_some(), "precondition key {key:#018x}");
         }
 
         cache.clear();

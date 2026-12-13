@@ -50,7 +50,7 @@ mod endgame_aspiration_cases;
 mod endgame_probcut_cases;
 mod endgame_timing_cases;
 mod eval_cache_cases;
-#[path = "../../../../crates/reversi-core/src/eval/eval_cache/policy.rs"]
+#[path = "../../../../crates/reversi-core/src/eval/cache/policy.rs"]
 mod eval_cache_policy;
 mod fixed_endgame_cases;
 mod lazy_smp_cases;
