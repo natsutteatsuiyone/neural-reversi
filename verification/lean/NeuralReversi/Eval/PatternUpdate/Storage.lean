@@ -162,4 +162,44 @@ theorem perspectiveContract_proven : PerspectiveContract := by
   intro squares side b sq flipped
   cases side <;> exact ⟨rfl, rfl, rfl⟩
 
+def fromBoardWord (allEmpty sp so : Word) : Word :=
+  allEmpty - ((sp + sp) + so)
+
+def pairFromBoardWords (allEmpty sp so : Word) : Word × Word :=
+  let common := allEmpty - (sp + so)
+  (common - sp, common - so)
+
+def FromBoardContract : Prop :=
+  ∀ b (lane : Fin 32), NeuralReversi.Board.wellFormed b →
+    let squares := pattern lane
+    let allEmpty := BitVec.ofInt 16 (3 ^ squares.length - 1)
+    let sp := BitVec.ofInt 16 (flipCode squares b.player)
+    let so := BitVec.ofInt 16 (flipCode squares b.opponent)
+    let expected := wordPair (pairedCode squares b)
+    fromBoardWord allEmpty sp so = expected.1 ∧
+    pairFromBoardWords allEmpty sp so = expected
+
+theorem fromBoardContract_proven : FromBoardContract := by
+  intro b lane wf
+  have wfSwitched : NeuralReversi.Board.wellFormed (NeuralReversi.Board.switchPlayers b) := by
+    unfold NeuralReversi.Board.wellFormed NeuralReversi.Board.switchPlayers at *
+    rw [BitVec.and_comm]
+    exact wf
+  dsimp only
+  unfold pairedCode wordPair fromBoardWord pairFromBoardWords
+  rw [code_from_bitboards (pattern lane) b wf,
+    code_from_bitboards (pattern lane) (NeuralReversi.Board.switchPlayers b) wfSwitched]
+  change (BitVec.ofInt 16 _ - ((BitVec.ofInt 16 _ + BitVec.ofInt 16 _) + BitVec.ofInt 16 _) =
+      BitVec.ofInt 16 _) ∧
+    ((BitVec.ofInt 16 _ - (BitVec.ofInt 16 _ + BitVec.ofInt 16 _) - BitVec.ofInt 16 _,
+      BitVec.ofInt 16 _ - (BitVec.ofInt 16 _ + BitVec.ofInt 16 _) - BitVec.ofInt 16 _) =
+      (BitVec.ofInt 16 _,
+       BitVec.ofInt 16 ((3 ^ (pattern lane).length - 1) -
+         (2 * flipCode (pattern lane) b.opponent + flipCode (pattern lane) b.player))))
+  simp only [← BitVec.ofInt_add, subWord]
+  refine ⟨?_, ?_⟩
+  · apply congrArg (BitVec.ofInt 16)
+    omega
+  · congr 1 <;> apply congrArg (BitVec.ofInt 16) <;> omega
+
 end NeuralReversi.Eval.PatternUpdate

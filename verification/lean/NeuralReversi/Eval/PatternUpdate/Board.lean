@@ -126,4 +126,19 @@ theorem featureBoundsContract_proven : FeatureBoundsContract := by
     exact ⟨h.1, h.2, by omega⟩
   exact ⟨bounds b, bounds (switchPlayers b)⟩
 
+theorem digit_from_bitboards (b : Board) (wf : wellFormed b) (i : Nat) :
+    digit b i = 2 - (2 * flipDigits b.player i + flipDigits b.opponent i) := by
+  have onlyOne := congrArg (fun x : Bits => x.getLsbD i) wf
+  simp only [BitVec.getLsbD_and] at onlyOne
+  unfold digit flipDigits bit
+  cases hp : b.player.getLsbD i <;> cases ho : b.opponent.getLsbD i <;> simp_all
+
+theorem code_from_bitboards (squares : List Nat) (b : Board) (wf : wellFormed b) :
+    code (digit b) squares =
+      (3 ^ squares.length - 1) - (2 * flipCode squares b.player + flipCode squares b.opponent) := by
+  rw [← code_all_twos, flipCode, flipCode, ← code_scale, ← code_add, ← code_sub]
+  apply code_congr
+  intro i _
+  exact digit_from_bitboards b wf i
+
 end NeuralReversi.Eval.PatternUpdate

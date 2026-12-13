@@ -503,14 +503,17 @@ fn build_klein4_canon(flip_h: &[u32], flip_v: &[u32], rev: &[u32], dst: &mut [u1
 ///   the `flipped` half of the same contiguous 512 B (or 256 B) orbit block.
 /// - Klein-4 group (`k = 2`): `entry ^ {0,1,2,3}` addresses `[I, H, V, R]` sub-blocks of the
 ///   same contiguous 512 B orbit block.
+///
+/// SIMD loads use these entries as unchecked offsets. Only `build` may populate the
+/// tables so each orbit ID stays within its group's allocated blocks.
 #[repr(C, align(64))]
 pub(crate) struct D4OrbitCanon {
-    pub(crate) rev_10_edge2x: [u16; POW3_10],
-    pub(crate) transpose_3x3: [u16; TRANSPOSE_3X3_LEN],
-    pub(crate) flip_h_2x4: [u16; POW3_8],
-    pub(crate) rev_8: [u16; POW3_8],
-    pub(crate) klein_2x4: [u16; POW3_8],
-    pub(crate) rev_7: [u16; REV_7_LEN],
+    rev_10_edge2x: [u16; POW3_10],
+    transpose_3x3: [u16; TRANSPOSE_3X3_LEN],
+    flip_h_2x4: [u16; POW3_8],
+    rev_8: [u16; POW3_8],
+    klein_2x4: [u16; POW3_8],
+    rev_7: [u16; REV_7_LEN],
 }
 
 impl D4OrbitCanon {
@@ -550,6 +553,36 @@ impl D4OrbitCanon {
         );
 
         canon
+    }
+
+    #[inline]
+    pub(super) fn rev_10_edge2x(&self) -> &[u16; POW3_10] {
+        &self.rev_10_edge2x
+    }
+
+    #[inline]
+    pub(super) fn transpose_3x3(&self) -> &[u16; TRANSPOSE_3X3_LEN] {
+        &self.transpose_3x3
+    }
+
+    #[inline]
+    pub(super) fn flip_h_2x4(&self) -> &[u16; POW3_8] {
+        &self.flip_h_2x4
+    }
+
+    #[inline]
+    pub(super) fn rev_8(&self) -> &[u16; POW3_8] {
+        &self.rev_8
+    }
+
+    #[inline]
+    pub(super) fn klein_2x4(&self) -> &[u16; POW3_8] {
+        &self.klein_2x4
+    }
+
+    #[inline]
+    pub(super) fn rev_7(&self) -> &[u16; REV_7_LEN] {
+        &self.rev_7
     }
 }
 
@@ -876,18 +909,22 @@ mod tests {
 
         for (table, remap, expected_pairs) in [
             (
-                &canon.rev_10_edge2x[..],
+                &canon.rev_10_edge2x()[..],
                 &remaps.rev_10_edge2x[..],
                 REV10_PAIRS,
             ),
             (
-                &canon.transpose_3x3[..],
+                &canon.transpose_3x3()[..],
                 &remaps.transpose_3x3[..],
                 TR9_PAIRS,
             ),
-            (&canon.flip_h_2x4[..], &remaps.flip_h_2x4[..], FLIP_H8_PAIRS),
-            (&canon.rev_8[..], &remaps.rev_8[..], REV8_PAIRS),
-            (&canon.rev_7[..], &remaps.rev_7[..], REV7_PAIRS),
+            (
+                &canon.flip_h_2x4()[..],
+                &remaps.flip_h_2x4[..],
+                FLIP_H8_PAIRS,
+            ),
+            (&canon.rev_8()[..], &remaps.rev_8[..], REV8_PAIRS),
+            (&canon.rev_7()[..], &remaps.rev_7[..], REV7_PAIRS),
         ] {
             for (val, &entry) in table.iter().enumerate() {
                 let alt = remap[val] as usize;
@@ -901,7 +938,7 @@ mod tests {
         }
 
         for val in 0..POW3_8 {
-            let e = canon.klein_2x4[val];
+            let e = canon.klein_2x4()[val];
             let orbit = e >> 2;
             assert!((orbit as usize) < KLEIN8_ORBITS);
             for (xor, img) in [
@@ -910,7 +947,7 @@ mod tests {
                 (2u16, remaps.flip_v_2x4[val] as usize),
                 (3u16, remaps.rev_8[val] as usize),
             ] {
-                let img_e = canon.klein_2x4[img];
+                let img_e = canon.klein_2x4()[img];
                 assert_eq!(img_e >> 2, orbit);
                 // Either exact XOR match or a stabilizer fixed point mapped to an identical element.
                 if img_e != (e ^ xor) {

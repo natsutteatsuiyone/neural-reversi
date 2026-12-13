@@ -2,13 +2,6 @@
 //!
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/eval.c>
 //!
-//! This module implements a pattern feature extraction system that converts board
-//! positions into numerical features for the neural network evaluator. It uses
-//! various geometric patterns (corners, edges, diagonals) to capture strategic
-//! board configurations that are important for position evaluation.
-//!
-//! # Encoding
-//!
 //! Each pattern is encoded as a base-3 number where:
 //! - 0 = current player's disc
 //! - 1 = opponent's disc
@@ -46,7 +39,6 @@ assert_sq_matches_square!(
     A8, B8, C8, D8, E8, F8, G8, H8,
 );
 
-/// Maximum number of features that any single square can participate in.
 const MAX_FEATURES_PER_SQUARE: usize = 7;
 
 #[cfg(any(
@@ -67,14 +59,10 @@ use pattern_table_data::{FLIP_U16_BITS, FLIP_U16_TABLES, FLIP_U16_VALUES};
 const FLIP_U16_MASK: u64 = (FLIP_U16_VALUES as u64) - 1;
 
 /// Mapping from a feature index to the board squares it covers.
-///
-/// Each pattern feature examines a specific set of board squares.
-/// This struct defines which squares belong to each pattern.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FeatureToCoordinate {
-    /// Number of squares in this pattern (up to 10).
     pub(crate) n_square: usize,
-    /// Squares of this pattern; only the first `n_square` slots are used.
+    /// Only the first `n_square` slots are used.
     pub(crate) squares: [Square; 10],
 }
 
@@ -99,7 +87,6 @@ impl PatternFeature {
         }
     }
 
-    /// Creates a pattern feature from an explicit array.
     const fn from_array(data: [u16; FEATURE_VECTOR_SIZE]) -> Self {
         Self { data }
     }
@@ -139,7 +126,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes the current player's pattern feature using the scalar fallback.
     #[allow(dead_code)]
     fn from_board_scalar(board: &Board) -> Self {
         let mut feature = Self::new();
@@ -151,7 +137,6 @@ impl PatternFeature {
         feature
     }
 
-    /// Computes both perspectives' pattern features using the scalar fallback.
     #[allow(dead_code)]
     fn pair_from_board_scalar(board: &Board) -> (Self, Self) {
         let o_board = board.switch_players();
@@ -166,7 +151,6 @@ impl PatternFeature {
         (p_feature, o_feature)
     }
 
-    /// Sums the base-3 place values of all set squares in `bits` using AVX-512BW.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     #[inline]
@@ -187,7 +171,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes the current player's pattern feature using AVX-512BW.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn from_board_avx512(board: &Board) -> Self {
@@ -208,7 +191,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes both perspectives' pattern features using AVX-512BW.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn pair_from_board_avx512(board: &Board) -> (Self, Self) {
@@ -234,7 +216,6 @@ impl PatternFeature {
         }
     }
 
-    /// Sums the base-3 place values of all set squares in `bits` using AVX2.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[allow(dead_code)]
@@ -265,7 +246,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes the current player's pattern feature using AVX2.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[allow(dead_code)]
@@ -291,7 +271,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes both perspectives' pattern features using AVX2.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[allow(dead_code)]
@@ -321,7 +300,6 @@ impl PatternFeature {
         }
     }
 
-    /// Sums the base-3 place values of all set squares in `bits` using ARM NEON.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     #[inline]
@@ -361,7 +339,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes the current player's pattern feature using ARM NEON.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     fn from_board_neon(board: &Board) -> Self {
@@ -384,7 +361,6 @@ impl PatternFeature {
         }
     }
 
-    /// Computes both perspectives' pattern features using ARM NEON.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     fn pair_from_board_neon(board: &Board) -> (Self, Self) {
@@ -427,6 +403,17 @@ impl PatternFeature {
             "pattern feature value out of range"
         );
         self.data[idx] = value;
+    }
+
+    /// Returns a pointer to the 64-byte-aligned pattern feature array.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(target_feature = "avx512bw")
+    ))]
+    #[inline(always)]
+    pub(crate) const fn as_ptr(&self) -> *const u16 {
+        self.data.as_ptr()
     }
 }
 
@@ -481,22 +468,15 @@ impl Index<usize> for PatternFeature {
     }
 }
 
-/// A mapping from a board square to the features it participates in.
-///
-/// Since each square can be part of multiple patterns, this struct
-/// tracks all features affected when a square changes.
+/// Reverse mapping from a board square to the features it participates in.
 #[derive(Debug, Clone, Copy)]
 struct CoordinateToFeature {
-    /// Number of features this square participates in.
     n_features: u32,
-    /// Array of `[feature_index, power_of_3]` pairs.
-    ///
-    /// `power_of_3` indicates the square's position in the pattern.
+    /// `[feature_index, power_of_3]` pairs; only the first `n_features` slots are used.
     features: [[u32; 2]; MAX_FEATURES_PER_SQUARE],
 }
 
 impl CoordinateToFeature {
-    /// Returns a slice of the features this square participates in.
     #[inline(always)]
     fn features(&self) -> &[[u32; 2]] {
         &self.features[..self.n_features as usize]
@@ -558,7 +538,6 @@ const ALL_EMPTY_FEATURE: PatternFeature = {
     PatternFeature::from_array(data)
 };
 
-/// Computes the total number of input features across all patterns.
 const fn sum_eval_f2x() -> usize {
     let mut total = 0;
     let mut i = 0;
@@ -569,12 +548,9 @@ const fn sum_eval_f2x() -> usize {
     total
 }
 
-/// Total number of input feature dimensions for the neural network.
-///
-/// This is the sum of all pattern feature sizes (3^n for n-square patterns).
+/// Total number of input feature dimensions across all patterns (`sum(3^n)`).
 pub(crate) const INPUT_FEATURE_DIMS: usize = sum_eval_f2x();
 
-/// Precomputes the starting offset for each pattern feature in the feature vector.
 const fn calc_feature_offsets() -> [usize; NUM_PATTERN_FEATURES] {
     let mut offsets = [0; NUM_PATTERN_FEATURES];
     let mut current_offset = 0;
@@ -590,7 +566,6 @@ const fn calc_feature_offsets() -> [usize; NUM_PATTERN_FEATURES] {
 /// Precomputed offsets for each pattern feature in the feature vector.
 pub(crate) const PATTERN_FEATURE_OFFSETS: [usize; NUM_PATTERN_FEATURES] = calc_feature_offsets();
 
-/// Generates the EVAL_FEATURE lookup table at compile time.
 const fn generate_eval_feature() -> [PatternFeature; BOARD_SQUARES] {
     let mut result = [PatternFeature::new(); BOARD_SQUARES];
     let mut square_idx = 0;
@@ -599,7 +574,6 @@ const fn generate_eval_feature() -> [PatternFeature; BOARD_SQUARES] {
         let board = 1u64 << square_idx;
         let mut feature_values = [0u16; FEATURE_VECTOR_SIZE];
 
-        // Compute feature index for each pattern
         let mut pattern_idx = 0;
         while pattern_idx < NUM_PATTERN_FEATURES {
             let (n_square, squares) = EVAL_F2X_RAW[pattern_idx];
@@ -615,10 +589,6 @@ const fn generate_eval_feature() -> [PatternFeature; BOARD_SQUARES] {
     result
 }
 
-/// Type alias for the 16-bit chunk-sum lookup.
-///
-/// The table itself is generated by `build.rs` and embedded via
-/// `include_bytes!`; see [`EVAL_FEATURE_U16_SUM`].
 #[cfg(any(
     all(
         target_arch = "x86_64",
@@ -628,13 +598,6 @@ const fn generate_eval_feature() -> [PatternFeature; BOARD_SQUARES] {
 ))]
 type EvalFeatureU16SumTable = [[PatternFeature; FLIP_U16_VALUES]; FLIP_U16_TABLES];
 
-/// Generates the EVAL_X2F lookup table at compile time.
-///
-/// # Panics
-///
-/// Panics at compile time if any square participates in more than
-/// `MAX_FEATURES_PER_SQUARE` patterns. This ensures pattern definition
-/// errors are caught during compilation rather than causing silent truncation.
 const fn generate_eval_x2f() -> [CoordinateToFeature; BOARD_SQUARES] {
     let mut result = [CoordinateToFeature {
         n_features: 0,
@@ -647,7 +610,6 @@ const fn generate_eval_x2f() -> [CoordinateToFeature; BOARD_SQUARES] {
         let mut n_features = 0u32;
         let mut features = [[0u32, 0u32]; MAX_FEATURES_PER_SQUARE];
 
-        // Find all features that include this square
         let mut feature_idx = 0;
         while feature_idx < NUM_PATTERN_FEATURES {
             let (n_square, raw_squares) = EVAL_F2X_RAW[feature_idx];
@@ -683,17 +645,17 @@ const fn generate_eval_x2f() -> [CoordinateToFeature; BOARD_SQUARES] {
 /// opponent, and empty squares are encoded as digits 0, 1, and 2, so placing
 /// a player disc on an empty square subtracts `2 * power`.
 ///
-/// Example: A1 belongs to pattern 4 (diagonal A1-H8), pattern 8 (row 1),
-/// and pattern 10 (column A), each with place value `3^7` because A1 sits
-/// at the front (`squares[0]`) of those eight-square patterns, plus pattern 20
-/// (corner A1 3x3) with place value `3^8`:
+/// Example: A1 sits at `squares[0]` of four 10-square patterns (0: row 1 + X,
+/// 2: column A + X, 4: top-left edge 2x5, 8: left-top edge 2x5) with place
+/// value `3^9 = 19683`, pattern 12 (corner A1 3x3) with `3^8 = 6561`, and
+/// pattern 24 (diagonal A1-H8) with `3^7 = 2187`:
 ///
 /// ```text
 /// EVAL_FEATURE[A1] = [
-///     0, 0, 0, 0, 2187, 0, 0, 0,
-///     2187, 0, 2187, 0, 0, 0, 0, 0,
-///     0, 0, 0, 0, 6561, 0, 0, 0,
+///     19683, 0, 19683, 0, 19683, 0, 0, 0,
+///     19683, 0, 0, 0, 6561, 0, 0, 0,
 ///     0, 0, 0, 0, 0, 0, 0, 0,
+///     2187, 0, 0, 0, 0, 0, 0, 0,
 /// ];
 /// ```
 #[allow(dead_code)]
@@ -730,32 +692,27 @@ static EVAL_FEATURE_U16_SUM: EvalFeatureU16SumTable = {
 /// Reverse mapping: square -> list of `(pattern_index, power)`.
 ///
 /// `EVAL_X2F[sq]` lists every pattern `sq` participates in, paired with
-/// the base-3 place value for `sq`'s position inside that pattern. On a
-/// move or flip, the affected pattern input IDs are updated incrementally
-/// by walking `EVAL_X2F[sq].features()`; the network input vector is
-/// adjusted in place rather than rebuilt.
+/// the base-3 place value for `sq`'s position inside that pattern. The scalar
+/// fallback updates affected pattern input IDs incrementally by walking
+/// `EVAL_X2F[sq].features()`.
 ///
-/// Example for A1:
+/// Example for A1 (`features[..n_features]`):
 ///
 /// ```text
 /// EVAL_X2F[A1] = CoordinateToFeature {
-///     n_features: 4,
-///     features: [[4, 2187], [8, 2187], [10, 2187], [20, 6561]],
+///     n_features: 6,
+///     features: [[0, 19683], [2, 19683], [4, 19683], [8, 19683], [12, 6561], [24, 2187], [0, 0]],
 /// };
 /// ```
 static EVAL_X2F: [CoordinateToFeature; BOARD_SQUARES] = generate_eval_x2f();
 
-/// Container for pattern features for both players throughout a game.
-///
-/// Maintains pattern features for each ply of the game, allowing
-/// incremental updates as moves are made.
+/// Container for both players' pattern features indexed by ply.
 pub struct PatternFeatures {
     p_features: [PatternFeature; MAX_PLY],
     o_features: [PatternFeature; MAX_PLY],
 }
 
 impl PatternFeatures {
-    /// Creates a container with every feature of every ply set to zero.
     fn zeroed() -> Self {
         PatternFeatures {
             p_features: [PatternFeature::new(); MAX_PLY],
@@ -789,6 +746,10 @@ impl PatternFeatures {
     }
 
     /// Creates new pattern features from the given board position.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ply` is not less than [`MAX_PLY`].
     pub fn new(board: &Board, ply: usize) -> Self {
         let mut pattern_features = Self::zeroed();
         let (p_feature, o_feature) = PatternFeature::pair_from_board(board);
@@ -1052,7 +1013,6 @@ impl PatternFeatures {
         }
     }
 
-    /// Updates pattern features using the scalar fallback.
     #[allow(dead_code)]
     fn update_scalar(
         &mut self,
@@ -1105,11 +1065,7 @@ impl PatternFeatures {
         }
     }
 
-    /// Updates pattern features using the AVX-512BW implementation.
-    ///
-    /// Processes the whole 32-lane `u16` feature vector as a single 512-bit
-    /// register and uses mask blends to avoid a hard-to-predict branch on
-    /// `side_to_move`.
+    /// Uses mask blends to avoid branching on `side_to_move`.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     fn update_avx512(
@@ -1161,7 +1117,6 @@ impl PatternFeatures {
         }
     }
 
-    /// Updates pattern features using the AVX2 implementation.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[target_feature(enable = "avx2")]
     #[allow(dead_code)]
@@ -1236,7 +1191,6 @@ impl PatternFeatures {
         }
     }
 
-    /// Updates pattern features using the ARM NEON implementation.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     fn update_neon(&mut self, sq: Square, flipped: Bitboard, ply: usize, side_to_move: SideToMove) {
@@ -1348,6 +1302,7 @@ fn get_square_color(board: &Board, sq: Square) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flip;
 
     #[test]
     #[should_panic(expected = "index out of bounds")]
@@ -1377,7 +1332,6 @@ mod tests {
         assert_eq!(start, INPUT_FEATURE_DIMS);
         assert_eq!(start, 927_288);
     }
-    use crate::flip;
 
     #[derive(Clone, Copy)]
     struct MoveCase {
@@ -1427,6 +1381,14 @@ mod tests {
         value
     }
 
+    fn reference_pattern_feature(board: &Board) -> PatternFeature {
+        let mut out = PatternFeature::new();
+        for (idx, feature) in EVAL_F2X.iter().enumerate() {
+            out.data[idx] = reference_pattern_value(board, feature);
+        }
+        out
+    }
+
     fn expected_square_power(feature: &FeatureToCoordinate, sq: Square) -> Option<u32> {
         for (pos, &pattern_sq) in feature.squares[..feature.n_square].iter().enumerate() {
             if pattern_sq == sq {
@@ -1448,28 +1410,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    #[track_caller]
-    fn assert_features_match(
-        label: &str,
-        expected: &PatternFeatures,
-        actual: &PatternFeatures,
-        ply: usize,
-    ) {
-        assert_pattern_feature_eq(
-            label,
-            "player",
-            expected.p_feature(ply),
-            actual.p_feature(ply),
-        );
-        assert_pattern_feature_eq(
-            label,
-            "opponent",
-            expected.o_feature(ply),
-            actual.o_feature(ply),
-        );
-    }
-
     fn rebuilt_board_after(case: MoveCase) -> Board {
         match case.side_to_move {
             SideToMove::Player => case.board.make_move_with_flipped(case.flipped, case.sq),
@@ -1483,20 +1423,21 @@ mod tests {
     #[track_caller]
     fn assert_case_matches_full_rebuild(updated: &PatternFeatures, case: MoveCase) {
         let rebuilt = rebuilt_board_after(case);
-        let fresh = PatternFeatures::new(&rebuilt, case.ply + 1);
+        let expected_child = reference_pattern_feature(&rebuilt);
+        let expected_mover = reference_pattern_feature(&rebuilt.switch_players());
 
         match case.side_to_move {
             SideToMove::Player => {
                 assert_pattern_feature_eq(
                     case.label,
                     "player",
-                    fresh.o_feature(case.ply + 1),
+                    &expected_mover,
                     updated.p_feature(case.ply + 1),
                 );
                 assert_pattern_feature_eq(
                     case.label,
                     "opponent",
-                    fresh.p_feature(case.ply + 1),
+                    &expected_child,
                     updated.o_feature(case.ply + 1),
                 );
             }
@@ -1504,13 +1445,13 @@ mod tests {
                 assert_pattern_feature_eq(
                     case.label,
                     "player",
-                    fresh.p_feature(case.ply + 1),
+                    &expected_child,
                     updated.p_feature(case.ply + 1),
                 );
                 assert_pattern_feature_eq(
                     case.label,
                     "opponent",
-                    fresh.o_feature(case.ply + 1),
+                    &expected_mover,
                     updated.o_feature(case.ply + 1),
                 );
             }
@@ -1692,9 +1633,51 @@ mod tests {
         }
     }
 
+    fn all_move_cases() -> Vec<MoveCase> {
+        let mut cases = Vec::from(update_cases());
+        let mut state = 0x517C_C1B7_2722_0A95u64;
+        let mut board = Board::new();
+        for step in 0..64 {
+            let side_to_move = if step % 2 == 0 {
+                SideToMove::Player
+            } else {
+                SideToMove::Opponent
+            };
+            let mover_view = match side_to_move {
+                SideToMove::Player => board,
+                SideToMove::Opponent => board.switch_players(),
+            };
+            let legal = mover_view.legal_moves();
+            if legal.is_empty() {
+                board = Board::new();
+                continue;
+            }
+            let count = legal.count() as usize;
+            let pick = (next_u64(&mut state) as usize) % count;
+            let sq = legal.iter().nth(pick).unwrap();
+            let flipped = flip::flip(sq, mover_view.player(), mover_view.opponent());
+            let case = MoveCase {
+                label: "sampled legal move",
+                board,
+                sq,
+                flipped,
+                side_to_move,
+                ply: step % (MAX_PLY - 1),
+            };
+            cases.push(case);
+            let after = rebuilt_board_after(case);
+            board = if next_u64(&mut state) & 1 == 0 {
+                after
+            } else {
+                after.switch_players()
+            };
+        }
+        cases
+    }
+
     #[test]
     fn incremental_update_matches_full_rebuild_for_movegen_verified_cases() {
-        for case in update_cases() {
+        for case in all_move_cases() {
             assert_case_flips_match_move_generator(case);
 
             let mut updated = PatternFeatures::new(&case.board, case.ply);
@@ -1706,7 +1689,7 @@ mod tests {
 
     #[test]
     fn scalar_update_matches_full_rebuild_for_movegen_verified_cases() {
-        for case in update_cases() {
+        for case in all_move_cases() {
             assert_case_flips_match_move_generator(case);
 
             let mut updated = PatternFeatures::new(&case.board, case.ply);
@@ -1739,15 +1722,22 @@ mod tests {
     }
 
     #[test]
-    fn scalar_update_wraps_raw_seeded_features() {
-        let mut features = PatternFeatures::zeroed();
-        features.update_scalar(Square::A1, Square::B1.bitboard(), 0, SideToMove::Player);
+    fn update_wraps_raw_seeded_features() {
+        let mut scalar = PatternFeatures::zeroed();
+        scalar.update_scalar(Square::A1, Square::B1.bitboard(), 0, SideToMove::Player);
+
+        let mut active = PatternFeatures::zeroed();
+        active.update(Square::A1, Square::B1.bitboard(), 0, SideToMove::Player);
 
         for lane in 0..NUM_PATTERN_FEATURES {
             let placed = i32::from(EVAL_FEATURE[Square::A1.index()][lane]);
             let flipped = i32::from(EVAL_FEATURE[Square::B1.index()][lane]);
-            assert_eq!(features.p_feature(1)[lane], (-2 * placed - flipped) as u16);
-            assert_eq!(features.o_feature(1)[lane], (-placed + flipped) as u16);
+            let expected_p = (-2 * placed - flipped) as u16;
+            let expected_o = (-placed + flipped) as u16;
+            assert_eq!(scalar.p_feature(1)[lane], expected_p);
+            assert_eq!(scalar.o_feature(1)[lane], expected_o);
+            assert_eq!(active.p_feature(1)[lane], expected_p);
+            assert_eq!(active.o_feature(1)[lane], expected_o);
         }
     }
 
@@ -1782,48 +1772,34 @@ mod tests {
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[test]
-    fn avx2_update_matches_scalar_for_move_cases() {
-        for case in update_cases() {
-            let mut expected = PatternFeatures::new(&case.board, case.ply);
-            expected.update_scalar(case.sq, case.flipped, case.ply, case.side_to_move);
-
+    fn avx2_update_and_child_feature_match_reference_for_move_cases() {
+        for case in all_move_cases() {
             let mut actual = PatternFeatures::new(&case.board, case.ply);
+            let child = unsafe {
+                actual.child_feature_avx2(case.sq, case.flipped, case.ply, case.side_to_move)
+            };
             unsafe {
                 actual.update_avx2(case.sq, case.flipped, case.ply, case.side_to_move);
             }
 
-            assert_features_match(case.label, &expected, &actual, case.ply + 1);
+            assert_case_matches_full_rebuild(&actual, case);
+            let expected_child = reference_pattern_feature(&rebuilt_board_after(case));
+            assert_pattern_feature_eq(case.label, "child_feature_avx2", &expected_child, &child);
         }
     }
 
     #[test]
-    fn child_feature_matches_scalar_update_for_move_cases() {
-        for case in update_cases() {
-            let mut expected = PatternFeatures::new(&case.board, case.ply);
-            expected.update_scalar(case.sq, case.flipped, case.ply, case.side_to_move);
-            let expected_child = if case.side_to_move == SideToMove::Player {
-                expected.o_feature(case.ply + 1)
-            } else {
-                expected.p_feature(case.ply + 1)
-            };
+    fn child_feature_matches_reference_for_move_cases() {
+        for case in all_move_cases() {
+            let expected_child = reference_pattern_feature(&rebuilt_board_after(case));
 
             let features = PatternFeatures::new(&case.board, case.ply);
             let scalar =
                 features.child_feature_scalar(case.sq, case.flipped, case.ply, case.side_to_move);
             let active = features.child_feature(case.sq, case.flipped, case.ply, case.side_to_move);
 
-            assert_eq!(
-                scalar.data[..NUM_PATTERN_FEATURES],
-                expected_child.data[..NUM_PATTERN_FEATURES],
-                "scalar child_feature mismatch for {}",
-                case.label
-            );
-            assert_eq!(
-                active.data[..NUM_PATTERN_FEATURES],
-                expected_child.data[..NUM_PATTERN_FEATURES],
-                "active child_feature mismatch for {}",
-                case.label
-            );
+            assert_pattern_feature_eq(case.label, "scalar child_feature", &expected_child, &scalar);
+            assert_pattern_feature_eq(case.label, "active child_feature", &expected_child, &active);
         }
     }
 
@@ -1863,34 +1839,32 @@ mod tests {
     fn from_board_and_new_match_scalar_reference_across_positions() {
         for (i, board) in sample_boards().into_iter().enumerate() {
             let label = format!("sample board {i}");
-            let expected_p = PatternFeature::from_board_scalar(&board);
+            let ref_p = reference_pattern_feature(&board);
+            let ref_o = reference_pattern_feature(&board.switch_players());
+
+            let scalar_p = PatternFeature::from_board_scalar(&board);
             let (pair_scalar_p, pair_scalar_o) = PatternFeature::pair_from_board_scalar(&board);
-            assert_pattern_feature_eq(&label, "scalar p", &expected_p, &pair_scalar_p);
+            assert_pattern_feature_eq(&label, "from_board_scalar", &ref_p, &scalar_p);
+            assert_pattern_feature_eq(&label, "pair_scalar p", &ref_p, &pair_scalar_p);
+            assert_pattern_feature_eq(&label, "pair_scalar o", &ref_o, &pair_scalar_o);
 
             let active_p = PatternFeature::from_board(&board);
-            assert_pattern_feature_eq(&label, "from_board", &expected_p, &active_p);
+            assert_pattern_feature_eq(&label, "from_board", &ref_p, &active_p);
 
             let ply = i % MAX_PLY;
             let active_pair = PatternFeatures::new(&board, ply);
-            assert_pattern_feature_eq(&label, "new p", &pair_scalar_p, active_pair.p_feature(ply));
-            assert_pattern_feature_eq(&label, "new o", &pair_scalar_o, active_pair.o_feature(ply));
-
-            for (idx, feature) in EVAL_F2X.iter().enumerate() {
-                assert_eq!(
-                    active_p[idx],
-                    reference_pattern_value(&board, feature),
-                    "{label} ref[{idx}]"
-                );
-            }
+            assert_pattern_feature_eq(&label, "new p", &ref_p, active_pair.p_feature(ply));
+            assert_pattern_feature_eq(&label, "new o", &ref_o, active_pair.o_feature(ply));
         }
     }
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     #[test]
-    fn avx2_from_board_and_pair_match_scalar() {
+    fn avx2_from_board_and_pair_match_reference() {
         for (i, board) in sample_boards().into_iter().enumerate() {
             let label = format!("avx2 sample board {i}");
-            let (expected_p, expected_o) = PatternFeature::pair_from_board_scalar(&board);
+            let expected_p = reference_pattern_feature(&board);
+            let expected_o = reference_pattern_feature(&board.switch_players());
 
             let actual_single = unsafe { PatternFeature::from_board_avx2(&board) };
             let (actual_p, actual_o) = unsafe { PatternFeature::pair_from_board_avx2(&board) };

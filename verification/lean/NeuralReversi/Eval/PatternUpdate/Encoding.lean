@@ -102,4 +102,12 @@ theorem lookupWeightContract_proven : LookupWeightContract := by
       simp [lookupWeight, code, squareIndicator, bit, z]
     · simp [lookupWeight, code, squareIndicator, bit, h, ih distinct.2]
 
+theorem code_all_twos (squares : List Nat) :
+    code (fun _ => 2) squares = 3 ^ squares.length - 1 := by
+  induction squares with
+  | nil => rfl
+  | cons _ rest ih =>
+    simp only [code, ih, List.length_cons, Int.pow_succ]
+    omega
+
 end NeuralReversi.Eval.PatternUpdate

@@ -92,8 +92,16 @@ fn write_cases(out: &mut impl Write) -> io::Result<()> {
                 (victim, actor)
             };
             let ply = (series * 7 + sq) % (constants::MAX_PLY - 1);
-            let mut features =
-                PatternFeatures::new(&board::Board(Bitboard::new(p), Bitboard::new(o)), ply);
+            let board = board::Board(Bitboard::new(p), Bitboard::new(o));
+            let mut features = PatternFeatures::new(&board, ply);
+            assert_eq!(
+                lanes(&PatternFeature::from_board(&board)),
+                lanes(features.p_feature(ply)),
+            );
+            assert_eq!(
+                lanes(&PatternFeature::from_board(&board.switch_players())),
+                lanes(features.o_feature(ply)),
+            );
             let child = features.child_feature(
                 Square::from_u8(sq as u8).unwrap(),
                 Bitboard::new(flips),
@@ -123,11 +131,26 @@ fn write_cases(out: &mut impl Write) -> io::Result<()> {
         let flips = random(&mut state) | (1 << (case / 8 % 64));
         let side = (case / 64 + sq) % 2;
         let ply = case % (constants::MAX_PLY - 1);
+        let occupied = random(&mut state);
+        let player_mask = random(&mut state);
         let seed = board::Board(
-            Bitboard::new(random(&mut state)),
-            Bitboard::new(random(&mut state)),
+            Bitboard::new(occupied & player_mask),
+            Bitboard::new(occupied & !player_mask),
         );
-        let mut features = PatternFeatures::new(&seed, ply);
+        let mut features = if ply > 0 && case % 2 == 1 {
+            let mut seeded = PatternFeatures::new(&seed, ply - 1);
+            let pre_sq = (sq + 17) % 64;
+            let pre_flips = random(&mut state) | (1 << ((sq + 31) % 64));
+            seeded.update(
+                Square::from_u8(pre_sq as u8).unwrap(),
+                Bitboard::new(pre_flips),
+                ply - 1,
+                mover(1 - side),
+            );
+            seeded
+        } else {
+            PatternFeatures::new(&seed, ply)
+        };
         let p = lanes(features.p_feature(ply));
         let o = lanes(features.o_feature(ply));
         features.update(

@@ -5,7 +5,7 @@
 //! - Main network (`CompactD4PairTable`, 32+32 units interleaved = 64 B/row):
 //!   canonical orbit-grouped 512 B (256 B for diagonals) blocks (~59.9 MB/phase, 32 block lookups).
 //! - Small network (`OrbitD4SmallTable`, 16 units = 16 B/view, 32 B/pair):
-//!   `val`-indexed `r^2`-paired 128 B (64 B for diagonals) blocks (~22.5 MB/phase, 0 lookup tables).
+//!   `val`-indexed `r^2`-paired 128 B (64 B for diagonals) blocks (~22.5 MB shared across plies).
 //!
 //! Both representations compute the exact same 8-view D4-pooled squared clipped ReLU
 //! with nearest rounding:
@@ -42,46 +42,34 @@ use crate::util::aligned_buffer::AlignedBuffer;
 #[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const ACTIVATION_MAX: i16 = 255;
 
-/// Permutes `biases` into the lane order accumulated by `unpack + maddubs`
-/// so `packus_epi16` restores natural `[0..UNITS]` order without shuffles.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-fn permute_biases_for_x86<const UNITS: usize>(
-    biases: &Align64<[i16; UNITS]>,
-) -> Align64<[i16; UNITS]> {
-    let mut out = Align64([0i16; UNITS]);
-    if UNITS == 64 {
-        cfg_select! {
-            target_feature = "avx512bw" => {
-                for lane in 0..4 {
-                    out[lane * 8..lane * 8 + 8].copy_from_slice(&biases[lane * 16..lane * 16 + 8]);
-                    out[32 + lane * 8..32 + lane * 8 + 8]
-                        .copy_from_slice(&biases[lane * 16 + 8..lane * 16 + 16]);
-                }
-            }
-            _ => {
-                for half in 0..2 {
-                    let base = half * 32;
-                    out[base..base + 8].copy_from_slice(&biases[base..base + 8]);
-                    out[base + 8..base + 16].copy_from_slice(&biases[base + 16..base + 24]);
-                    out[base + 16..base + 24].copy_from_slice(&biases[base + 8..base + 16]);
-                    out[base + 24..base + 32].copy_from_slice(&biases[base + 24..base + 32]);
-                }
-            }
-        }
-    } else if UNITS == 32 {
-        out[0..8].copy_from_slice(&biases[0..8]);
-        out[8..16].copy_from_slice(&biases[16..24]);
-        out[16..24].copy_from_slice(&biases[8..16]);
-        out[24..32].copy_from_slice(&biases[24..32]);
-    } else {
-        out = *biases;
+/// Permutes 64 `biases` into the AVX-512 lane order accumulated by `unpack + maddubs`
+/// so `packus_epi16` restores natural `[0..64]` order without shuffles.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+fn permute_biases_avx512(biases: &Align64<[i16; 64]>) -> Align64<[i16; 64]> {
+    let mut out = Align64([0i16; 64]);
+    for lane in 0..4 {
+        out[lane * 8..lane * 8 + 8].copy_from_slice(&biases[lane * 16..lane * 16 + 8]);
+        out[32 + lane * 8..32 + lane * 8 + 8]
+            .copy_from_slice(&biases[lane * 16 + 8..lane * 16 + 16]);
     }
     out
 }
 
-// ============================================================================
-// Main network: D4-orbit-grouped interleaved 32+32-unit table (64 B/row)
-// ============================================================================
+/// Permutes 32 `biases` into the AVX2 lane order accumulated by `unpack + maddubs`
+/// so `packus_epi16` restores natural `[0..32]` order without shuffles.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    not(target_feature = "avx512bw")
+))]
+fn permute_biases_avx2(biases: &Align64<[i16; 32]>) -> Align64<[i16; 32]> {
+    let mut out = Align64([0i16; 32]);
+    out[0..8].copy_from_slice(&biases[0..8]);
+    out[8..16].copy_from_slice(&biases[16..24]);
+    out[16..24].copy_from_slice(&biases[8..16]);
+    out[24..32].copy_from_slice(&biases[24..32]);
+    out
+}
 
 /// Row offsets (in 64-byte rows) of each D4 orbit group in [`CompactD4PairTable::weights`].
 mod pair_layout {
@@ -93,8 +81,7 @@ mod pair_layout {
     pub(super) const G3_OFF: usize = G2_OFF + TR9_PAIRS * 8; // 16..20: TR9_PAIRS * 8
     pub(super) const G4_OFF: usize = G3_OFF + TR9_PAIRS * 8; // 20..24: FLIP_H8_PAIRS * 8
     pub(super) const G5_OFF: usize = G4_OFF + FLIP_H8_PAIRS * 8; // 24..26: REV8_PAIRS * 4
-    // Pad G5 to a multiple of 8 rows (512 B) so every 512 B block in G6/G7 is 512 B-aligned,
-    // enabling `(base_byte | flip_byte) ^ slot_byte` indexing without carries.
+    // G6 and G7 need 512-byte block offsets so XOR changes only the slot bits.
     pub(super) const G6_OFF: usize = (G5_OFF + REV8_PAIRS * 4).next_multiple_of(8); // 26..28: KLEIN8_ORBITS * 8
     pub(super) const G7_OFF: usize = G6_OFF + KLEIN8_ORBITS * 8; // 28..32: REV7_PAIRS * 8
     pub(super) const TOTAL_ROWS: usize = G7_OFF + REV7_PAIRS * 8;
@@ -172,6 +159,11 @@ mod pair_layout {
 
     /// Resolves the 32 orbit-block base byte offsets (with canonical flip/sub-orbit bits
     /// folded into the low bits so `base_off[p] ^ VIEW_SLOT_BYTES[p][v]` yields view `v`).
+    ///
+    /// # Safety
+    ///
+    /// Every element of `pattern_feature` must be strictly less than its pattern's
+    /// base-3 domain size.
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "aarch64", target_feature = "neon")
@@ -186,7 +178,7 @@ mod pair_layout {
             for p in 0..4 {
                 let e = u32::from(
                     *canon
-                        .rev_10_edge2x
+                        .rev_10_edge2x()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G0_BYTE + (e << 8);
@@ -197,7 +189,7 @@ mod pair_layout {
             for p in 12..16 {
                 let e = u32::from(
                     *canon
-                        .transpose_3x3
+                        .transpose_3x3()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G2_BYTE + (e << 8);
@@ -205,7 +197,7 @@ mod pair_layout {
             for p in 16..20 {
                 let e = u32::from(
                     *canon
-                        .transpose_3x3
+                        .transpose_3x3()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G3_BYTE + (e << 8);
@@ -213,25 +205,25 @@ mod pair_layout {
             for p in 20..24 {
                 let e = u32::from(
                     *canon
-                        .flip_h_2x4
+                        .flip_h_2x4()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G4_BYTE + (e << 8);
             }
             for p in 24..26 {
-                let e = u32::from(*canon.rev_8.get_unchecked(usize::from(pattern_feature[p])));
+                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
                 base_off.0[p] = G5_BYTE + (e << 7);
             }
             for p in 26..28 {
                 let e = u32::from(
                     *canon
-                        .klein_2x4
+                        .klein_2x4()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G6_BYTE + (e << 7);
             }
             for p in 28..32 {
-                let e = u32::from(*canon.rev_7.get_unchecked(usize::from(pattern_feature[p])));
+                let e = u32::from(*canon.rev_7().get_unchecked(usize::from(pattern_feature[p])));
                 base_off.0[p] = G7_BYTE + (e << 8);
             }
             base_off
@@ -239,12 +231,7 @@ mod pair_layout {
     }
 }
 
-/// Canonical D4-orbit-grouped interleaved 32+32-unit sparse feature transformer table
-/// (`[shared[g]: 32 B, phased[g]: 32 B]`, 64 B/row = 1 cache line / 1 ZMM).
-///
-/// Each D4 pattern orbit packs all 8 symmetry views into a single contiguous 512-byte
-/// block (256 bytes for the self-symmetric diagonals `24..26`), cutting random memory
-/// lookups per evaluation from 256 to 32 while keeping the table size at ~59.9 MB/phase.
+/// One main-network phase with `[shared[g], phased[g]]` in each 64-byte row.
 pub(crate) struct CompactD4PairTable {
     #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     shared_biases: Align64<[i16; Self::UNITS]>,
@@ -270,7 +257,6 @@ pub(crate) struct CompactD4PairTable {
 impl CompactD4PairTable {
     /// Output channels per view for each of `shared` and `phased` (32 bytes = 1 YMM).
     pub(crate) const UNITS: usize = 32;
-    /// Interleaved row width in bytes (`shared` 32 B + `phased` 32 B = 64 B = 1 cache line / 1 ZMM).
     const ROW_WIDTH: usize = Self::UNITS * 2;
 
     /// Loads one `shared` table followed by `N` `phased` tables from `reader`,
@@ -289,7 +275,7 @@ impl CompactD4PairTable {
             target_feature = "avx2",
             not(target_feature = "avx512bw")
         ))]
-        let shared_biases_simd = permute_biases_for_x86(&shared_biases);
+        let shared_biases_simd = permute_biases_avx2(&shared_biases);
 
         let remaps = D4DigitRemaps::build();
         let mut phased_weights = vec![0i8; INPUT_FEATURE_DIMS * Self::UNITS];
@@ -314,7 +300,7 @@ impl CompactD4PairTable {
                 let mut combined = Align64([0i16; Self::ROW_WIDTH]);
                 combined.0[..Self::UNITS].copy_from_slice(&shared_biases.0);
                 combined.0[Self::UNITS..].copy_from_slice(&phased_biases.0);
-                permute_biases_for_x86(&combined)
+                permute_biases_avx512(&combined)
             };
 
             #[cfg(all(
@@ -322,7 +308,7 @@ impl CompactD4PairTable {
                 target_feature = "avx2",
                 not(target_feature = "avx512bw")
             ))]
-            let phased_biases_simd = permute_biases_for_x86(&phased_biases);
+            let phased_biases_simd = permute_biases_avx2(&phased_biases);
 
             tables.push(Self {
                 #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
@@ -503,34 +489,34 @@ impl CompactD4PairTable {
         let mut base_off = [0u32; 32];
         for p in 0..4 {
             base_off[p] = pair_layout::G0_BYTE
-                + (u32::from(canon.rev_10_edge2x[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.rev_10_edge2x()[usize::from(pattern_feature[p])]) << 8);
         }
         for p in 4..12 {
             base_off[p] = pair_layout::G1_BYTE + (u32::from(pattern_feature[p]) << 9);
         }
         for p in 12..16 {
             base_off[p] = pair_layout::G2_BYTE
-                + (u32::from(canon.transpose_3x3[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
         }
         for p in 16..20 {
             base_off[p] = pair_layout::G3_BYTE
-                + (u32::from(canon.transpose_3x3[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
         }
         for p in 20..24 {
             base_off[p] = pair_layout::G4_BYTE
-                + (u32::from(canon.flip_h_2x4[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.flip_h_2x4()[usize::from(pattern_feature[p])]) << 8);
         }
         for p in 24..26 {
             base_off[p] = pair_layout::G5_BYTE
-                + (u32::from(canon.rev_8[usize::from(pattern_feature[p])]) << 7);
+                + (u32::from(canon.rev_8()[usize::from(pattern_feature[p])]) << 7);
         }
         for p in 26..28 {
             base_off[p] = pair_layout::G6_BYTE
-                + (u32::from(canon.klein_2x4[usize::from(pattern_feature[p])]) << 7);
+                + (u32::from(canon.klein_2x4()[usize::from(pattern_feature[p])]) << 7);
         }
         for p in 28..32 {
             base_off[p] = pair_layout::G7_BYTE
-                + (u32::from(canon.rev_7[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.rev_7()[usize::from(pattern_feature[p])]) << 8);
         }
 
         let mut biases = [0i16; Self::ROW_WIDTH];
@@ -557,6 +543,12 @@ impl CompactD4PairTable {
         }
     }
 
+    /// Evaluates `(shared, phased)` using AVX-512BW into `output[0..32]` and `output[32..64]`.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `avx512bw` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx512bw",
@@ -566,7 +558,7 @@ impl CompactD4PairTable {
         )
     ))]
     #[target_feature(enable = "avx512bw")]
-    pub(crate) unsafe fn forward_avx512(
+    unsafe fn forward_avx512(
         &self,
         canon: &D4OrbitCanon,
         pattern_feature: &PatternFeature,
@@ -696,6 +688,12 @@ impl CompactD4PairTable {
         }
     }
 
+    /// Evaluates `(shared, phased)` using AVX2 into `output[0..32]` and `output[32..64]`.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `avx2` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
@@ -711,8 +709,7 @@ impl CompactD4PairTable {
         use std::arch::x86_64::*;
 
         unsafe {
-            // Compute the 32 orbit-block offsets once; each 64 B row stores [shared (32 B), phased (32 B)]
-            // in the same cache line, so `phased` hits L1D on the second half without prefetching.
+            // Prefetch only the shared half because both halves share a cache line.
             let base_off = pair_layout::compute_base_offsets_unchecked(canon, pattern_feature);
             let out_ptr = output.0.as_mut_ptr().cast::<__m256i>();
             self.forward_avx2_half::<true>(&base_off, &self.shared_biases_simd, 0, out_ptr);
@@ -781,7 +778,6 @@ impl CompactD4PairTable {
                 }};
             }
 
-            // Pass 1: views 0..4 (8 YMM accumulators, zero spills).
             let (sum_lo0, sum_hi0) = {
                 let (mut lo0, mut hi0) = (b_lo, b_hi);
                 let (mut lo1, mut hi1) = (b_lo, b_hi);
@@ -842,7 +838,6 @@ impl CompactD4PairTable {
                 )
             };
 
-            // Pass 2: views 4..8.
             let (sum_lo1, sum_hi1) = {
                 let (mut lo4, mut hi4) = (b_lo, b_hi);
                 let (mut lo5, mut hi5) = (b_lo, b_hi);
@@ -886,15 +881,16 @@ impl CompactD4PairTable {
         }
     }
 
-    /// ARM NEON forward pass over D4-orbit-grouped 512 B blocks, returning all
-    /// 64 pooled `u8` activations (`[shared[0..16], shared[16..32], phased[0..16], phased[16..32]]`)
-    /// directly in four NEON registers so `Network::evaluate` can feed L1 without
-    /// a stack round-trip.
+    /// Returns the pooled activations in four NEON registers for L1, in order
+    /// `[shared[0..16], shared[16..32], phased[0..16], phased[16..32]]`.
     ///
-    /// Runs four unrolled 2-view passes paired as `(0,5), (1,6), (2,4), (3,7)`,
-    /// which puts both views in the same 256 B half (sharing one base pointer with
-    /// immediate `ldp` offsets) for 104/128 pattern-pass visits and the same 128 B
-    /// cache line for 72/128 visits, eliminating offset-table loads and bit unpacking.
+    /// The view pairing lets both rows share a base pointer with immediate
+    /// `ldp` offsets for 104 of the 128 pattern visits.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `neon` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[inline(always)]
     pub(crate) unsafe fn forward_neon_regs(
@@ -1130,7 +1126,7 @@ impl CompactD4PairTable {
                 }};
             }
 
-            // Pass 0: views (0, 5) with L1 prefetching for cold 10-sq / 9-sq blocks.
+            // Only the first pass prefetches the 10- and 9-square blocks.
             let (mut sum_shared, mut sum_phased) = {
                 let (mut s_va, mut p_va, mut s_vb, mut p_vb) = init_views!();
                 run_pass_body!(0, 5, true, s_va, p_va, s_vb, p_vb);
@@ -1142,7 +1138,6 @@ impl CompactD4PairTable {
             };
             pass_barrier!(sum_shared, sum_phased);
 
-            // Pass 1: views (1, 6).
             {
                 let (mut s_va, mut p_va, mut s_vb, mut p_vb) = init_views!();
                 run_pass_body!(1, 6, false, s_va, p_va, s_vb, p_vb);
@@ -1153,7 +1148,6 @@ impl CompactD4PairTable {
             }
             pass_barrier!(sum_shared, sum_phased);
 
-            // Pass 2: views (2, 4).
             {
                 let (mut s_va, mut p_va, mut s_vb, mut p_vb) = init_views!();
                 run_pass_body!(2, 4, false, s_va, p_va, s_vb, p_vb);
@@ -1164,7 +1158,6 @@ impl CompactD4PairTable {
             }
             pass_barrier!(sum_shared, sum_phased);
 
-            // Pass 3: views (3, 7).
             {
                 let (mut s_va, mut p_va, mut s_vb, mut p_vb) = init_views!();
                 run_pass_body!(3, 7, false, s_va, p_va, s_vb, p_vb);
@@ -1185,7 +1178,7 @@ impl CompactD4PairTable {
 
     #[cfg(all(test, target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
-    pub(crate) unsafe fn forward_neon(
+    unsafe fn forward_neon(
         &self,
         canon: &D4OrbitCanon,
         pattern_feature: &PatternFeature,
@@ -1203,10 +1196,6 @@ impl CompactD4PairTable {
         }
     }
 }
-
-// ============================================================================
-// Small network: D4-orbit-grouped r^2-paired 16-unit table (~22.5 MB/phase)
-// ============================================================================
 
 /// Slot offsets (in 32-byte = 2-view YMM units) of each orbit group in
 /// [`OrbitD4SmallTable::weights`].
@@ -1251,11 +1240,9 @@ mod small_layout {
 /// Stores one 128-byte block per `(orbit, val)` (64 bytes for diagonals `24..26`),
 /// pairing views `{v, r^2(v)}` into 32-byte slots (`[lo: 16 B, hi: 16 B]`). Because `r^2`
 /// (180-degree rotation) lies in the center of D4, every pattern in an orbit maps each
-/// 32-byte slot onto a fixed view pair with compile-time-known orientation (~22.5 MB/phase,
-/// zero runtime lookup tables, natural `[0..16]` lane order on every target).
+/// 32-byte slot onto a fixed view pair with a known orientation.
 pub(crate) struct OrbitD4SmallTable {
     biases: Align64<[i16; Self::UNITS]>,
-    /// Packed `r^2`-paired weights (`small_layout::TOTAL_BYTES` ≈ 22.53 MB).
     weights: AlignedBuffer<i8>,
 }
 
@@ -1374,7 +1361,7 @@ impl OrbitD4SmallTable {
     /// Runs the forward pass, initializing all 16 bytes of `output`.
     #[cfg(test)]
     #[inline(always)]
-    pub(crate) fn forward(
+    fn forward(
         &self,
         pattern_feature: &PatternFeature,
         output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
@@ -1609,7 +1596,7 @@ impl OrbitD4SmallTable {
 
     #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
-    pub(crate) unsafe fn forward_avx512(
+    unsafe fn forward_avx512(
         &self,
         pattern_feature: &PatternFeature,
         output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
@@ -1626,15 +1613,15 @@ impl OrbitD4SmallTable {
         }
     }
 
-    /// Single-pass AVX-512 path over the orbit-grouped `r^2`-paired 22.5 MB table,
-    /// returning the 16 pooled activations in natural `[0..16]` order as a single
-    /// 16-lane `i16` YMM register.
+    /// Returns the 16 pooled activations in natural order as one `i16` YMM register.
     ///
-    /// Uses 8 volatile ZMM accumulators (normal and swapped orientations for each of
-    /// the 4 `{v, r^2(v)}` view pairs) with zero-instruction scheduling barriers so
-    /// every pattern pointer is computed once, all 8 accumulators stay in volatile
-    /// registers with zero `savexmm` spills, and only 4 `vshufi64x2` shuffles are
-    /// needed to merge the swapped accumulators before pooling.
+    /// Separate ZMM accumulators for the two orientations defer swapping until
+    /// pooling, so each view pair needs only one `vshufi64x2`.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `avx512bw` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[inline(always)]
     pub(crate) unsafe fn forward_avx512_16_i16_reg(
@@ -1943,15 +1930,15 @@ impl OrbitD4SmallTable {
         }
     }
 
-    /// Two-half AVX2 path over the orbit-grouped `r^2`-paired 22.5 MB table,
-    /// returning the 16 pooled activations in natural `[0..16]` order as a single
-    /// 16-lane `i16` YMM register.
+    /// Returns the 16 pooled activations in natural order as one `i16` YMM register.
     ///
-    /// Precomputes all 32 pattern byte offsets into a 128-byte stack array with 4 AVX2
-    /// iterations, then processes view pairs `(0, 1)` and `(2, 3)` in two 4-YMM halves
-    /// using 32-byte `vmovdqa` loads + `vpunpck{l,h}bw` + `vpmaddubsw(1, ...)` + `vpaddw`.
-    /// Pooling the first half immediately into one YMM register keeps peak register
-    /// pressure well inside 16 YMMs with zero YMM spills and minimal `savexmm` saves.
+    /// Pooling the first two view pairs before processing the other two limits
+    /// register pressure on AVX2.
+    ///
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `avx2` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
@@ -1966,7 +1953,7 @@ impl OrbitD4SmallTable {
 
         unsafe {
             let mut base_off = Align64([0u32; 32]);
-            let pf_ptr = (&pattern_feature[0] as *const u16).cast::<__m128i>();
+            let pf_ptr = pattern_feature.as_ptr().cast::<__m128i>();
             let gb_ptr = small_layout::GROUP_BASES.0.as_ptr().cast::<__m256i>();
             let mut bo_ptr = base_off.0.as_mut_ptr().cast::<__m256i>();
             let g5_shifts = _mm256_setr_epi32(6, 6, 7, 7, 7, 7, 7, 7);
@@ -2380,7 +2367,7 @@ impl OrbitD4SmallTable {
         not(target_feature = "avx512bw")
     ))]
     #[target_feature(enable = "avx2")]
-    pub(crate) unsafe fn forward_avx2(
+    unsafe fn forward_avx2(
         &self,
         pattern_feature: &PatternFeature,
         output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
@@ -2397,14 +2384,13 @@ impl OrbitD4SmallTable {
         }
     }
 
-    /// Single-pass ARM NEON forward pass over the orbit-grouped `r^2`-paired 22.5 MB
-    /// table, returning the 8-view pooled `u16` sums (before rounding `>> 8`) in natural
-    /// `[0..16]` order as two `uint16x8_t` registers so `NetworkSmall` can fuse
-    /// the final rounding shift and `i16` dot product without touching memory.
+    /// Returns the eight-view `u16` sums in natural order in two NEON registers.
+    /// `NetworkSmall` applies the rounded shift by 8 before its `i16` dot product.
     ///
-    /// Keeps all 8 views (`16 int16x8_t` accumulators) resident in caller-saved NEON
-    /// registers so every pattern's 128-byte (64-byte for G5) block is visited once
-    /// with 32-byte `ldp` pair loads and zero offset-table lookups or stack spills.
+    /// # Safety
+    ///
+    /// Caller must run on a CPU with `neon` enabled and `pattern_feature` must
+    /// contain valid in-range pattern feature values.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[inline(always)]
     pub(crate) unsafe fn forward_neon_16_pooled_u16_regs(
@@ -2772,7 +2758,7 @@ impl OrbitD4SmallTable {
 
     #[cfg(all(test, target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
-    pub(crate) unsafe fn forward_neon(
+    unsafe fn forward_neon(
         &self,
         pattern_feature: &PatternFeature,
         output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
@@ -2896,43 +2882,6 @@ mod tests {
             );
 
             assert_eq!(table.forward(canon, pf).0, expected, "dispatch case {i}");
-
-            #[cfg(all(
-                target_arch = "x86_64",
-                target_feature = "avx2",
-                not(target_feature = "avx512bw")
-            ))]
-            {
-                let mut avx2_out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
-                unsafe { table.forward_avx2(canon, pf, &mut avx2_out) };
-                assert_eq!(
-                    unsafe { avx2_out.assume_init_ref() }.0,
-                    expected,
-                    "avx2 case {i}"
-                );
-            }
-
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-            {
-                let mut avx512_out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
-                unsafe { table.forward_avx512(canon, pf, &mut avx512_out) };
-                assert_eq!(
-                    unsafe { avx512_out.assume_init_ref() }.0,
-                    expected,
-                    "avx512 case {i}"
-                );
-            }
-
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            {
-                let mut neon_out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
-                unsafe { table.forward_neon(canon, pf, &mut neon_out) };
-                assert_eq!(
-                    unsafe { neon_out.assume_init_ref() }.0,
-                    expected,
-                    "neon case {i}"
-                );
-            }
         }
     }
 
@@ -2968,44 +2917,134 @@ mod tests {
                 expected,
                 "dispatch case {i}"
             );
+        }
+    }
 
-            #[cfg(all(
-                target_arch = "x86_64",
-                target_feature = "avx2",
-                not(target_feature = "avx512bw")
-            ))]
-            {
-                let mut avx2_out = Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
-                unsafe { table.forward_avx2(pf, &mut avx2_out) };
-                assert_eq!(
-                    unsafe { avx2_out.assume_init_ref() }.0,
-                    expected,
-                    "avx2 case {i}"
-                );
-            }
+    #[test]
+    fn compact_d4_table_pair_boundary_values_and_multi_phase() {
+        let pf = test_pattern(997);
+        let canon = d4_orbit_canon();
 
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-            {
-                let mut avx512_out =
-                    Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
-                unsafe { table.forward_avx512(pf, &mut avx512_out) };
-                assert_eq!(
-                    unsafe { avx512_out.assume_init_ref() }.0,
-                    expected,
-                    "avx512 case {i}"
-                );
-            }
+        // Exercise u16 high-bit pooling + 255 saturation (u=0), negative clamp with i8::MIN (u=1),
+        // i16 wrapping overflow (u=2), i16 wrapping underflow (u=3), and i8::MIN/MAX pairs (u=4..5).
+        let mut shared_bias = [0i16; 32];
+        shared_bias[0] = 300;
+        shared_bias[1] = -100;
+        shared_bias[2] = i16::MAX - 10;
+        shared_bias[3] = i16::MIN + 10;
+        shared_bias[4] = 4096;
+        shared_bias[5] = -3900;
 
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            {
-                let mut neon_out = Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
-                unsafe { table.forward_neon(pf, &mut neon_out) };
-                assert_eq!(
-                    unsafe { neon_out.assume_init_ref() }.0,
-                    expected,
-                    "neon case {i}"
-                );
+        let mut phased0_bias = [0i16; 32];
+        phased0_bias[0] = 255;
+
+        let mut phased1_bias = [0i16; 32];
+        phased1_bias[1] = 255;
+
+        let mut shared_weights = vec![0i8; INPUT_FEATURE_DIMS * 32];
+        let mut phased0_weights = vec![0i8; INPUT_FEATURE_DIMS * 32];
+        let mut phased1_weights = vec![0i8; INPUT_FEATURE_DIMS * 32];
+        let perm = d4_global_perm();
+        for p in 0..NUM_PATTERN_FEATURES {
+            for &src_g in &perm[pf.row(p)] {
+                let base = src_g as usize * 32;
+                shared_weights[base] = 127;
+                shared_weights[base + 1] = i8::MIN;
+                shared_weights[base + 2] = 127;
+                shared_weights[base + 3] = i8::MIN;
+                shared_weights[base + 4] = i8::MIN;
+                shared_weights[base + 5] = 127;
+                phased0_weights[base] = -3;
+                phased1_weights[base + 1] = -4;
             }
         }
+
+        let mut writer = NrwWriter::new();
+        writer.write_i16(&shared_bias);
+        writer.write_i8(&shared_weights);
+        writer.write_i16(&phased0_bias);
+        writer.write_i8(&phased0_weights);
+        writer.write_i16(&phased1_bias);
+        writer.write_i8(&phased1_weights);
+        let bytes = writer.finish();
+
+        let mut reader = NrwReader::new(&bytes).unwrap();
+        let tables = CompactD4PairTable::load_phases::<2>(&mut reader).unwrap();
+        reader.expect_eof().unwrap();
+
+        let shared_expected = reference_forward::<32, 7>(&shared_bias, &shared_weights, &pf);
+        assert_eq!(shared_expected[0], 255);
+        assert_eq!(shared_expected[1], 0);
+        assert_eq!(shared_expected[2], 0);
+        assert_eq!(shared_expected[3], 255);
+
+        let phases = [
+            (&tables[0], &phased0_bias, &phased0_weights, [198, 0]),
+            (&tables[1], &phased1_bias, &phased1_weights, [0, 126]),
+        ];
+        for (phase, (table, p_bias, p_weights, lanes)) in phases.into_iter().enumerate() {
+            let mut expected = [0u8; 64];
+            expected[..32].copy_from_slice(&shared_expected);
+            expected[32..].copy_from_slice(&reference_forward::<32, 7>(p_bias, p_weights, &pf));
+            assert_eq!(expected[32..34], lanes, "reference phase {phase}");
+
+            let mut scalar_out = Align64::<[MaybeUninit<u8>; 64]>::uninit();
+            table.forward_scalar(canon, &pf, &mut scalar_out);
+            assert_eq!(
+                unsafe { scalar_out.assume_init_ref() }.0,
+                expected,
+                "scalar phase {phase}"
+            );
+            assert_eq!(
+                table.forward(canon, &pf).0,
+                expected,
+                "dispatch phase {phase}"
+            );
+        }
+    }
+
+    #[test]
+    fn orbit_d4_small_table_boundary_values() {
+        let pf = test_pattern(997);
+        let mut bias = [0i16; OrbitD4SmallTable::UNITS];
+        bias[0] = 300;
+        bias[1] = -100;
+        bias[2] = i16::MAX - 10;
+        bias[3] = i16::MIN + 10;
+        bias[4] = 4096;
+        bias[5] = -3900;
+
+        let mut weights = vec![0i8; INPUT_FEATURE_DIMS * OrbitD4SmallTable::UNITS];
+        let perm = d4_global_perm();
+        for p in 0..NUM_PATTERN_FEATURES {
+            for &src_g in &perm[pf.row(p)] {
+                let base = src_g as usize * OrbitD4SmallTable::UNITS;
+                weights[base] = 127;
+                weights[base + 1] = i8::MIN;
+                weights[base + 2] = 127;
+                weights[base + 3] = i8::MIN;
+                weights[base + 4] = i8::MIN;
+                weights[base + 5] = 127;
+            }
+        }
+
+        let mut writer = NrwWriter::new();
+        writer.write_i16(&bias);
+        writer.write_i8(&weights);
+        let bytes = writer.finish();
+        let mut reader = NrwReader::new(&bytes).unwrap();
+        let table = OrbitD4SmallTable::load(&mut reader).unwrap();
+        reader.expect_eof().unwrap();
+
+        let expected = reference_forward::<{ OrbitD4SmallTable::UNITS }, 8>(&bias, &weights, &pf);
+        assert_eq!(expected[0], 254);
+        assert_eq!(expected[1], 0);
+        assert_eq!(expected[2], 0);
+        assert_eq!(expected[3], 254);
+
+        assert_eq!(table.forward_scalar(&pf), expected);
+        let mut dispatch_out = Align64::<[MaybeUninit<u8>; OrbitD4SmallTable::UNITS]>::uninit();
+        table.forward(&pf, &mut dispatch_out);
+        assert_eq!(unsafe { dispatch_out.assume_init_ref() }.0, expected);
     }
 }

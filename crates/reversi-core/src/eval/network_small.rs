@@ -1,9 +1,5 @@
-//! Small neural network for endgame evaluation (ply 30-49).
-//!
-//! Architecture (NRW1):
-//! - 1 shared `OrbitD4SmallTable` (~22.5 MB, `r^2`-paired 128 B/val)
-//! - 20 per-ply linear output layers (`i32` bias + `i16[16]` weights)
-//! - `score = ((bias + dot(x_shared, W_out)) >> 6).clamp(Score::MIN + 1, Score::MAX - 1)`
+//! The small network shares one 16-unit D4 input table across 20 plies.
+//! Each ply has a linear output layer with an `i32` bias and 16 `i16` weights.
 
 use std::io;
 use std::path::Path;
@@ -14,25 +10,17 @@ use crate::eval::pattern_feature::PatternFeature;
 use crate::score::Score;
 use crate::util::align::Align64;
 
-/// Hidden layer dimension (8-view pooled `OrbitD4SmallTable` output).
 const SHARED_OUTPUT_DIMS: usize = OrbitD4SmallTable::UNITS;
 
-/// Fixed-point scaling factor for output weights (divide by 2^6).
-const OUTPUT_WEIGHT_SCALE_BITS: u32 = 6;
+const _: () = assert!(SHARED_OUTPUT_DIMS == 16);
 
-/// Number of output layers (one per endgame ply from 30 to 49).
+const OUTPUT_WEIGHT_SCALE_BITS: u32 = 6;
 const NUM_OUTPUT_LAYERS: usize = 20;
 
-/// The ply at which the endgame small network range begins (inclusive).
 pub(crate) const ENDGAME_START_PLY: usize = 30;
-
-/// The ply at which the endgame small network range ends (exclusive).
 pub(crate) const ENDGAME_END_PLY: usize = ENDGAME_START_PLY + NUM_OUTPUT_LAYERS;
 
-/// Small neural network optimized for endgame positions (ply 30-49).
-///
-/// Output weights and biases are stored in SoA form so each ply's 16 `i16`
-/// weights are 32-byte aligned and all 20 biases fit in two cache lines.
+/// Endgame evaluator for plies 30 through 49.
 pub struct NetworkSmall {
     input_layer: OrbitD4SmallTable,
     output_weights: Align64<[[i16; SHARED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS]>,
@@ -40,7 +28,7 @@ pub struct NetworkSmall {
 }
 
 impl NetworkSmall {
-    /// Creates a new small network from an NRW1 weights file.
+    /// Loads the small network from a weights file.
     ///
     /// # Errors
     ///
@@ -50,7 +38,7 @@ impl NetworkSmall {
         Self::from_bytes(&bytes)
     }
 
-    /// Creates a new small network from an NRW1 in-memory blob.
+    /// Decodes the small network from the supplied weights.
     ///
     /// # Errors
     ///
@@ -80,7 +68,7 @@ impl NetworkSmall {
         })
     }
 
-    /// Evaluates a position using the small network.
+    /// Returns the score from the perspective encoded by `pattern_feature`.
     ///
     /// # Panics
     ///
@@ -92,16 +80,13 @@ impl NetworkSmall {
 
         cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx512bw") => {
-                // SAFETY: `avx512bw` is statically enabled.
-                unsafe { self.evaluate_avx512(pattern_feature, ply) }
+                self.evaluate_avx512(pattern_feature, ply)
             }
             all(target_arch = "x86_64", target_feature = "avx2") => {
-                // SAFETY: `avx2` is statically enabled.
-                unsafe { self.evaluate_avx2(pattern_feature, ply) }
+                self.evaluate_avx2(pattern_feature, ply)
             }
             all(target_arch = "aarch64", target_feature = "neon") => {
-                // SAFETY: `neon` is statically enabled.
-                unsafe { self.evaluate_neon(pattern_feature, ply) }
+                self.evaluate_neon(pattern_feature, ply)
             }
             _ => {
                 let ply_offset = ply - ENDGAME_START_PLY;
@@ -122,12 +107,9 @@ impl NetworkSmall {
         Score::from_raw(score)
     }
 
-    /// Evaluates using AVX-512BW (`vpmaddwd` computes the 16-lane `i16` dot
-    /// product in one YMM register).
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-    #[target_feature(enable = "avx512bw")]
     #[inline(never)]
-    unsafe fn evaluate_avx512(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+    fn evaluate_avx512(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         use crate::eval::util::m256_hadd;
         use std::arch::x86_64::*;
 
@@ -141,16 +123,13 @@ impl NetworkSmall {
         }
     }
 
-    /// Evaluates using AVX2 (`vpmaddwd` computes the 16-lane `i16` dot
-    /// product in one YMM register).
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
         not(target_feature = "avx512bw")
     ))]
-    #[target_feature(enable = "avx2")]
     #[inline(never)]
-    unsafe fn evaluate_avx2(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+    fn evaluate_avx2(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         use crate::eval::util::m256_hadd;
         use std::arch::x86_64::*;
 
@@ -164,12 +143,9 @@ impl NetworkSmall {
         }
     }
 
-    /// Evaluates using ARM NEON, keeping the 16 pooled activations in registers
-    /// and fusing the rounded `>> 8` shift with the 16-lane `i16` output dot product.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[target_feature(enable = "neon")]
     #[inline(never)]
-    unsafe fn evaluate_neon(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+    fn evaluate_neon(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
         use std::arch::aarch64::*;
 
         let ply_offset = ply - ENDGAME_START_PLY;
@@ -221,8 +197,27 @@ mod tests {
         INPUT_FEATURE_DIMS, NUM_PATTERN_FEATURES, calc_pattern_size,
     };
 
+    #[track_caller]
+    fn assert_scores(net: &NetworkSmall, pf: &PatternFeature, expected: [i32; 20]) {
+        for (off, score) in expected.into_iter().enumerate() {
+            let ply = 30 + off;
+            assert_eq!(net.evaluate(pf, ply).value(), score, "ply {ply}");
+
+            #[cfg(any(
+                all(target_arch = "x86_64", target_feature = "avx2"),
+                all(target_arch = "aarch64", target_feature = "neon")
+            ))]
+            {
+                let sum =
+                    NetworkSmall::forward_scalar(pf, &net.input_layer, &net.output_weights.0[off]);
+                let scalar = NetworkSmall::finalize_score(sum, net.output_biases[off]);
+                assert_eq!(scalar.value(), score, "scalar ply {ply}");
+            }
+        }
+    }
+
     #[test]
-    fn small_network_round_trips_nrw1_and_matches_scalar_reference() {
+    fn small_network_round_trips_weights_and_uses_the_selected_output_layer() {
         let mut writer = NrwWriter::new();
         let mut bias = [0i16; SHARED_OUTPUT_DIMS];
         bias[0] = 100;
@@ -252,17 +247,16 @@ mod tests {
         for idx in 0..NUM_PATTERN_FEATURES {
             pf.set(idx, ((idx * 37 + 5) % calc_pattern_size(idx)) as u16);
         }
-        // All eight views reach the maximum on unit 1 and round up on unit 2.
-        assert_eq!(&net.input_layer.forward_scalar(&pf)[1..3], &[254, 1]);
-        for ply in ENDGAME_START_PLY..ENDGAME_END_PLY {
-            let ply_off = ply - ENDGAME_START_PLY;
-            let weights = &net.output_weights.0[ply_off];
-            let scalar = NetworkSmall::forward_scalar(&pf, &net.input_layer, weights);
-            let expected = NetworkSmall::finalize_score(scalar, net.output_biases[ply_off]).value();
-            assert_eq!(net.evaluate(&pf, ply).value(), expected);
+        pf.set(0, 1);
+        let activations = net.input_layer.forward_scalar(&pf);
+        assert_eq!([0, 1, 2, 15].map(|u| activations[u]), [40, 254, 1, 24]);
+        assert_scores(&net, &pf, std::array::from_fn(|off| 255 + off as i32));
+
+        for ply in [29, 50] {
+            let result = std::panic::catch_unwind(|| net.evaluate(&pf, ply));
+            assert!(result.is_err(), "accepted ply {ply}");
         }
 
-        // Reject truncated or trailing data.
         assert_eq!(
             NetworkSmall::from_bytes(&bytes[..bytes.len() - 1])
                 .err()
@@ -276,5 +270,53 @@ mod tests {
             NetworkSmall::from_bytes(&extra).err().unwrap().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn small_network_covers_all_lanes_negative_scores_and_clamping() {
+        let mut writer = NrwWriter::new();
+        let input_bias: [i16; SHARED_OUTPUT_DIMS] = std::array::from_fn(|u| 40 + (u as i16) * 14);
+        writer.write_i16(&input_bias);
+        writer.write_i8(&vec![0i8; INPUT_FEATURE_DIMS * SHARED_OUTPUT_DIMS]);
+
+        let mut output_biases = [0i32; NUM_OUTPUT_LAYERS];
+        let mut output_weights = [[0i16; SHARED_OUTPUT_DIMS]; NUM_OUTPUT_LAYERS];
+        for ply_off in 0..NUM_OUTPUT_LAYERS {
+            output_weights[ply_off] = std::array::from_fn(|u| {
+                let mag = ((ply_off + 1) * 37 + (u + 1) * 19) as i16;
+                if (u + ply_off) % 2 == 0 { mag } else { -mag }
+            });
+            output_biases[ply_off] = -64 * (ply_off as i32 + 1) - 13;
+        }
+        output_weights[0][0] = i16::MAX;
+        output_weights[0][1] = i16::MIN;
+        output_biases[1] = 10_000_000;
+        output_biases[2] = -10_000_000;
+        output_biases[3] = i32::MAX;
+        output_biases[4] = i32::MIN;
+        output_weights[5] = [-1i16; SHARED_OUTPUT_DIMS];
+        output_biases[5] = -33;
+
+        for ply_off in 0..NUM_OUTPUT_LAYERS {
+            writer.write_i32(&[output_biases[ply_off]]);
+            writer.write_i16(&output_weights[ply_off]);
+        }
+
+        let net = NetworkSmall::from_bytes(&writer.finish()).unwrap();
+        let activations = input_bias.map(|bias| {
+            let view = (i32::from(bias).pow(2) + 4) / 8;
+            (8 * view + 128) / 256
+        });
+        let reference_score = |off: usize| {
+            let dot: i32 = activations
+                .into_iter()
+                .zip(output_weights[off])
+                .map(|(x, w)| x * i32::from(w))
+                .sum();
+            let total = (i64::from(dot) + i64::from(output_biases[off])) as i32;
+            total.div_euclid(64).clamp(-16_383, 16_383)
+        };
+        let expected = std::array::from_fn(reference_score);
+        assert_scores(&net, &PatternFeature::new(), expected);
     }
 }

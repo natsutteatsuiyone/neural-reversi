@@ -191,10 +191,9 @@ def mainFields : List Field :=
     (List.replicate 60 [Field.rawI32 16, .riceI8 (16 * 64), .rawI32 32, .riceI8 (32 * 32),
       .rawI32 1, .riceI16 160]).flatten
 
-/-- `NetworkSmall::from_bytes`: three phase tables, then thirty output heads. -/
 def smallFields : List Field :=
-  (List.replicate 3 [Field.riceI16 16, .riceI8 (inputRows * 16)]).flatten ++
-    (List.replicate 30 [Field.rawI32 1, .riceI16 16]).flatten
+  [.riceI16 16, .riceI8 (inputRows * 16)] ++
+    (List.replicate 20 [Field.rawI32 1, .riceI16 16]).flatten
 
 def HeaderContract : Prop :=
   ∀ data : List Nat,
@@ -736,8 +735,8 @@ theorem loadContract_proven : LoadContract := by
         exact ⟨ho, hr, len, each⟩
 
 def LayoutContract : Prop :=
-  mainFields.length = 374 ∧ smallFields.length = 66 ∧
-  (mainFields.map Field.count).sum = 207848156 ∧ (smallFields.map Field.count).sum = 44510382
+  mainFields.length = 374 ∧ smallFields.length = 42 ∧
+  (mainFields.map Field.count).sum = 207848156 ∧ (smallFields.map Field.count).sum = 14836964
 
 theorem layoutContract_proven : LayoutContract := by
   unfold LayoutContract
