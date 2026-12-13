@@ -28,27 +28,26 @@ theorem literalLane_eq (leftMask rightMask player opponent : Word) (step : Nat) 
   unfold literalLane
   dsimp only
   have negOne : (-1#64) = BitVec.allOnes 64 := by decide
-  simp only [negOne,add_allOnes_eq_sub_one]
-  rw [cmpeq_erase,cmpgt_gate,← shadow_three_stages]
+  simp only [negOne, add_allOnes_eq_sub_one]
+  rw [cmpeq_erase, cmpgt_gate, ← shadow_three_stages]
   rw [BitVec.or_comm]
   rfl
 
-theorem mmFlipPrepared_eq_derived (pp oo : Vec256) (pos : Index64)
-    (valid : pos.toNat < 66) :
-    mmFlipPrepared pp oo pos valid = derivedPrepared ⟨pos.toNat,valid⟩ pp oo := by
+theorem mmFlipPrepared_eq_derived (pp oo : Vec256) (sq : Square) :
+    mmFlipPrepared pp oo sq = derivedPrepared sq pp oo := by
   funext j
-  rcases j with ⟨j,hj⟩
+  rcases j with ⟨j, hj⟩
   have cases : j = 0 ∨ j = 1 := by omega
   rcases cases with rfl | rfl
   · change
-      literalLane (mask66 ⟨pos.toNat,valid⟩ 0) (mask66 ⟨pos.toNat,valid⟩ 4) (pp 0) (oo 0) 1 |||
-        literalLane (mask66 ⟨pos.toNat,valid⟩ 2) (mask66 ⟨pos.toNat,valid⟩ 6) (pp 2) (oo 2) 9 = _
-    rw [literalLane_eq,literalLane_eq]
+      literalLane (loadLeft sq 0) (loadRight sq 0) (pp 0) (oo 0) 1 |||
+        literalLane (loadLeft sq 2) (loadRight sq 2) (pp 2) (oo 2) 9 = _
+    rw [literalLane_eq, literalLane_eq]
     rfl
   · change
-      literalLane (mask66 ⟨pos.toNat,valid⟩ 1) (mask66 ⟨pos.toNat,valid⟩ 5) (pp 1) (oo 1) 8 |||
-        literalLane (mask66 ⟨pos.toNat,valid⟩ 3) (mask66 ⟨pos.toNat,valid⟩ 7) (pp 3) (oo 3) 7 = _
-    rw [literalLane_eq,literalLane_eq]
+      literalLane (loadLeft sq 1) (loadRight sq 1) (pp 1) (oo 1) 8 |||
+        literalLane (loadLeft sq 3) (loadRight sq 3) (pp 3) (oo 3) 7 = _
+    rw [literalLane_eq, literalLane_eq]
     rfl
 
 theorem flip_eq_summary (sq : Square) (player opponent : Word) :
@@ -57,12 +56,6 @@ theorem flip_eq_summary (sq : Square) (player opponent : Word) :
   rw [mmFlipPrepared_eq_derived]
   dsimp only
   rw [shuffleEpi32_4e]
-  change
-    derivedPrepared ⟨(squareIndex sq).toNat,squareIndex_valid sq⟩ (broadcast player) (broadcast opponent) 0 |||
-      derivedPrepared ⟨(squareIndex sq).toNat,squareIndex_valid sq⟩ (broadcast player) (broadcast opponent) 1 = _
-  have index : (⟨(squareIndex sq).toNat,squareIndex_valid sq⟩ : Index) = publicIndex sq :=
-    Fin.ext (squareIndex_value sq)
-  rw [index]
   exact broadcast_public_reduction sq player opponent
 
 end NeuralReversi.Flip.Avx2

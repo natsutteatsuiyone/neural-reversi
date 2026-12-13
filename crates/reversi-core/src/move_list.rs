@@ -176,12 +176,12 @@ impl MoveList {
                     let x1 = bb.trailing_zeros() as u8;
                     bb &= bb - 1;
 
-                    let (f0, f1) = ctx.flip2_wide_load(x0 as usize, x1 as usize);
-                    let flipped0 = Bitboard::new(f0);
-                    let flipped1 = Bitboard::new(f1);
                     // SAFETY: `x0`, `x1` are bit positions from a legal-move bitboard (0..=63).
                     let sq0 = unsafe { Square::from_u8_unchecked(x0) };
                     let sq1 = unsafe { Square::from_u8_unchecked(x1) };
+                    let (f0, f1) = ctx.flip2_wide_load(sq0, sq1);
+                    let flipped0 = Bitboard::new(f0);
+                    let flipped1 = Bitboard::new(f1);
                     debug_assert!(len + 2 <= LegalMoves::MAX_COUNT);
                     // SAFETY: `moves` holds at most `LegalMoves::MAX_COUNT` squares.
                     unsafe {
@@ -199,10 +199,10 @@ impl MoveList {
 
                 if bb != 0 {
                     let x = bb.trailing_zeros() as u8;
-                    let flipped_bits = ctx.flip1(x as usize);
-                    let flipped = Bitboard::new(flipped_bits);
                     // SAFETY: `x` is a bit position from a legal-move bitboard (0..=63).
                     let sq = unsafe { Square::from_u8_unchecked(x) };
+                    let flipped_bits = ctx.flip1(sq);
+                    let flipped = Bitboard::new(flipped_bits);
                     debug_assert!(len < LegalMoves::MAX_COUNT);
                     // SAFETY: `moves` holds at most `LegalMoves::MAX_COUNT` squares.
                     unsafe { data_ptr.add(len).write(Move::new(sq, flipped)) };

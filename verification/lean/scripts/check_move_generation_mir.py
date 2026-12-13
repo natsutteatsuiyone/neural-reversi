@@ -186,7 +186,7 @@ PAIRED = """
 32: _68 = Bitboard::bits(move _69) -> [return: bb33, unwind: cleanup];
 33: _72 = copy _10;
     _71 = Bitboard::bits(move _72) -> [return: bb34, unwind: cleanup];
-34: _67 = flip_avx512::BoardCtx::new(move _68, move _71) -> [return: bb35, unwind: cleanup];
+34: _67 = BoardCtx::new(move _68, move _71) -> [return: bb35, unwind: cleanup];
 35: _74 = copy _10;
     _73 = Bitboard::bits(move _74) -> [return: bb36, unwind: cleanup];
 
@@ -214,9 +214,9 @@ PAIRED = """
 # Either pop two bits in ascending order, or skip the tail if the mask is now empty.
 45: _94 = copy _12;
     _93 = core::num::<impl u64>::trailing_zeros(move _94) -> [return: bb47, unwind: cleanup];
-46: _159 = copy _12;
-    _158 = Ne(move _159, const 0_u64);
-    switchInt(move _158) -> [0: bb77, otherwise: bb76];
+46: _157 = copy _12;
+    _156 = Ne(move _157, const 0_u64);
+    switchInt(move _156) -> [0: bb77, otherwise: bb76];
 47: _92 = move _93 as u8 (IntToInt);
     _96 = copy _12;
     _97 = SubWithOverflow(copy _96, const 1_u64);
@@ -233,126 +233,123 @@ PAIRED = """
 # Feed both popped squares to the paired callee and preserve lane identity.
 50: _101 = move (_103.0: u64);
     _12 = BitAnd(copy _12, move _101);
-    _107 = &_67;
-    _109 = copy _92;
-    _108 = move _109 as usize (IntToInt);
-    _111 = copy _98;
-    _110 = move _111 as usize (IntToInt);
-    _106 = flip_avx512::BoardCtx::flip2_wide_load(move _107, move _108, move _110) -> [return: bb51, unwind: cleanup];
-51: _104 = copy (_106.0: u64);
-    _105 = copy (_106.1: u64);
-    _113 = copy _104;
-    _112 = Bitboard::new(move _113) -> [return: bb52, unwind: cleanup];
-52: _115 = copy _105;
-    _114 = Bitboard::new(move _115) -> [return: bb53, unwind: cleanup];
-53: _117 = copy _92;
-    _116 = Square::from_u8_unchecked(move _117) -> [return: bb54, unwind: cleanup];
-54: _119 = copy _98;
-    _118 = Square::from_u8_unchecked(move _119) -> [return: bb55, unwind: cleanup];
+    _105 = copy _92;
+    _104 = Square::from_u8_unchecked(move _105) -> [return: bb51, unwind: cleanup];
+51: _107 = copy _98;
+    _106 = Square::from_u8_unchecked(move _107) -> [return: bb52, unwind: cleanup];
+52: _111 = &_67;
+    _112 = copy _104;
+    _113 = copy _106;
+    _110 = BoardCtx::flip2_wide_load(move _111, move _112, move _113) -> [return: bb53, unwind: cleanup];
+53: _108 = copy (_110.0: u64);
+    _109 = copy (_110.1: u64);
+    _115 = copy _108;
+    _114 = Bitboard::new(move _115) -> [return: bb54, unwind: cleanup];
+54: _117 = copy _109;
+    _116 = Bitboard::new(move _117) -> [return: bb55, unwind: cleanup];
 
 # Check space for both initialized records before writing them at len and len+1.
-55: _121 = const true;
-    switchInt(move _121) -> [0: bb60, otherwise: bb56];
-56: _125 = copy _66;
-    _126 = AddWithOverflow(copy _125, const 2_usize);
-    assert(!move (_126.1: bool), "attempt to compute `{} + {}`, which would overflow", move _125, const 2_usize) -> [success: bb57, unwind: cleanup];
-57: _124 = move (_126.0: usize);
-    _123 = Le(move _124, const legal_moves::LegalMoves::MAX_COUNT);
-    switchInt(move _123) -> [0: bb59, otherwise: bb58];
+55: _119 = const true;
+    switchInt(move _119) -> [0: bb60, otherwise: bb56];
+56: _123 = copy _66;
+    _124 = AddWithOverflow(copy _123, const 2_usize);
+    assert(!move (_124.1: bool), "attempt to compute `{} + {}`, which would overflow", move _123, const 2_usize) -> [success: bb57, unwind: cleanup];
+57: _122 = move (_124.0: usize);
+    _121 = Le(move _122, const legal_moves::LegalMoves::MAX_COUNT);
+    switchInt(move _121) -> [0: bb59, otherwise: bb58];
 58: goto -> bb61;
-59: _127 = panic(const "assertion failed: len + 2 <= LegalMoves::MAX_COUNT") -> cleanup;
+59: _125 = panic(const "assertion failed: len + 2 <= LegalMoves::MAX_COUNT") -> cleanup;
 60: goto -> bb61;
-61: _131 = copy _5;
-    _132 = copy _66;
-    _130 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _131, move _132) -> [return: bb62, unwind: cleanup];
-62: _134 = copy _116;
-    _135 = copy _112;
-    _133 = move_list::Move::new(move _134, move _135) -> [return: bb63, unwind: cleanup];
-63: _129 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _130, move _133) -> [return: bb64, unwind: cleanup];
-64: _138 = copy _5;
-    _140 = copy _66;
-    _141 = AddWithOverflow(copy _140, const 1_usize);
-    assert(!move (_141.1: bool), "attempt to compute `{} + {}`, which would overflow", move _140, const 1_usize) -> [success: bb65, unwind: cleanup];
-65: _139 = move (_141.0: usize);
-    _137 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _138, move _139) -> [return: bb66, unwind: cleanup];
-66: _143 = copy _118;
-    _144 = copy _114;
-    _142 = move_list::Move::new(move _143, move _144) -> [return: bb67, unwind: cleanup];
-67: _136 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _137, move _142) -> [return: bb68, unwind: cleanup];
+61: _129 = copy _5;
+    _130 = copy _66;
+    _128 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _129, move _130) -> [return: bb62, unwind: cleanup];
+62: _132 = copy _104;
+    _133 = copy _114;
+    _131 = move_list::Move::new(move _132, move _133) -> [return: bb63, unwind: cleanup];
+63: _127 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _128, move _131) -> [return: bb64, unwind: cleanup];
+64: _136 = copy _5;
+    _138 = copy _66;
+    _139 = AddWithOverflow(copy _138, const 1_usize);
+    assert(!move (_139.1: bool), "attempt to compute `{} + {}`, which would overflow", move _138, const 1_usize) -> [success: bb65, unwind: cleanup];
+65: _137 = move (_139.0: usize);
+    _135 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _136, move _137) -> [return: bb66, unwind: cleanup];
+66: _141 = copy _106;
+    _142 = copy _116;
+    _140 = move_list::Move::new(move _141, move _142) -> [return: bb67, unwind: cleanup];
+67: _134 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _135, move _140) -> [return: bb68, unwind: cleanup];
 
 # Advance by two. Compare both flips with opponent bits in record order, so the last hit wins.
-68: _145 = AddWithOverflow(copy _66, const 2_usize);
-    assert(!move (_145.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _66, const 2_usize) -> [success: bb69, unwind: cleanup];
-69: _66 = move (_145.0: usize);
-    _148 = copy _104;
-    _149 = copy _73;
-    _147 = Eq(move _148, move _149);
-    switchInt(move _147) -> [0: bb71, otherwise: bb70];
-70: _151 = copy _116;
-    _150 = Option::<Square>::Some(move _151);
-    _65 = move _150;
+68: _143 = AddWithOverflow(copy _66, const 2_usize);
+    assert(!move (_143.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _66, const 2_usize) -> [success: bb69, unwind: cleanup];
+69: _66 = move (_143.0: usize);
+    _146 = copy _108;
+    _147 = copy _73;
+    _145 = Eq(move _146, move _147);
+    switchInt(move _145) -> [0: bb71, otherwise: bb70];
+70: _149 = copy _104;
+    _148 = Option::<Square>::Some(move _149);
+    _65 = move _148;
     goto -> bb72;
 71: goto -> bb72;
-72: _153 = copy _105;
-    _154 = copy _73;
-    _152 = Eq(move _153, move _154);
-    switchInt(move _152) -> [0: bb74, otherwise: bb73];
-73: _156 = copy _118;
-    _155 = Option::<Square>::Some(move _156);
-    _65 = move _155;
+72: _151 = copy _109;
+    _152 = copy _73;
+    _150 = Eq(move _151, move _152);
+    switchInt(move _150) -> [0: bb74, otherwise: bb73];
+73: _154 = copy _106;
+    _153 = Option::<Square>::Some(move _154);
+    _65 = move _153;
     goto -> bb75;
 74: goto -> bb75;
 75: goto -> bb40;
 
 # If an odd square remains, write its scalar AVX512 flip and advance one slot.
-76: _162 = copy _12;
-    _161 = core::num::<impl u64>::trailing_zeros(move _162) -> [return: bb78, unwind: cleanup];
+76: _160 = copy _12;
+    _159 = core::num::<impl u64>::trailing_zeros(move _160) -> [return: bb78, unwind: cleanup];
 77: goto -> bb94;
-78: _160 = move _161 as u8 (IntToInt);
-    _164 = &_67;
-    _166 = copy _160;
-    _165 = move _166 as usize (IntToInt);
-    _163 = flip_avx512::BoardCtx::flip1(move _164, move _165) -> [return: bb79, unwind: cleanup];
-79: _168 = copy _163;
-    _167 = Bitboard::new(move _168) -> [return: bb80, unwind: cleanup];
-80: _170 = copy _160;
-    _169 = Square::from_u8_unchecked(move _170) -> [return: bb81, unwind: cleanup];
-81: _172 = const true;
-    switchInt(move _172) -> [0: bb85, otherwise: bb82];
-82: _175 = copy _66;
-    _174 = Lt(move _175, const legal_moves::LegalMoves::MAX_COUNT);
-    switchInt(move _174) -> [0: bb84, otherwise: bb83];
+78: _158 = move _159 as u8 (IntToInt);
+    _162 = copy _158;
+    _161 = Square::from_u8_unchecked(move _162) -> [return: bb79, unwind: cleanup];
+79: _164 = &_67;
+    _165 = copy _161;
+    _163 = BoardCtx::flip1(move _164, move _165) -> [return: bb80, unwind: cleanup];
+80: _167 = copy _163;
+    _166 = Bitboard::new(move _167) -> [return: bb81, unwind: cleanup];
+81: _169 = const true;
+    switchInt(move _169) -> [0: bb85, otherwise: bb82];
+82: _172 = copy _66;
+    _171 = Lt(move _172, const legal_moves::LegalMoves::MAX_COUNT);
+    switchInt(move _171) -> [0: bb84, otherwise: bb83];
 83: goto -> bb86;
-84: _176 = panic(const "assertion failed: len < LegalMoves::MAX_COUNT") -> cleanup;
+84: _173 = panic(const "assertion failed: len < LegalMoves::MAX_COUNT") -> cleanup;
 85: goto -> bb86;
-86: _179 = copy _5;
-    _180 = copy _66;
-    _178 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _179, move _180) -> [return: bb87, unwind: cleanup];
-87: _182 = copy _169;
-    _183 = copy _167;
-    _181 = move_list::Move::new(move _182, move _183) -> [return: bb88, unwind: cleanup];
-88: _177 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _178, move _181) -> [return: bb89, unwind: cleanup];
-89: _184 = AddWithOverflow(copy _66, const 1_usize);
-    assert(!move (_184.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _66, const 1_usize) -> [success: bb90, unwind: cleanup];
-90: _66 = move (_184.0: usize);
-    _186 = copy _163;
-    _187 = copy _73;
-    _185 = Eq(move _186, move _187);
-    switchInt(move _185) -> [0: bb92, otherwise: bb91];
-91: _189 = copy _169;
-    _188 = Option::<Square>::Some(move _189);
-    _65 = move _188;
+86: _176 = copy _5;
+    _177 = copy _66;
+    _175 = std::ptr::mut_ptr::<impl *mut move_list::Move>::add(move _176, move _177) -> [return: bb87, unwind: cleanup];
+87: _179 = copy _161;
+    _180 = copy _166;
+    _178 = move_list::Move::new(move _179, move _180) -> [return: bb88, unwind: cleanup];
+88: _174 = std::ptr::mut_ptr::<impl *mut move_list::Move>::write(move _175, move _178) -> [return: bb89, unwind: cleanup];
+89: _181 = AddWithOverflow(copy _66, const 1_usize);
+    assert(!move (_181.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _66, const 1_usize) -> [success: bb90, unwind: cleanup];
+90: _66 = move (_181.0: usize);
+    _183 = copy _163;
+    _184 = copy _73;
+    _182 = Eq(move _183, move _184);
+    switchInt(move _182) -> [0: bb92, otherwise: bb91];
+91: _186 = copy _161;
+    _185 = Option::<Square>::Some(move _186);
+    _65 = move _185;
     goto -> bb93;
 92: goto -> bb93;
 93: goto -> bb94;
 
 # Publish the actual final length and the accumulated last wipeout.
-94: _191 = copy _7;
-    _192 = copy _66;
-    _190 = std::ptr::mut_ptr::<impl *mut usize>::write(move _191, move _192) -> [return: bb95, unwind: cleanup];
-95: _194 = copy _9;
-    _195 = copy _65;
-    _193 = std::ptr::mut_ptr::<impl *mut Option<Square>>::write(move _194, move _195) -> [return: bb96, unwind: cleanup];
+94: _188 = copy _7;
+    _189 = copy _66;
+    _187 = std::ptr::mut_ptr::<impl *mut usize>::write(move _188, move _189) -> [return: bb95, unwind: cleanup];
+95: _191 = copy _9;
+    _192 = copy _65;
+    _190 = std::ptr::mut_ptr::<impl *mut Option<Square>>::write(move _191, move _192) -> [return: bb96, unwind: cleanup];
 96: goto -> bb98;
 97: goto -> bb98;
 98: return;
@@ -402,7 +399,7 @@ def table(text):
 def check_fill(dump):
     source = mir(dump, FILL).read_text(encoding="utf-8")
     cfg = normal_fill(source)
-    paired = any("flip_avx512::BoardCtx::" in op for ops in cfg.values() for op in ops)
+    paired = any("BoardCtx::flip2_wide_load" in op for ops in cfg.values() for op in ops)
     entry = ENTRY.replace("{early}", "bb97" if paired else "bb56")
     compare("MoveList::fill_in_place", cfg, table(entry + (PAIRED if paired else SCALAR)))
     return paired
@@ -486,7 +483,7 @@ def check_flip_forwarding(dump, paired):
             ["_12 = const 9223372036854775808_u64 as i64 (IntToInt);",
              call(f"_11 = {intr}_mm512_set1_epi64(move _12)", 4, 6)],
             [call(f"_13 = {intr}_mm512_set1_epi64(const -1_i64)", 5, 6)],
-            ["_0 = flip_avx512::BoardCtx { pp: move _3, no: move _6, zero: move _10, msb: move _11, all_ones: move _13 };",
+            ["_0 = BoardCtx { pp: move _3, no: move _6, zero: move _10, msb: move _11, all_ones: move _13 };",
              "return;"], ["unwind"],
         ])
 
@@ -513,11 +510,12 @@ def check_mutants(dump):
     )
     pair = (
         ("Div(move _76, const 2_usize)", "Div(move _76, const 3_usize)"),
-        ("_104 = copy (_106.0: u64);", "_104 = copy (_106.1: u64);"),
-        ("_144 = copy _114;", "_144 = copy _112;"),
-        ("_155 = Option::<Square>::Some(move _156);", "_155 = Option::<Square>::None;"),
+        ("_113 = copy _106;", "_113 = copy _104;"),
+        ("_108 = copy (_110.0: u64);", "_108 = copy (_110.1: u64);"),
+        ("_142 = copy _116;", "_142 = copy _114;"),
+        ("_153 = Option::<Square>::Some(move _154);", "_153 = Option::<Square>::None;"),
         ("0: bb77, otherwise: bb76", "0: bb76, otherwise: bb77"),
-        ("_192 = copy _66;", "_192 = const 1_usize;"),
+        ("_189 = copy _66;", "_189 = const 1_usize;"),
     )
     filename = mir(dump, FILL).name
     return assert_mutants_rejected(

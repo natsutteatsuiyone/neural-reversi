@@ -2,39 +2,23 @@
 //!
 //! Based on flip_avx512cd.c from edax-reversi.
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/14f048c05ddfa385b6bf954a9c2905bbe677e9d3/src/flip_avx512cd.c>
-//!
-//! The parent flip module still dispatches the single-square
-//! `flip(sq, player, opponent)` API through this backend. [`BoardCtx`] is the
-//! shared-board fast path: it broadcasts `(player, !opponent)` once and
-//! evaluates one to four runtime squares for move-list and shallow endgame
-//! callers. No const-square specialization is used.
-
-// Some helper macros contain local `unsafe { ... }` blocks so they remain
-// self-contained when expanded from safe `#[target_feature]` functions. When
-// those same helpers are expanded inside a larger unsafe block, the local
-// blocks become redundant and would otherwise fire `unused_unsafe`.
-#![allow(unused_unsafe)]
 
 use crate::square::Square;
 use std::arch::x86_64::*;
 
-// Raw variable shifts.
-//
 // Keep raw `vpsrlvq`: count 64 from `vplzcntq` must produce 0, but the
 // intrinsic goes through LLVM `lshr` poison handling and adds a mask/test.
 // Re-run the cargo-asm A/B before replacing this with an intrinsic.
 macro_rules! vpsrlvq_raw_ymm {
     ($src:expr, $cnt:expr) => {{
         let out: __m256i;
-        unsafe {
-            std::arch::asm!(
-                "vpsrlvq {out}, {src}, {cnt}",
-                out = lateout(ymm_reg) out,
-                src = in(ymm_reg) $src,
-                cnt = in(ymm_reg) $cnt,
-                options(pure, nomem, nostack, preserves_flags),
-            );
-        }
+        std::arch::asm!(
+            "vpsrlvq {out}, {src}, {cnt}",
+            out = lateout(ymm_reg) out,
+            src = in(ymm_reg) $src,
+            cnt = in(ymm_reg) $cnt,
+            options(pure, nomem, nostack, preserves_flags),
+        );
         out
     }};
 }
@@ -43,20 +27,17 @@ macro_rules! vpsrlvq_raw_ymm {
 macro_rules! vpsrlvq_raw_zmm {
     ($src:expr, $cnt:expr) => {{
         let out: __m512i;
-        unsafe {
-            std::arch::asm!(
-                "vpsrlvq {out}, {src}, {cnt}",
-                out = lateout(zmm_reg) out,
-                src = in(zmm_reg) $src,
-                cnt = in(zmm_reg) $cnt,
-                options(pure, nomem, nostack, preserves_flags),
-            );
-        }
+        std::arch::asm!(
+            "vpsrlvq {out}, {src}, {cnt}",
+            out = lateout(zmm_reg) out,
+            src = in(zmm_reg) $src,
+            cnt = in(zmm_reg) $cnt,
+            options(pure, nomem, nostack, preserves_flags),
+        );
         out
     }};
 }
 
-// Horizontal reductions.
 macro_rules! reduce_ymm_or_u64 {
     ($v:expr) => {{
         let x = _mm_or_si128(_mm256_castsi256_si128($v), _mm256_extracti128_si256($v, 1));
@@ -104,23 +85,21 @@ macro_rules! reduce_zmm_two_pairs_or_u64 {
     }};
 }
 
-// Flip kernels.
 // The multi-square kernels intentionally keep the right-side LZCNT chains and
 // left-side LS1B chains in one body. Splitting those chains into smaller
 // helper macros makes the code shorter but tends to hide the scheduling that
 // protects this path from latency regressions.
 macro_rules! flip_prepared_ymm_body {
     ($x:expr, $pp:expr, $no:expr, $zero:expr, $msb:expr) => {{
-        let mask_ptr =
-            unsafe { super::lrmask::LRMASK.get_unchecked($x).0.as_ptr() as *const __m256i };
+        let mask_ptr = super::lrmask::LRMASK.get_unchecked($x).0.as_ptr() as *const __m256i;
 
         // Start the high-latency right-side LZCNT chain first.
-        let right_mask = unsafe { _mm256_load_si256(mask_ptr.add(1)) };
+        let right_mask = _mm256_load_si256(mask_ptr.add(1));
         let mut right_bit = _mm256_lzcnt_epi64(_mm256_and_si256($no, right_mask));
 
         // The left-side LS1B chain is independent and fills part of the
         // LZCNT -> VPSRLVQ gap.
-        let left_mask = unsafe { _mm256_load_si256(mask_ptr) };
+        let left_mask = _mm256_load_si256(mask_ptr);
         let mut left_bit = _mm256_and_si256($no, left_mask);
         left_bit =
             _mm256_ternarylogic_epi64(left_bit, _mm256_sub_epi64($zero, left_bit), $pp, 0x80);
@@ -146,15 +125,14 @@ macro_rules! flip_prepared_ymm_body {
 
 macro_rules! flip_prepared_ymm_body_min_left {
     ($x:expr, $pp:expr, $no:expr, $zero:expr, $msb:expr, $all_ones:expr) => {{
-        let mask_ptr =
-            unsafe { super::lrmask::LRMASK.get_unchecked($x).0.as_ptr() as *const __m256i };
+        let mask_ptr = super::lrmask::LRMASK.get_unchecked($x).0.as_ptr() as *const __m256i;
 
         // Same kernel as `flip_prepared_ymm_body!`, but use the signed-min
         // left-flank form when the caller already has an all-ones vector.
-        let right_mask = unsafe { _mm256_load_si256(mask_ptr.add(1)) };
+        let right_mask = _mm256_load_si256(mask_ptr.add(1));
         let mut right_bit = _mm256_lzcnt_epi64(_mm256_and_si256($no, right_mask));
 
-        let left_mask = unsafe { _mm256_load_si256(mask_ptr) };
+        let left_mask = _mm256_load_si256(mask_ptr);
         let mut left_bit = _mm256_and_si256($no, left_mask);
         left_bit =
             _mm256_ternarylogic_epi64(left_bit, _mm256_sub_epi64($zero, left_bit), $pp, 0x80);
@@ -187,26 +165,24 @@ macro_rules! flip_pair_body {
         // `[left(4 x u64), right(4 x u64)]`. For the latency-sensitive
         // endgame `flip2` path, load right-side masks first so the LZCNT chain
         // starts before the independent left-side loads.
-        let mask_ptr0 =
-            unsafe { super::lrmask::LRMASK.get_unchecked($x0).0.as_ptr() as *const __m256i };
-        let mask_ptr1 =
-            unsafe { super::lrmask::LRMASK.get_unchecked($x1).0.as_ptr() as *const __m256i };
-        let right0 = unsafe { _mm256_load_si256(mask_ptr0.add(1)) };
-        let right1 = unsafe { _mm256_load_si256(mask_ptr1.add(1)) };
+        let mask_ptr0 = super::lrmask::LRMASK.get_unchecked($x0).0.as_ptr() as *const __m256i;
+        let mask_ptr1 = super::lrmask::LRMASK.get_unchecked($x1).0.as_ptr() as *const __m256i;
+        let right0 = _mm256_load_si256(mask_ptr0.add(1));
+        let right1 = _mm256_load_si256(mask_ptr1.add(1));
         let right_mask = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(right0), right1);
 
         let mut right_bit = _mm512_lzcnt_epi64(_mm512_and_si512($no, right_mask));
 
-        let left0 = unsafe { _mm256_load_si256(mask_ptr0) };
-        let left1 = unsafe { _mm256_load_si256(mask_ptr1) };
+        let left0 = _mm256_load_si256(mask_ptr0);
+        let left1 = _mm256_load_si256(mask_ptr1);
         let left_mask = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(left0), left1);
         let mut left_bit = _mm512_and_si512($no, left_mask);
         left_bit =
             _mm512_ternarylogic_epi64(left_bit, _mm512_sub_epi64($zero, left_bit), $pp, 0x80);
 
         // left_flank = signed-min(-left_bit, -1) = -1 if left_bit == 0 else -left_bit.
-        // Relies on -left_bit being <= 0 for any non-negative left_bit so the
-        // i64 min picks the more-negative side.
+        // Every nonzero single-bit `left_bit` (including `1 << 63`, where wrapping
+        // negation stays `i64::MIN`) satisfies `(-left_bit as i64) <= -1`, while 0 > -1.
         let left_flank = _mm512_min_epi64(_mm512_sub_epi64($zero, left_bit), $all_ones);
 
         right_bit = _mm512_and_si512(vpsrlvq_raw_zmm!($msb, right_bit), $pp);
@@ -228,12 +204,12 @@ macro_rules! flip_pair_wide_load_body {
         // loop. Two 64B loads plus lane shuffles have lower instruction count
         // and benchmark better there than the latency-first split-load
         // schedule above.
-        let z0 = unsafe {
-            _mm512_load_si512(super::lrmask::LRMASK.get_unchecked($x0).0.as_ptr() as *const __m512i)
-        };
-        let z1 = unsafe {
-            _mm512_load_si512(super::lrmask::LRMASK.get_unchecked($x1).0.as_ptr() as *const __m512i)
-        };
+        let z0 = _mm512_load_si512(
+            super::lrmask::LRMASK.get_unchecked($x0).0.as_ptr() as *const __m512i
+        );
+        let z1 = _mm512_load_si512(
+            super::lrmask::LRMASK.get_unchecked($x1).0.as_ptr() as *const __m512i
+        );
         // 0x44 = 0b01_00_01_00: keep the low 256 (left halves) from each source.
         let left_mask = _mm512_shuffle_i64x2::<0x44>(z0, z1);
         // 0xee = 0b11_10_11_10: keep the high 256 (right halves) from each source.
@@ -245,9 +221,6 @@ macro_rules! flip_pair_wide_load_body {
         left_bit =
             _mm512_ternarylogic_epi64(left_bit, _mm512_sub_epi64($zero, left_bit), $pp, 0x80);
 
-        // left_flank = signed-min(-left_bit, -1) = -1 if left_bit == 0 else -left_bit.
-        // Relies on -left_bit being <= 0 for any non-negative left_bit so the
-        // i64 min picks the more-negative side.
         let left_flank = _mm512_min_epi64(_mm512_sub_epi64($zero, left_bit), $all_ones);
 
         right_bit = _mm512_and_si512(vpsrlvq_raw_zmm!($msb, right_bit), $pp);
@@ -263,25 +236,18 @@ macro_rules! flip_pair_wide_load_body {
     }};
 }
 
-macro_rules! flip_runtime_body {
-    ($x:expr, $player:expr, $opponent:expr) => {{
-        let pp = _mm256_set1_epi64x($player as i64);
-        let no = _mm256_set1_epi64x((!$opponent) as i64);
-        let zero = _mm256_setzero_si256();
-        let msb = _mm256_set1_epi64x(0x8000_0000_0000_0000u64 as i64);
-        flip_prepared_ymm_body!($x, pp, no, zero, msb)
-    }};
-}
-
-#[inline(always)]
-pub fn flip_index(x: usize, player: u64, opponent: u64) -> u64 {
-    unsafe { flip_runtime_body!(x, player, opponent) }
-}
-
 /// Computes the bitboard of discs flipped by placing a disc at `sq`.
 #[inline]
 pub fn flip(sq: Square, player: u64, opponent: u64) -> u64 {
-    flip_index(sq.index(), player, opponent)
+    // SAFETY: this module is compiled only for AVX-512CD/VL targets, and
+    // Square indices are in 0..64, within 64-byte-aligned LRMASK.
+    unsafe {
+        let pp = _mm256_set1_epi64x(player as i64);
+        let no = _mm256_set1_epi64x((!opponent) as i64);
+        let zero = _mm256_setzero_si256();
+        let msb = _mm256_set1_epi64x(0x8000_0000_0000_0000u64 as i64);
+        flip_prepared_ymm_body!(sq.index(), pp, no, zero, msb)
+    }
 }
 
 /// SIMD board context for runtime squares that share the same `(player,
@@ -289,7 +255,7 @@ pub fn flip(sq: Square, player: u64, opponent: u64) -> u64 {
 ///
 /// [`BoardCtx::new`] broadcasts `(player, !opponent)` and helper constants
 /// once. `flip2` and `flip4` use paired ZMM kernels; `flip3` combines a YMM
-/// single-square chain for `x0` with a paired ZMM chain for `(x1, x2)`.
+/// single-square chain for `sq0` with a paired ZMM chain for `(sq1, sq2)`.
 /// `flip1` derives YMM constants with `_mm512_castsi512_si256` for a generic
 /// single runtime square, including trailing singles in move-list generation.
 /// All methods are `#[inline(always)]` and are intended to fold into
@@ -323,30 +289,34 @@ impl BoardCtx {
     ///
     /// Reuses the wide constants by truncating to 256 bits; no extra broadcasts.
     #[inline(always)]
-    pub fn flip1(&self, x: usize) -> u64 {
+    pub fn flip1(&self, sq: Square) -> u64 {
         unsafe {
             let pp = _mm512_castsi512_si256(self.pp);
             let no = _mm512_castsi512_si256(self.no);
             let zero = _mm512_castsi512_si256(self.zero);
             let msb = _mm512_castsi512_si256(self.msb);
             let all_ones = _mm512_castsi512_si256(self.all_ones);
-            flip_prepared_ymm_body_min_left!(x, pp, no, zero, msb, all_ones)
+            flip_prepared_ymm_body_min_left!(sq.index(), pp, no, zero, msb, all_ones)
         }
     }
 
     /// Computes flip masks for two runtime squares sharing this board.
     ///
-    /// The internal ZMM lanes are arranged as `(x0, x1)` in the low and high
+    /// The internal ZMM lanes are arranged as `(sq0, sq1)` in the low and high
     /// 256-bit halves.
     #[inline(always)]
-    pub fn flip2(&self, x0: usize, x1: usize) -> (u64, u64) {
+    pub fn flip2(&self, sq0: Square, sq1: Square) -> (u64, u64) {
+        let x0 = sq0.index();
+        let x1 = sq1.index();
         unsafe { flip_pair_body!(x0, x1, self.pp, self.no, self.zero, self.msb, self.all_ones) }
     }
 
     /// Computes two flip masks with the load schedule tuned for dense
     /// move-list loops.
     #[inline(always)]
-    pub fn flip2_wide_load(&self, x0: usize, x1: usize) -> (u64, u64) {
+    pub fn flip2_wide_load(&self, sq0: Square, sq1: Square) -> (u64, u64) {
+        let x0 = sq0.index();
+        let x1 = sq1.index();
         unsafe {
             flip_pair_wide_load_body!(x0, x1, self.pp, self.no, self.zero, self.msb, self.all_ones)
         }
@@ -354,15 +324,18 @@ impl BoardCtx {
 
     /// Computes flip masks for three runtime squares sharing this board.
     ///
-    /// `x0` uses the YMM one-at-a-time path, while `(x1, x2)` use the paired
-    /// 512-bit path. `x0` gets the YMM chain because its reduction tail is
+    /// `sq0` uses the YMM one-at-a-time path, while `(sq1, sq2)` use the paired
+    /// 512-bit path. `sq0` gets the YMM chain because its reduction tail is
     /// shorter than the paired ZMM one, and callers consume the first flip
     /// first: shallow-solve callers feed `f0` straight into the next board.
     ///
     /// Both chains are issued from one body so the scheduler overlaps the
     /// paired `LZCNT` latency with the independent single-square work.
     #[inline(always)]
-    pub fn flip3(&self, x0: usize, x1: usize, x2: usize) -> (u64, u64, u64) {
+    pub fn flip3(&self, sq0: Square, sq1: Square, sq2: Square) -> (u64, u64, u64) {
+        let x0 = sq0.index();
+        let x1 = sq1.index();
+        let x2 = sq2.index();
         unsafe {
             let mask_ptr0 = super::lrmask::LRMASK.get_unchecked(x0).0.as_ptr() as *const __m256i;
             let right_mask0 = _mm256_load_si256(mask_ptr0.add(1));
@@ -429,14 +402,24 @@ impl BoardCtx {
 
     /// Computes flip masks for four runtime squares sharing this board.
     ///
-    /// The implementation runs two paired 512-bit chains over `(x0, x1)` and
-    /// `(x2, x3)`.
+    /// The implementation runs two paired 512-bit chains over `(sq0, sq1)` and
+    /// `(sq2, sq3)`.
     ///
     /// The two passes share one set of broadcast constants and are issued
     /// from one body, so the scheduler interleaves their independent
     /// dependency chains for instruction-level parallelism.
     #[inline(always)]
-    pub fn flip4(&self, x0: usize, x1: usize, x2: usize, x3: usize) -> (u64, u64, u64, u64) {
+    pub fn flip4(
+        &self,
+        sq0: Square,
+        sq1: Square,
+        sq2: Square,
+        sq3: Square,
+    ) -> (u64, u64, u64, u64) {
+        let x0 = sq0.index();
+        let x1 = sq1.index();
+        let x2 = sq2.index();
+        let x3 = sq3.index();
         unsafe {
             let mask_ptr0 = super::lrmask::LRMASK.get_unchecked(x0).0.as_ptr() as *const __m256i;
             let mask_ptr1 = super::lrmask::LRMASK.get_unchecked(x1).0.as_ptr() as *const __m256i;

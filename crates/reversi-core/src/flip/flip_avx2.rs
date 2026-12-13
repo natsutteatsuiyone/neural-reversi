@@ -8,14 +8,12 @@ use crate::square::Square;
 use std::arch::x86_64::*;
 
 #[inline(always)]
-fn mm_flip_prepared(pp: __m256i, oo: __m256i, pos: usize) -> __m128i {
-    // SAFETY: this module is compiled only for AVX2 targets. `pos` must be a
-    // valid index into the 66-entry, 64-byte-aligned `LRMASK` table. Safe
-    // callers pass square indices; the table also contains two zero sentinel
-    // entries for pass/out-of-range pseudo-squares. Each entry contains two
-    // aligned YMM masks.
+fn mm_flip_prepared(pp: __m256i, oo: __m256i, sq: Square) -> __m128i {
+    // SAFETY: this module is compiled only for AVX2 targets, and Square
+    // indices are in 0..64, within the 64-entry, 64-byte-aligned `LRMASK`
+    // table. Each entry contains two aligned YMM masks.
     unsafe {
-        let mask_ptr = super::lrmask::LRMASK.get_unchecked(pos).0.as_ptr() as *const __m256i;
+        let mask_ptr = super::lrmask::LRMASK.get_unchecked(sq.index()).0.as_ptr() as *const __m256i;
         let right_mask = _mm256_load_si256(mask_ptr.add(1));
         let left_mask = _mm256_load_si256(mask_ptr);
 
@@ -46,7 +44,6 @@ fn mm_flip_prepared(pp: __m256i, oo: __m256i, pos: usize) -> __m128i {
 
         let flip = _mm256_or_si256(right_flip, left_flip);
 
-        // Combine the lower and higher 128-bit lanes of the flip pattern.
         _mm_or_si128(
             _mm256_castsi256_si128(flip),
             _mm256_extracti128_si256(flip, 1),
@@ -55,18 +52,17 @@ fn mm_flip_prepared(pp: __m256i, oo: __m256i, pos: usize) -> __m128i {
 }
 
 #[inline(always)]
-fn flip_prepared(pp: __m256i, oo: __m256i, pos: usize) -> u64 {
-    let flip = mm_flip_prepared(pp, oo, pos);
+fn flip_prepared(pp: __m256i, oo: __m256i, sq: Square) -> u64 {
+    let flip = mm_flip_prepared(pp, oo, sq);
     // SAFETY: this module is compiled only for AVX2 targets, which include the
     // SSE2 operations used for the final horizontal OR reduction.
     unsafe { _mm_cvtsi128_si64(_mm_or_si128(flip, _mm_shuffle_epi32(flip, 0x4e))) as u64 }
 }
 
 /// Computes the bitboard of discs flipped by placing a disc at `sq`.
-#[target_feature(enable = "avx2")]
 #[inline]
 pub fn flip(sq: Square, player: u64, opponent: u64) -> u64 {
-    BoardCtx::new(player, opponent).flip1(sq.index())
+    BoardCtx::new(player, opponent).flip1(sq)
 }
 
 /// SIMD board context for runtime squares that share the same `(player,
@@ -90,27 +86,28 @@ impl BoardCtx {
     }
 
     #[inline(always)]
-    pub fn flip1(&self, pos: usize) -> u64 {
-        flip_prepared(self.pp, self.oo, pos)
+    pub fn flip1(&self, sq: Square) -> u64 {
+        flip_prepared(self.pp, self.oo, sq)
     }
 
     #[inline(always)]
-    pub fn flip2(&self, x0: usize, x1: usize) -> (u64, u64) {
-        (self.flip1(x0), self.flip1(x1))
+    pub fn flip3(&self, sq0: Square, sq1: Square, sq2: Square) -> (u64, u64, u64) {
+        (self.flip1(sq0), self.flip1(sq1), self.flip1(sq2))
     }
 
     #[inline(always)]
-    pub fn flip3(&self, x0: usize, x1: usize, x2: usize) -> (u64, u64, u64) {
-        (self.flip1(x0), self.flip1(x1), self.flip1(x2))
-    }
-
-    #[inline(always)]
-    pub fn flip4(&self, x0: usize, x1: usize, x2: usize, x3: usize) -> (u64, u64, u64, u64) {
+    pub fn flip4(
+        &self,
+        sq0: Square,
+        sq1: Square,
+        sq2: Square,
+        sq3: Square,
+    ) -> (u64, u64, u64, u64) {
         (
-            self.flip1(x0),
-            self.flip1(x1),
-            self.flip1(x2),
-            self.flip1(x3),
+            self.flip1(sq0),
+            self.flip1(sq1),
+            self.flip1(sq2),
+            self.flip1(sq3),
         )
     }
 }

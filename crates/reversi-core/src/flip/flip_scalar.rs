@@ -8,6 +8,7 @@ use crate::square::Square;
 /// Computes the bitboard of discs flipped by placing a disc at `sq`.
 #[inline(always)]
 pub fn flip(sq: Square, player: u64, opponent: u64) -> u64 {
+    // SAFETY: Square indices are in 0..64, within LRMASK.
     let masks = unsafe { &super::lrmask::LRMASK.get_unchecked(sq.index()).0 };
     let not_opponent = !opponent;
 

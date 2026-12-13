@@ -29,16 +29,16 @@ def vbslqU64 (sel a b : Vec128) : Vec128 :=
 
 def vpaddqU64 (a b : Vec128) : Vec128 := (a.1 + a.2, b.1 + b.2)
 
-def neonMask (pos : Fin 66) (d : Fin 8) : Word :=
+def neonMask (sq : Square) (d : Fin 8) : Word :=
   match d.val with
-  | 0 => (lrmask.get pos).get ⟨0, by decide⟩
-  | 1 => (lrmask.get pos).get ⟨1, by decide⟩
-  | 2 => ~~~((lrmask.get pos).get ⟨2, by decide⟩)
-  | 3 => ~~~((lrmask.get pos).get ⟨3, by decide⟩)
-  | 4 => ((lrmask.get pos).get ⟨4, by decide⟩).reverse
-  | 5 => ((lrmask.get pos).get ⟨5, by decide⟩).reverse
-  | 6 => ~~~(((lrmask.get pos).get ⟨6, by decide⟩).reverse)
-  | _ => ~~~(((lrmask.get pos).get ⟨7, by decide⟩).reverse)
+  | 0 => (lrmask.get sq).get ⟨0, by decide⟩
+  | 1 => (lrmask.get sq).get ⟨1, by decide⟩
+  | 2 => ~~~((lrmask.get sq).get ⟨2, by decide⟩)
+  | 3 => ~~~((lrmask.get sq).get ⟨3, by decide⟩)
+  | 4 => ((lrmask.get sq).get ⟨4, by decide⟩).reverse
+  | 5 => ((lrmask.get sq).get ⟨5, by decide⟩).reverse
+  | 6 => ~~~(((lrmask.get sq).get ⟨6, by decide⟩).reverse)
+  | _ => ~~~(((lrmask.get sq).get ⟨7, by decide⟩).reverse)
 
 def flipSpanPair (mask pp oo one : Vec128) : Vec128 :=
   let nonOpponent := vbicqU64 mask oo
@@ -74,11 +74,11 @@ def BoardCtx.new (player opponent : Word) : BoardCtx :=
     ooRev := vdupqNU64 opponent.reverse
     one := vdupqNU64 1#64 }
 
-def BoardCtx.flipPairs (sha3 : Bool) (ctx : BoardCtx) (pos : Fin 66) : Vec128 × Vec128 :=
-  let maskLA : Vec128 := (neonMask pos 0, neonMask pos 1)
-  let cmaskLB : Vec128 := (neonMask pos 2, neonMask pos 3)
-  let maskRrA : Vec128 := (neonMask pos 4, neonMask pos 5)
-  let cmaskRrB : Vec128 := (neonMask pos 6, neonMask pos 7)
+def BoardCtx.flipPairs (sha3 : Bool) (ctx : BoardCtx) (sq : Square) : Vec128 × Vec128 :=
+  let maskLA : Vec128 := (neonMask sq 0, neonMask sq 1)
+  let cmaskLB : Vec128 := (neonMask sq 2, neonMask sq 3)
+  let maskRrA : Vec128 := (neonMask sq 4, neonMask sq 5)
+  let cmaskRrB : Vec128 := (neonMask sq 6, neonMask sq 7)
   let wLA := flipSpanPair maskLA ctx.pp ctx.oo ctx.one
   let wRrA := flipSpanPair maskRrA ctx.ppRev ctx.ooRev ctx.one
   let wLB := flipSpanPairInv cmaskLB ctx.pp ctx.oo ctx.one
@@ -87,24 +87,19 @@ def BoardCtx.flipPairs (sha3 : Bool) (ctx : BoardCtx) (pos : Fin 66) : Vec128 ×
   let flipRr := mergeSpans sha3 maskRrA wRrA cmaskRrB wRrB
   (flipL, flipRr)
 
-def BoardCtx.flip1 (sha3 : Bool) (ctx : BoardCtx) (pos : Fin 66) : Word :=
-  let (flipL, flipRr) := ctx.flipPairs sha3 pos
+def BoardCtx.flip1 (sha3 : Bool) (ctx : BoardCtx) (sq : Square) : Word :=
+  let (flipL, flipRr) := ctx.flipPairs sha3 sq
   foldAddp flipL flipRr
 
-def BoardCtx.flip2 (sha3 : Bool) (ctx : BoardCtx) (x0 x1 : Fin 66) : Word × Word :=
-  (ctx.flip1 sha3 x0, ctx.flip1 sha3 x1)
+def BoardCtx.flip3 (sha3 : Bool) (ctx : BoardCtx) (sq0 sq1 sq2 : Square) :
+    Word × Word × Word :=
+  (ctx.flip1 sha3 sq0, ctx.flip1 sha3 sq1, ctx.flip1 sha3 sq2)
 
-def BoardCtx.flip3 (sha3 : Bool) (ctx : BoardCtx) (x0 x1 x2 : Fin 66) : Word × Word × Word :=
-  (ctx.flip1 sha3 x0, ctx.flip1 sha3 x1, ctx.flip1 sha3 x2)
-
-def BoardCtx.flip4 (sha3 : Bool) (ctx : BoardCtx) (x0 x1 x2 x3 : Fin 66) :
+def BoardCtx.flip4 (sha3 : Bool) (ctx : BoardCtx) (sq0 sq1 sq2 sq3 : Square) :
     Word × Word × Word × Word :=
-  (ctx.flip1 sha3 x0, ctx.flip1 sha3 x1, ctx.flip1 sha3 x2, ctx.flip1 sha3 x3)
-
-def flipIndex (sha3 : Bool) (pos : Fin 66) (player opponent : Word) : Word :=
-  (BoardCtx.new player opponent).flip1 sha3 pos
+  (ctx.flip1 sha3 sq0, ctx.flip1 sha3 sq1, ctx.flip1 sha3 sq2, ctx.flip1 sha3 sq3)
 
 def flip (sha3 : Bool) (sq : Square) (player opponent : Word) : Word :=
-  flipIndex sha3 ⟨sq.val, by have := sq.isLt; omega⟩ player opponent
+  (BoardCtx.new player opponent).flip1 sha3 sq
 
 end NeuralReversi.Flip.Neon

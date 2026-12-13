@@ -97,10 +97,6 @@ impl SmallMoveList {
                     bb &= bb - 1;
                     let x1 = bb.trailing_zeros();
                     bb &= bb - 1;
-                    let (f0, f1) = flip_ctx.flip2_wide_load(x0 as usize, x1 as usize);
-                    if f0 == opponent.bits() || f1 == opponent.bits() {
-                        return GenerateOutcome::Wipeout;
-                    }
                     // SAFETY: `x0` and `x1` are bit positions of a `u64`.
                     let (sq0, sq1) = unsafe {
                         (
@@ -108,17 +104,21 @@ impl SmallMoveList {
                             Square::from_u32_unchecked(x1),
                         )
                     };
+                    let (f0, f1) = flip_ctx.flip2_wide_load(sq0, sq1);
+                    if f0 == opponent.bits() || f1 == opponent.bits() {
+                        return GenerateOutcome::Wipeout;
+                    }
                     self.push(SmallMove::new(board, sq0, Bitboard::new(f0)));
                     self.push(SmallMove::new(board, sq1, Bitboard::new(f1)));
                 }
                 if bb != 0 {
                     let x = bb.trailing_zeros();
-                    let flipped = Bitboard::new(flip_ctx.flip1(x as usize));
+                    // SAFETY: `x` is a bit position of a non-zero `u64`.
+                    let sq = unsafe { Square::from_u32_unchecked(x) };
+                    let flipped = Bitboard::new(flip_ctx.flip1(sq));
                     if flipped == opponent {
                         return GenerateOutcome::Wipeout;
                     }
-                    // SAFETY: `x` is a bit position of a non-zero `u64`.
-                    let sq = unsafe { Square::from_u32_unchecked(x) };
                     self.push(SmallMove::new(board, sq, flipped));
                 }
             }

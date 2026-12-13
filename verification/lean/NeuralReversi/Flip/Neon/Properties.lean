@@ -1,26 +1,24 @@
 module
 public import NeuralReversi.Flip.Neon.Model
 public import NeuralReversi.Flip.Properties
-public import NeuralReversi.Flip.Avx512.Properties
 
 @[expose] public section
 
 namespace NeuralReversi.Flip.Neon
 open NeuralReversi.Flip
-open NeuralReversi.Flip.Avx512 (mask66 indexedValue indexedValue_typed)
 
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
 
-theorem mask66_disjoint_02 : ∀ pos : Fin 66, mask66 pos 0 &&& mask66 pos 2 = 0#64 := by decide
-theorem mask66_disjoint_13 : ∀ pos : Fin 66, mask66 pos 1 &&& mask66 pos 3 = 0#64 := by decide
-theorem mask66_disjoint_02_13 :
-    ∀ pos : Fin 66, (mask66 pos 0 ||| mask66 pos 2) &&& (mask66 pos 1 ||| mask66 pos 3) = 0#64 := by
+theorem mask_disjoint_02 : ∀ sq : Square, mask sq 0 &&& mask sq 2 = 0#64 := by decide
+theorem mask_disjoint_13 : ∀ sq : Square, mask sq 1 &&& mask sq 3 = 0#64 := by decide
+theorem mask_disjoint_02_13 :
+    ∀ sq : Square, (mask sq 0 ||| mask sq 2) &&& (mask sq 1 ||| mask sq 3) = 0#64 := by
   decide
-theorem mask66_disjoint_46 : ∀ pos : Fin 66, mask66 pos 4 &&& mask66 pos 6 = 0#64 := by decide
-theorem mask66_disjoint_57 : ∀ pos : Fin 66, mask66 pos 5 &&& mask66 pos 7 = 0#64 := by decide
-theorem mask66_disjoint_46_57 :
-    ∀ pos : Fin 66, (mask66 pos 4 ||| mask66 pos 6) &&& (mask66 pos 5 ||| mask66 pos 7) = 0#64 := by
+theorem mask_disjoint_46 : ∀ sq : Square, mask sq 4 &&& mask sq 6 = 0#64 := by decide
+theorem mask_disjoint_57 : ∀ sq : Square, mask sq 5 &&& mask sq 7 = 0#64 := by decide
+theorem mask_disjoint_46_57 :
+    ∀ sq : Square, (mask sq 4 ||| mask sq 6) &&& (mask sq 5 ||| mask sq 7) = 0#64 := by
   decide
 
 theorem qsub_one_eq (x : Word) :
@@ -311,47 +309,47 @@ private theorem merge_side_eq (sha3 : Bool) (m0 m1 m2 m3 player opponent : Word)
       rw [h, span_inv_lane_eq_span_lane, span_lane_eq_flipLeft _ _ _ hdisj,
         span_lane_eq_flipLeft _ _ _ hdisj]
 
-theorem flipIndex_eq_indexedValue (sha3 : Bool) (pos : Fin 66) (player opponent : Word)
+theorem flip_eq_scalarValue (sha3 : Bool) (sq : Square) (player opponent : Word)
     (hdisj : player &&& opponent = 0#64) :
-    flipIndex sha3 pos player opponent = indexedValue pos player opponent := by
+    flip sha3 sq player opponent = value sq player opponent := by
   have hdisjRev : player.reverse &&& opponent.reverse = 0#64 := by
     rw [← reverse_and, hdisj, reverse_zero]
-  have hd46r : (mask66 pos 4).reverse &&& (mask66 pos 6).reverse = 0#64 := by
-    rw [← reverse_and, mask66_disjoint_46 pos, reverse_zero]
-  have hd57r : (mask66 pos 5).reverse &&& (mask66 pos 7).reverse = 0#64 := by
-    rw [← reverse_and, mask66_disjoint_57 pos, reverse_zero]
-  unfold flipIndex BoardCtx.flip1 BoardCtx.flipPairs BoardCtx.new
+  have hd46r : (mask sq 4).reverse &&& (mask sq 6).reverse = 0#64 := by
+    rw [← reverse_and, mask_disjoint_46 sq, reverse_zero]
+  have hd57r : (mask sq 5).reverse &&& (mask sq 7).reverse = 0#64 := by
+    rw [← reverse_and, mask_disjoint_57 sq, reverse_zero]
+  unfold flip BoardCtx.flip1 BoardCtx.flipPairs BoardCtx.new
   dsimp only
-  have hm0 : neonMask pos 0 = mask66 pos 0 := rfl
-  have hm1 : neonMask pos 1 = mask66 pos 1 := rfl
-  have hm2 : neonMask pos 2 = ~~~mask66 pos 2 := rfl
-  have hm3 : neonMask pos 3 = ~~~mask66 pos 3 := rfl
-  have hm4 : neonMask pos 4 = (mask66 pos 4).reverse := rfl
-  have hm5 : neonMask pos 5 = (mask66 pos 5).reverse := rfl
-  have hm6 : neonMask pos 6 = ~~~(mask66 pos 6).reverse := rfl
-  have hm7 : neonMask pos 7 = ~~~(mask66 pos 7).reverse := rfl
+  have hm0 : neonMask sq 0 = mask sq 0 := rfl
+  have hm1 : neonMask sq 1 = mask sq 1 := rfl
+  have hm2 : neonMask sq 2 = ~~~mask sq 2 := rfl
+  have hm3 : neonMask sq 3 = ~~~mask sq 3 := rfl
+  have hm4 : neonMask sq 4 = (mask sq 4).reverse := rfl
+  have hm5 : neonMask sq 5 = (mask sq 5).reverse := rfl
+  have hm6 : neonMask sq 6 = ~~~(mask sq 6).reverse := rfl
+  have hm7 : neonMask sq 7 = ~~~(mask sq 7).reverse := rfl
   rw [hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7]
-  rw [merge_side_eq sha3 (mask66 pos 0) (mask66 pos 1) (mask66 pos 2) (mask66 pos 3)
-        player opponent hdisj (mask66_disjoint_02 pos) (mask66_disjoint_13 pos)]
-  rw [merge_side_eq sha3 (mask66 pos 4).reverse (mask66 pos 5).reverse
-        (mask66 pos 6).reverse (mask66 pos 7).reverse
+  rw [merge_side_eq sha3 (mask sq 0) (mask sq 1) (mask sq 2) (mask sq 3)
+        player opponent hdisj (mask_disjoint_02 sq) (mask_disjoint_13 sq)]
+  rw [merge_side_eq sha3 (mask sq 4).reverse (mask sq 5).reverse
+        (mask sq 6).reverse (mask sq 7).reverse
         player.reverse opponent.reverse hdisjRev hd46r hd57r]
   unfold foldAddp vpaddqU64
   dsimp only
-  have hdl : (Scalar.flipLeft (mask66 pos 0) player (~~~opponent) |||
-        Scalar.flipLeft (mask66 pos 2) player (~~~opponent)) &&&
-      (Scalar.flipLeft (mask66 pos 1) player (~~~opponent) |||
-        Scalar.flipLeft (mask66 pos 3) player (~~~opponent)) = 0#64 :=
-    subset_disjoint (mask66_disjoint_02_13 pos)
+  have hdl : (Scalar.flipLeft (mask sq 0) player (~~~opponent) |||
+        Scalar.flipLeft (mask sq 2) player (~~~opponent)) &&&
+      (Scalar.flipLeft (mask sq 1) player (~~~opponent) |||
+        Scalar.flipLeft (mask sq 3) player (~~~opponent)) = 0#64 :=
+    subset_disjoint (mask_disjoint_02_13 sq)
       (or_subset_union (flipLeft_subset_mask _ _ _) (flipLeft_subset_mask _ _ _))
       (or_subset_union (flipLeft_subset_mask _ _ _) (flipLeft_subset_mask _ _ _))
-  have hdr_mask : ((mask66 pos 4).reverse ||| (mask66 pos 6).reverse) &&&
-      ((mask66 pos 5).reverse ||| (mask66 pos 7).reverse) = 0#64 := by
-    rw [← reverse_or, ← reverse_or, ← reverse_and, mask66_disjoint_46_57 pos, reverse_zero]
-  have hdr : (Scalar.flipLeft (mask66 pos 4).reverse player.reverse (~~~opponent.reverse) |||
-        Scalar.flipLeft (mask66 pos 6).reverse player.reverse (~~~opponent.reverse)) &&&
-      (Scalar.flipLeft (mask66 pos 5).reverse player.reverse (~~~opponent.reverse) |||
-        Scalar.flipLeft (mask66 pos 7).reverse player.reverse (~~~opponent.reverse)) = 0#64 :=
+  have hdr_mask : ((mask sq 4).reverse ||| (mask sq 6).reverse) &&&
+      ((mask sq 5).reverse ||| (mask sq 7).reverse) = 0#64 := by
+    rw [← reverse_or, ← reverse_or, ← reverse_and, mask_disjoint_46_57 sq, reverse_zero]
+  have hdr : (Scalar.flipLeft (mask sq 4).reverse player.reverse (~~~opponent.reverse) |||
+        Scalar.flipLeft (mask sq 6).reverse player.reverse (~~~opponent.reverse)) &&&
+      (Scalar.flipLeft (mask sq 5).reverse player.reverse (~~~opponent.reverse) |||
+        Scalar.flipLeft (mask sq 7).reverse player.reverse (~~~opponent.reverse)) = 0#64 :=
     subset_disjoint hdr_mask
       (or_subset_union (flipLeft_subset_mask _ _ _) (flipLeft_subset_mask _ _ _))
       (or_subset_union (flipLeft_subset_mask _ _ _) (flipLeft_subset_mask _ _ _))
@@ -360,15 +358,8 @@ theorem flipIndex_eq_indexedValue (sha3 : Bool) (pos : Fin 66) (player opponent 
   rw [← reverse_not opponent]
   rw [flipLeft_reverse_eq_flipRight, flipLeft_reverse_eq_flipRight,
     flipLeft_reverse_eq_flipRight, flipLeft_reverse_eq_flipRight]
-  unfold indexedValue
+  unfold value
   ac_rfl
-
-theorem flip_eq_scalarValue (sha3 : Bool) (sq : Square) (player opponent : Word)
-    (hdisj : player &&& opponent = 0#64) :
-    flip sha3 sq player opponent = value sq player opponent := by
-  unfold flip
-  rw [flipIndex_eq_indexedValue sha3 _ player opponent hdisj]
-  exact indexedValue_typed ⟨sq.val, by have := sq.isLt; omega⟩ sq.isLt player opponent
 
 theorem flip_coordinate (sha3 : Bool) (sq : Square) (player opponent : Word)
     (hdisj : player &&& opponent = 0#64) (i : Nat) :
@@ -376,34 +367,26 @@ theorem flip_coordinate (sha3 : Bool) (sq : Square) (player opponent : Word)
   rw [flip_eq_scalarValue sha3 sq player opponent hdisj]
   exact value_coordinate sq player opponent i
 
-theorem flip2_eq (sha3 : Bool) (x0 x1 : Fin 66) (player opponent : Word)
+theorem flip3_eq (sha3 : Bool) (sq0 sq1 sq2 : Square) (player opponent : Word)
     (hdisj : player &&& opponent = 0#64) :
-    (BoardCtx.new player opponent).flip2 sha3 x0 x1 =
-      (indexedValue x0 player opponent, indexedValue x1 player opponent) := by
-  unfold BoardCtx.flip2
-  exact Prod.ext (flipIndex_eq_indexedValue sha3 x0 player opponent hdisj)
-    (flipIndex_eq_indexedValue sha3 x1 player opponent hdisj)
-
-theorem flip3_eq (sha3 : Bool) (x0 x1 x2 : Fin 66) (player opponent : Word)
-    (hdisj : player &&& opponent = 0#64) :
-    (BoardCtx.new player opponent).flip3 sha3 x0 x1 x2 =
-      (indexedValue x0 player opponent, indexedValue x1 player opponent,
-        indexedValue x2 player opponent) := by
+    (BoardCtx.new player opponent).flip3 sha3 sq0 sq1 sq2 =
+      (value sq0 player opponent, value sq1 player opponent,
+        value sq2 player opponent) := by
   unfold BoardCtx.flip3
-  exact Prod.ext (flipIndex_eq_indexedValue sha3 x0 player opponent hdisj)
-    (Prod.ext (flipIndex_eq_indexedValue sha3 x1 player opponent hdisj)
-      (flipIndex_eq_indexedValue sha3 x2 player opponent hdisj))
+  exact Prod.ext (flip_eq_scalarValue sha3 sq0 player opponent hdisj)
+    (Prod.ext (flip_eq_scalarValue sha3 sq1 player opponent hdisj)
+      (flip_eq_scalarValue sha3 sq2 player opponent hdisj))
 
-theorem flip4_eq (sha3 : Bool) (x0 x1 x2 x3 : Fin 66) (player opponent : Word)
+theorem flip4_eq (sha3 : Bool) (sq0 sq1 sq2 sq3 : Square) (player opponent : Word)
     (hdisj : player &&& opponent = 0#64) :
-    (BoardCtx.new player opponent).flip4 sha3 x0 x1 x2 x3 =
-      (indexedValue x0 player opponent, indexedValue x1 player opponent,
-        indexedValue x2 player opponent, indexedValue x3 player opponent) := by
+    (BoardCtx.new player opponent).flip4 sha3 sq0 sq1 sq2 sq3 =
+      (value sq0 player opponent, value sq1 player opponent,
+        value sq2 player opponent, value sq3 player opponent) := by
   unfold BoardCtx.flip4
-  exact Prod.ext (flipIndex_eq_indexedValue sha3 x0 player opponent hdisj)
-    (Prod.ext (flipIndex_eq_indexedValue sha3 x1 player opponent hdisj)
-      (Prod.ext (flipIndex_eq_indexedValue sha3 x2 player opponent hdisj)
-        (flipIndex_eq_indexedValue sha3 x3 player opponent hdisj)))
+  exact Prod.ext (flip_eq_scalarValue sha3 sq0 player opponent hdisj)
+    (Prod.ext (flip_eq_scalarValue sha3 sq1 player opponent hdisj)
+      (Prod.ext (flip_eq_scalarValue sha3 sq2 player opponent hdisj)
+        (flip_eq_scalarValue sha3 sq3 player opponent hdisj)))
 
 def NeonFlipContract : Prop :=
   ∀ (sha3 : Bool) (sq : Square) (player opponent : Word),

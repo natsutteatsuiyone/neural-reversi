@@ -7,17 +7,15 @@ public import NeuralReversi.Flip.LrmaskModel
 namespace NeuralReversi.Flip.Avx2
 open NeuralReversi.Simd.X86
 
-abbrev Index64 := BitVec 64
+def loadLeft (sq : Square) : Vec256 := fun lane =>
+  (lrmask.get sq).get ⟨lane.val, by omega⟩
 
-def loadLeft (pos : Index64) (valid : pos.toNat < 66) : Vec256 := fun lane =>
-  (lrmask.get ⟨pos.toNat,valid⟩).get ⟨lane.val,by omega⟩
+def loadRight (sq : Square) : Vec256 := fun lane =>
+  (lrmask.get sq).get ⟨4 + lane.val, by omega⟩
 
-def loadRight (pos : Index64) (valid : pos.toNat < 66) : Vec256 := fun lane =>
-  (lrmask.get ⟨pos.toNat,valid⟩).get ⟨4+lane.val,by omega⟩
-
-def mmFlipPrepared (pp oo : Vec256) (pos : Index64) (valid : pos.toNat < 66) : Vec128 :=
-  let rightMask := loadRight pos valid
-  let leftMask := loadLeft pos valid
+def mmFlipPrepared (pp oo : Vec256) (sq : Square) : Vec128 :=
+  let rightMask := loadRight sq
+  let leftMask := loadLeft sq
   let lo := andnot256 oo leftMask
   let lo := and256 (xor256 (addEpi64 lo (set1Epi64x (-1#64))) lo) leftMask
   let rp := and256 pp rightMask
@@ -31,8 +29,8 @@ def mmFlipPrepared (pp oo : Vec256) (pos : Index64) (valid : pos.toNat < 66) : V
   let flips := or256 rightFlip leftFlip
   or128 (cast256Si128 flips) (extractI128 flips 1)
 
-def flipPrepared (pp oo : Vec256) (pos : Index64) (valid : pos.toNat < 66) : Word :=
-  let half := mmFlipPrepared pp oo pos valid
+def flipPrepared (pp oo : Vec256) (sq : Square) : Word :=
+  let half := mmFlipPrepared pp oo sq
   cvtsi128Si64 (or128 half (shuffleEpi32 half 0x4e))
 
 structure BoardCtx where
@@ -40,23 +38,19 @@ structure BoardCtx where
   oo : Vec256
 
 def newContext (player opponent : Word) : BoardCtx :=
-  ⟨set1Epi64x player,set1Epi64x opponent⟩
+  ⟨set1Epi64x player, set1Epi64x opponent⟩
 
-def flip1 (context : BoardCtx) (pos : Index64) (valid : pos.toNat < 66) : Word :=
-  flipPrepared context.pp context.oo pos valid
+def flip1 (context : BoardCtx) (sq : Square) : Word :=
+  flipPrepared context.pp context.oo sq
 
-def squareIndex (sq : Square) : Index64 := BitVec.ofNat 64 sq.val
+def BoardCtx.flip3 (context : BoardCtx) (sq0 sq1 sq2 : Square) : Word × Word × Word :=
+  (flip1 context sq0, flip1 context sq1, flip1 context sq2)
 
-theorem squareIndex_value (sq : Square) : (squareIndex sq).toNat = sq.val := by
-  rw [squareIndex,BitVec.toNat_ofNat]
-  exact Nat.mod_eq_of_lt (by have := sq.isLt; omega)
-
-theorem squareIndex_valid (sq : Square) : (squareIndex sq).toNat < 66 := by
-  rw [squareIndex_value]
-  have := sq.isLt
-  omega
+def BoardCtx.flip4 (context : BoardCtx) (sq0 sq1 sq2 sq3 : Square) :
+    Word × Word × Word × Word :=
+  (flip1 context sq0, flip1 context sq1, flip1 context sq2, flip1 context sq3)
 
 def flip (sq : Square) (player opponent : Word) : Word :=
-  flip1 (newContext player opponent) (squareIndex sq) (squareIndex_valid sq)
+  flip1 (newContext player opponent) sq
 
 end NeuralReversi.Flip.Avx2

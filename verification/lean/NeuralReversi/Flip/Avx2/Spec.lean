@@ -5,7 +5,6 @@ public import NeuralReversi.Flip.Spec
 
 namespace NeuralReversi.Flip.Avx2
 
-abbrev Index := Fin 66
 abbrev Lanes := Fin 4 → Word
 abbrev Pair := Fin 2 → Word
 
@@ -31,13 +30,10 @@ def LaneSpec (sq : Square) (d : Fin 8) (player opponent : Word) (i : Nat) : Prop
 def RawSpec (sq : Square) (player opponent : Word) (i : Nat) : Prop :=
   ∃ d : Fin 8, LaneSpec sq d player opponent i
 
-def LaneSpec66 (pos : Index) (d : Fin 8) (player opponent : Word) (i : Nat) : Prop :=
-  if h : pos.val < 64 then LaneSpec ⟨pos.val, h⟩ d player opponent i else False
-
 def inputLane (d : Fin 8) : Fin 4 := ⟨d.val % 4, Nat.mod_lt _ (by decide)⟩
 
-def PairBitSpec (pos : Index) (pp oo : Lanes) (j : Fin 2) (i : Nat) : Prop :=
+def PairBitSpec (sq : Square) (pp oo : Lanes) (j : Fin 2) (i : Nat) : Prop :=
   ∃ d : Fin 8, d.val % 2 = j.val ∧
-    LaneSpec66 pos d (pp (inputLane d)) (oo (inputLane d)) i
+    LaneSpec sq d (pp (inputLane d)) (oo (inputLane d)) i
 
 end NeuralReversi.Flip.Avx2

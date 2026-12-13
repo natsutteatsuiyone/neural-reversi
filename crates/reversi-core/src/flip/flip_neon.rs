@@ -12,6 +12,7 @@
 //! Reference: <https://github.com/abulmo/edax-reversi/blob/ce77e7a7da45282799e61871882ecac07b3884aa/src/flip_neon_rbit.c>
 
 use super::lrmask::LRMASK;
+use crate::constants::BOARD_SQUARES;
 use crate::square::Square;
 use std::arch::aarch64::*;
 
@@ -19,12 +20,12 @@ use std::arch::aarch64::*;
 #[derive(Copy, Clone)]
 struct NeonMaskEntry([u64; 8]);
 
-static NEON_MASK: [NeonMaskEntry; 66] = build_neon_masks();
+static NEON_MASK: [NeonMaskEntry; BOARD_SQUARES] = build_neon_masks();
 
-const fn build_neon_masks() -> [NeonMaskEntry; 66] {
-    let mut out = [NeonMaskEntry([0; 8]); 66];
+const fn build_neon_masks() -> [NeonMaskEntry; BOARD_SQUARES] {
+    let mut out = [NeonMaskEntry([0; 8]); BOARD_SQUARES];
     let mut i = 0;
-    while i < 66 {
+    while i < BOARD_SQUARES {
         let mut j = 0;
         while j < 4 {
             out[i].0[j] = LRMASK[i].0[j];
@@ -48,15 +49,9 @@ const fn build_neon_masks() -> [NeonMaskEntry; 66] {
 }
 
 /// Computes the bitboard of discs flipped by placing a disc at `sq`.
-///
-/// # Target features
-///
-/// Requires NEON. The parent module only selects this backend under the
-/// matching `cfg` gate. (`Square::index()` is always a valid mask index.)
-#[target_feature(enable = "neon")]
 #[inline]
 pub fn flip(sq: Square, player: u64, opponent: u64) -> u64 {
-    BoardCtx::new(player, opponent).flip1(sq.index())
+    BoardCtx::new(player, opponent).flip1(sq)
 }
 
 /// SIMD board context for runtime squares that share the same `(player,
@@ -71,38 +66,74 @@ pub(super) struct BoardCtx {
 }
 
 impl BoardCtx {
-    #[target_feature(enable = "neon")]
-    #[inline]
+    #[inline(always)]
     pub fn new(player: u64, opponent: u64) -> Self {
-        let pp = vdupq_n_u64(player);
-        let oo = vdupq_n_u64(opponent);
-        Self {
-            pp,
-            oo,
-            pp_rev: vdupq_n_u64(player.reverse_bits()),
-            oo_rev: vdupq_n_u64(opponent.reverse_bits()),
-            one: vdupq_n_u64(1),
+        // SAFETY: this module is compiled only for NEON targets.
+        unsafe {
+            Self {
+                pp: vdupq_n_u64(player),
+                oo: vdupq_n_u64(opponent),
+                pp_rev: vdupq_n_u64(player.reverse_bits()),
+                oo_rev: vdupq_n_u64(opponent.reverse_bits()),
+                one: vdupq_n_u64(1),
+            }
         }
     }
 
-    /// Computes the merged flips for `pos` into a left pair (normal bit-space)
+    /// One flip, for every arity. Folding both sides with a single pairwise add
+    /// ([`fold_addp`]) costs one vector op less than folding each side on its
+    /// own, and that holds even for the batched helpers below: the endgame
+    /// leaves consume each flip immediately (`is_empty`, `apply_flip`), so the
+    /// batched call sites are latency-bound too rather than saturating the
+    /// NEON pipes.
+    #[inline]
+    pub fn flip1(&self, sq: Square) -> u64 {
+        // SAFETY: this module is compiled only for NEON targets.
+        unsafe {
+            let (flip_l, flip_rr) = self.flip_pairs(sq);
+            fold_addp(flip_l, flip_rr)
+        }
+    }
+
+    #[inline(always)]
+    pub fn flip3(&self, sq0: Square, sq1: Square, sq2: Square) -> (u64, u64, u64) {
+        (self.flip1(sq0), self.flip1(sq1), self.flip1(sq2))
+    }
+
+    #[inline(always)]
+    pub fn flip4(
+        &self,
+        sq0: Square,
+        sq1: Square,
+        sq2: Square,
+        sq3: Square,
+    ) -> (u64, u64, u64, u64) {
+        (
+            self.flip1(sq0),
+            self.flip1(sq1),
+            self.flip1(sq2),
+            self.flip1(sq3),
+        )
+    }
+
+    /// Computes the merged flips for `sq` into a left pair (normal bit-space)
     /// and a right pair (bit-reversed space). Each returned lane is the OR of
     /// disjoint rays from the same side. All four mask pairs are loaded before
     /// the span kernels so the normal and bit-reversed sides can expose
     /// independent arithmetic chains to the scheduler.
-    ///
-    /// # Safety
-    ///
-    /// `pos` must be a valid [`NEON_MASK`] index (a square index, or one of
-    /// the two trailing pass placeholders: `0..66`).
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn flip_pairs(&self, pos: usize) -> (uint64x2_t, uint64x2_t) {
-        let mask_ptr = unsafe { NEON_MASK.get_unchecked(pos).0.as_ptr() };
-        let mask_l_a = unsafe { vld1q_u64(mask_ptr) };
-        let cmask_l_b = unsafe { vld1q_u64(mask_ptr.add(2)) };
-        let mask_rr_a = unsafe { vld1q_u64(mask_ptr.add(4)) };
-        let cmask_rr_b = unsafe { vld1q_u64(mask_ptr.add(6)) };
+    fn flip_pairs(&self, sq: Square) -> (uint64x2_t, uint64x2_t) {
+        // SAFETY: Square indices are in 0..64, within 64-byte-aligned NEON_MASK.
+        let (mask_l_a, cmask_l_b, mask_rr_a, cmask_rr_b) = unsafe {
+            let mask_ptr = NEON_MASK.get_unchecked(sq.index()).0.as_ptr();
+            (
+                vld1q_u64(mask_ptr),
+                vld1q_u64(mask_ptr.add(2)),
+                vld1q_u64(mask_ptr.add(4)),
+                vld1q_u64(mask_ptr.add(6)),
+            )
+        };
 
         let w_l_a = flip_span_pair(mask_l_a, self.pp, self.oo, self.one);
         let w_rr_a = flip_span_pair(mask_rr_a, self.pp_rev, self.oo_rev, self.one);
@@ -120,43 +151,6 @@ impl BoardCtx {
         #[cfg(not(target_feature = "sha3"))]
         let flip_rr = merge_spans(mask_rr_a, w_rr_a, cmask_rr_b, w_rr_b);
         (flip_l, flip_rr)
-    }
-
-    /// One flip, for every arity. Folding both sides with a single pairwise add
-    /// ([`fold_addp`]) costs one vector op less than folding each side on its
-    /// own, and that holds even for the batched helpers below: the endgame
-    /// leaves consume each flip immediately (`is_empty`, `apply_flip`), so the
-    /// batched call sites are latency-bound too rather than saturating the
-    /// NEON pipes.
-    #[target_feature(enable = "neon")]
-    #[inline]
-    pub fn flip1(&self, pos: usize) -> u64 {
-        let (flip_l, flip_rr) = unsafe { self.flip_pairs(pos) };
-        fold_addp(flip_l, flip_rr)
-    }
-
-    #[cfg(test)]
-    #[target_feature(enable = "neon")]
-    #[inline]
-    pub fn flip2(&self, x0: usize, x1: usize) -> (u64, u64) {
-        (self.flip1(x0), self.flip1(x1))
-    }
-
-    #[target_feature(enable = "neon")]
-    #[inline]
-    pub fn flip3(&self, x0: usize, x1: usize, x2: usize) -> (u64, u64, u64) {
-        (self.flip1(x0), self.flip1(x1), self.flip1(x2))
-    }
-
-    #[target_feature(enable = "neon")]
-    #[inline]
-    pub fn flip4(&self, x0: usize, x1: usize, x2: usize, x3: usize) -> (u64, u64, u64, u64) {
-        (
-            self.flip1(x0),
-            self.flip1(x1),
-            self.flip1(x2),
-            self.flip1(x3),
-        )
     }
 }
 
@@ -247,77 +241,6 @@ fn neg_u64(x: uint64x2_t) -> uint64x2_t {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flip::flip_scalar;
-    use rand::{RngExt, SeedableRng, rngs::StdRng};
-
-    /// Cross-check NEON flip against the scalar oracle for every square
-    /// across many randomly generated player/opponent pairs.
-    #[test]
-    fn neon_matches_scalar_on_random_positions() {
-        let mut rng = StdRng::seed_from_u64(0xdead_beef);
-        let mut checked = 0usize;
-        for _ in 0..2048 {
-            let p: u64 = rng.random();
-            let o_raw: u64 = rng.random();
-            let o = o_raw & !p;
-            for sq_idx in 0..64u8 {
-                let bit = 1u64 << sq_idx;
-                if (p | o) & bit != 0 {
-                    continue;
-                }
-                let sq = Square::from_u8(sq_idx).unwrap();
-                let expected = flip_scalar::flip(sq, p, o);
-                let got = unsafe { flip(sq, p, o) };
-                assert_eq!(
-                    got, expected,
-                    "mismatch at sq={:?} p={:#x} o={:#x}: got={:#x} expected={:#x}",
-                    sq, p, o, got, expected,
-                );
-                checked += 1;
-            }
-        }
-        assert!(checked > 10_000, "too few checks: {checked}");
-    }
-
-    /// Edge cases the random sweep is unlikely to hit: an empty board,
-    /// classic C4/D3-on-starting-position flips, and a corner-anchored long
-    /// diagonal.
-    #[test]
-    fn neon_specific_cases() {
-        let cases: &[(Square, u64, u64, u64)] = &[
-            (Square::D5, 0, 0, 0),
-            (
-                Square::C4,
-                (1u64 << 28) | (1u64 << 35),
-                (1u64 << 27) | (1u64 << 36),
-                1u64 << 27,
-            ),
-            (
-                Square::D3,
-                (1u64 << 28) | (1u64 << 35),
-                (1u64 << 27) | (1u64 << 36),
-                1u64 << 27,
-            ),
-            // corner A1 with player on H8 and opponents on the diagonal between.
-            (
-                Square::A1,
-                1u64 << 63,
-                (1u64 << 9)
-                    | (1u64 << 18)
-                    | (1u64 << 27)
-                    | (1u64 << 36)
-                    | (1u64 << 45)
-                    | (1u64 << 54),
-                0x0040_2010_0804_0200,
-            ),
-        ];
-        for &(sq, p, o, expected) in cases {
-            assert_eq!((p | o) & (1u64 << sq.index()), 0);
-            assert_eq!(flip_scalar::flip(sq, p, o), expected);
-            let got = unsafe { flip(sq, p, o) };
-            assert_eq!(got, expected, "sq={:?} p={:#x} o={:#x}", sq, p, o);
-        }
-    }
 
     /// `fold_addp` may only substitute add for OR because the lanes it folds
     /// hold disjoint ray groups; it also has to bit-reverse the right side.

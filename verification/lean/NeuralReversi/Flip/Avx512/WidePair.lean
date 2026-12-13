@@ -59,21 +59,19 @@ def insertUpper (low high : Vec256) : Vec512 := fun i =>
   if h : i.val < 4 then low ⟨i.val, h⟩ else high ⟨i.val - 4, by omega⟩
 
 def narrowPair (x0 x1 : Square) (player opponent : Word) : Word × Word :=
-  let l0 := loadLeft (squareIndex x0) (squareIndex_valid x0)
-  let l1 := loadLeft (squareIndex x1) (squareIndex_valid x1)
-  let r0 := loadRight (squareIndex x0) (squareIndex_valid x0)
-  let r1 := loadRight (squareIndex x1) (squareIndex_valid x1)
+  let l0 := loadLeft x0
+  let l1 := loadLeft x1
+  let r0 := loadRight x0
+  let r1 := loadRight x1
   let left := insertUpper l0 l1
   let right := insertUpper r0 r1
   reducePair fun i => Algebra.combinedMin (left i) (right i) player (~~~opponent)
 
 private theorem loadLeft_eq (sq : Square) (lane : Fin 4) :
-    loadLeft (squareIndex sq) (squareIndex_valid sq) lane = mask sq ⟨lane.val, by omega⟩ := by
-  simp only [loadLeft, squareIndex_value, mask]
+    loadLeft sq lane = mask sq ⟨lane.val, by omega⟩ := rfl
 
 private theorem loadRight_eq (sq : Square) (lane : Fin 4) :
-    loadRight (squareIndex sq) (squareIndex_valid sq) lane = mask sq ⟨4 + lane.val, by omega⟩ := by
-  simp only [loadRight, squareIndex_value, mask]
+    loadRight sq lane = mask sq ⟨4 + lane.val, by omega⟩ := rfl
 
 theorem narrowPair_eq (x0 x1 : Square) (player opponent : Word) :
     narrowPair x0 x1 player opponent = (value x0 player opponent, value x1 player opponent) := by
@@ -83,8 +81,8 @@ theorem narrowPair_eq (x0 x1 : Square) (player opponent : Word) :
   rw [mergeDirections_eq, mergeDirections_eq]
 
 def singleMin (sq : Square) (player opponent : Word) : Word :=
-  let left := loadLeft (squareIndex sq) (squareIndex_valid sq)
-  let right := loadRight (squareIndex sq) (squareIndex_valid sq)
+  let left := loadLeft sq
+  let right := loadRight sq
   let flips : Vec256 := fun i => Algebra.combinedMin (left i) (right i) player (~~~opponent)
   let half := or128 (cast256Si128 flips) (extractI128 flips 1)
   cvtsi128Si64 (or128 half (shuffleEpi32 half 0x4e))
