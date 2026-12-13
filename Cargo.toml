@@ -8,6 +8,16 @@ members = [
     "crates/reversi-core",
     "crates/search-test",
 ]
+# Keep `search-test` out of default workspace builds so its unconditional
+# `reversi-core/search-stats` feature does not unify into production binaries.
+default-members = [
+    "crates/cli",
+    "crates/datagen",
+    "crates/eval-weights",
+    "crates/gui",
+    "crates/match-runner",
+    "crates/reversi-core",
+]
 resolver = "3"
 
 [workspace.package]
