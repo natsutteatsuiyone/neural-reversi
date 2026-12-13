@@ -1,7 +1,5 @@
-//! Lightweight hash table for endgame search bounds,
-//! separate from the main transposition table.
-//!
-//! Stores endgame NWS lower/upper bounds per position.
+//! Thread-local bounds for endgame null-window searches, separate from the
+//! shared transposition table.
 
 use std::marker::PhantomData;
 
@@ -11,7 +9,6 @@ use crate::{
     score::{DISC_SCORE_MAX, DISC_SCORE_MIN},
 };
 
-/// Raw cache entry.
 #[derive(Clone, Copy)]
 #[repr(C, packed)]
 struct RawEntry {
@@ -147,7 +144,6 @@ impl<K> EndGameCache<K> {
         }
     }
 
-    /// Clears all entries.
     #[cfg(test)]
     pub fn clear(&mut self) {
         self.table.fill(RawEntry::EMPTY);

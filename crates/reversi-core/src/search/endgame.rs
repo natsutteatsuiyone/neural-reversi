@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::eval::EvalMode;
 use crate::flip;
 use crate::legal_moves::LegalMoves;
@@ -143,11 +142,9 @@ pub fn search_root(task: SearchTask, last: Selectivity, thread: &Thread) -> Sear
         &task.eval,
     );
     if ctx.root_moves.count() == 0 {
-        // Handle no legal moves
         return SearchResult::NoLegalMove;
     }
 
-    // Estimate initial aspiration window center
     let base_score = estimate_aspiration_base_score(&mut ctx, &board);
 
     let completed = CompletedState::new(task.pv_count(ctx.root_moves.count()));
@@ -217,7 +214,6 @@ pub(super) fn solve_root(
     let n_empties = ctx.n_empties;
     completed.begin_phase();
 
-    // Configure for endgame search
     ctx.selectivity = Selectivity::None;
     ctx.eval_mode = EvalMode::Small;
 
@@ -226,7 +222,6 @@ pub(super) fn solve_root(
     let mut interrupted = false;
     let mut lowest_completed: Option<Selectivity> = None;
 
-    // Multi-PV loop: search each PV line with its own aspiration window
     for pv_idx in 0..pv_count {
         ctx.root_moves.set_pv_idx(pv_idx);
 
@@ -238,7 +233,6 @@ pub(super) fn solve_root(
             initial_aspiration_window(pv_idx, base_score, previous_pv_score);
         let mut line_completed: Option<Selectivity> = None;
 
-        // Iterative selectivity loop
         for (step, selectivity) in Selectivity::ENDGAME_LADDER.into_iter().enumerate() {
             if selectivity > last {
                 break;
@@ -247,7 +241,6 @@ pub(super) fn solve_root(
             ctx.selectivity = selectivity;
             let score = aspiration_search(ctx, board, &mut alpha, &mut beta, &workers, thread);
 
-            // Update aspiration window for next selectivity
             let delta = INTER_SELECTIVITY_DELTA;
             alpha = (score - delta).max(-Score::INF);
             beta = (score + delta).min(Score::INF);
@@ -258,8 +251,6 @@ pub(super) fn solve_root(
             }
 
             line_completed = Some(selectivity);
-
-            // Stable sort moves from pv_idx to end, bringing best to pv_idx position
             ctx.root_moves.sort_from_pv_idx();
 
             if selectivity >= min_reported {
@@ -275,16 +266,15 @@ pub(super) fn solve_root(
                 &mut endgame_start,
             );
 
-            // Check time control
-            if endgame_clock
-                .as_ref()
-                .is_some_and(|clock| clock.should_stop(step))
+            if thread.is_search_aborted()
+                || endgame_clock
+                    .as_ref()
+                    .is_some_and(|clock| clock.should_stop(step))
             {
                 break;
             }
         }
 
-        // Check abort or time limit
         if thread.is_search_aborted() || time_manager.is_some_and(|tm| tm.check_time()) {
             interrupted = true;
             break;
@@ -368,7 +358,7 @@ fn aspiration_search(
             return score;
         }
 
-        delta += delta; // Exponential widening
+        delta += delta;
     }
 }
 
@@ -388,6 +378,7 @@ pub fn try_probcut(
     if !ctx.selectivity.is_enabled() {
         return None;
     }
+    ctx.eval_mode = EvalMode::Small;
     let skip_fail_high = tt_data.is_some_and(|tt| {
         tt.is_endgame()
             && tt.depth() >= depth
@@ -408,7 +399,6 @@ pub fn try_probcut(
             tt_move,
         )
     };
-    ctx.eval_mode = EvalMode::Small;
     #[cfg(feature = "probcut-trace")]
     probcut::trace::record(
         board,
@@ -433,7 +423,6 @@ fn probcut_decision(
     move_list: &MoveList,
     tt_move: Option<Square>,
 ) -> Option<Score> {
-    ctx.eval_mode = EvalMode::Small;
     let s0 = midgame::evaluate(ctx, board);
     if s0 < probcut::endgame_fast_screen_floor(cut_node, beta) {
         return None;
@@ -457,8 +446,6 @@ fn probcut_decision(
         return None;
     }
 
-    ctx.eval_mode = EvalMode::Main;
-
     const _: () = assert!(probcut::VERIFY_DEPTH == 2);
     let score = verify_depth2(ctx, board, pc_beta - 1, pc_beta, move_list, tt_move);
     (score >= pc_beta).then_some(beta)
@@ -478,8 +465,6 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
         return board.terminal_score(ctx.n_empties);
     }
 
-    let child_ply = ctx.ply() + 1;
-    let use_small = child_ply < INITIAL_EMPTY_COUNT && !ctx.eval_mode.uses_main_network(child_ply);
     let mut best_score = -Score::INF;
 
     for &mask in &midgame::DEPTH1_MOVE_ORDER_MASKS {
@@ -488,20 +473,11 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
             if flipped == board.opponent() {
                 return Score::MAX;
             }
-            let score = if use_small {
-                -ctx.evaluate_child_small(sq, flipped)
-            } else {
-                let next = board.make_move_with_flipped(flipped, sq);
-                if child_ply == INITIAL_EMPTY_COUNT {
-                    -next.full_board_score()
-                } else {
-                    let cache_key = ctx.prefetch_eval_cache(&next);
-                    ctx.update(sq, flipped);
-                    let s = -ctx.evaluate_main_with_key(&next, cache_key);
-                    ctx.undo();
-                    s
-                }
-            };
+            let next = board.make_move_with_flipped(flipped, sq);
+            let cache_key = ctx.prefetch_eval_cache(&next);
+            ctx.update(sq, flipped);
+            let score = -ctx.evaluate_main_with_key(&next, cache_key);
+            ctx.undo();
             if score >= beta {
                 return score;
             }
@@ -511,7 +487,7 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
     best_score
 }
 
-/// Depth-2 verification search reusing the caller's `root_moves` and trying `tt_move` first.
+/// Runs a depth-2 verification search reusing the caller's `root_moves` and trying `tt_move` first.
 fn verify_depth2(
     ctx: &mut SearchContext,
     board: &Board,
@@ -572,7 +548,6 @@ trait StopCheck {
     fn should_stop(&self) -> bool;
 }
 
-/// [`StopCheck`] of a search that nothing stops.
 struct NeverStop;
 
 impl StopCheck for NeverStop {
@@ -818,7 +793,7 @@ pub(super) fn evaluate_shallow_leaf(
     score
 }
 
-/// Null window search using the endgame cache
+/// Searches with a null window using the endgame cache
 /// (`DEPTH_TO_SHALLOW_SEARCH + 1..=MAX_NWS_EMPTIES` empties).
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
@@ -950,7 +925,7 @@ fn search_move_nws_ec<C: StopCheck>(
     }
 }
 
-/// Null window search for positions with `EMPTIES` (5 or 6) empty squares.
+/// Searches positions with `EMPTIES` (5 or 6) empty squares using a null window.
 ///
 /// `moves` must be the legal moves of `board` and `empties` its empty squares.
 fn shallow_search<const EMPTIES: u32>(
@@ -1069,9 +1044,7 @@ fn shallow_search<const EMPTIES: u32>(
 /// A [`shallow_search`] node as its moves see it.
 #[derive(Clone, Copy)]
 struct ShallowNode {
-    /// Empty squares of the node.
     empties: Empties,
-    /// [`odd_quadrants`] of the node.
     odd_quadrants: Bitboard,
     /// Upper bound of the node's null window.
     beta: DiscScore,
@@ -1102,7 +1075,6 @@ fn shallow_search_moves<const EMPTIES: u32>(
     None
 }
 
-/// Evaluates a single move in shallow search.
 #[inline(never)]
 fn shallow_search_move<const EMPTIES: u32>(
     ctx: &mut SearchContext,
@@ -1491,15 +1463,9 @@ mod tests {
     #[test]
     fn multi_pv_solve_keeps_entry_fallback_until_all_pv_lines_complete() {
         let pool = ThreadPool::new(1);
-        // Abort once the first PV line reports a completed selectivity level.
-        let abort_pool = pool.clone();
-        let (root_moves, task, completed) = solve_fallback_fixture(
-            &pool,
-            true,
-            Some(Arc::new(move |_progress: SearchProgress| {
-                abort_pool.abort_search();
-            })),
-        );
+        let abort_at = Arc::new(AtomicUsize::new(2));
+        let (root_moves, task, completed) =
+            solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
         let mut ctx = fallback_context(&task, root_moves);
 
         let result = solve_root(
@@ -1512,6 +1478,7 @@ mod tests {
             Selectivity::None,
         );
 
+        assert!(pool.main().is_search_aborted());
         assert_is_fallback_result(&result);
     }
 
@@ -1580,11 +1547,11 @@ mod tests {
         let (root_moves, task, completed) =
             solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
         let mut ctx = fallback_context(&task, root_moves);
-        // Abort once the last PV line finishes its first level, while the
-        // other lines have finished every level.
+        // Abort when the last PV line reaches Level2, the first reportable
+        // level, while the other lines have finished every level.
         let n_levels = Selectivity::ENDGAME_LADDER.len();
         abort_at.store(
-            (ctx.root_moves.count() - 1) * n_levels + 1,
+            (ctx.root_moves.count() - 1) * n_levels + 2,
             Ordering::Relaxed,
         );
 
@@ -1598,6 +1565,7 @@ mod tests {
             Selectivity::None,
         );
 
+        assert!(pool.main().is_search_aborted());
         assert_is_fallback_result(&result);
     }
 
@@ -1826,10 +1794,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_depth1_and_depth2_match_midgame_reference() {
-        use crate::player_color::PlayerColor;
-        use crate::transposition_table::TranspositionTable;
-
+    fn probcut_verification_matches_main_network_after_small_screen() {
         let board = Board::from_string(
             "---OOX---OOOOXX--OOXOOX--OXXXOXX-OOXOOXX-OXXXXOX--OOOOXX--------",
             PlayerColor::Black,
@@ -1841,35 +1806,34 @@ mod tests {
         let tt = TranspositionTable::new(0);
         let eval = Eval::shared_for_tests();
 
-        for mode in [EvalMode::Small, EvalMode::Main] {
-            let mut ctx = SearchContext::new(
+        let mut ctx = SearchContext::new(
+            &board,
+            Selectivity::Level4,
+            RootMoves::new(&board),
+            &tt,
+            &eval,
+        );
+        ctx.eval_mode = EvalMode::Main;
+        let ref1 = midgame::evaluate_depth1(&mut ctx, &board, -Score::INF, Score::INF);
+        let ref2 = midgame::evaluate_depth2(&mut ctx, &board, -Score::INF, Score::INF);
+
+        ctx.eval_mode = EvalMode::Small;
+        let got1 = verify_depth1(&mut ctx, &board, -Score::INF, Score::INF);
+        assert_eq!(got1, ref1);
+
+        let got2 = verify_depth2(&mut ctx, &board, -Score::INF, Score::INF, &move_list, None);
+        assert_eq!(got2, ref2);
+
+        for mv in move_list.iter() {
+            let with_tt = verify_depth2(
+                &mut ctx,
                 &board,
-                Selectivity::Level4,
-                RootMoves::new(&board),
-                &tt,
-                &eval,
+                -Score::INF,
+                Score::INF,
+                &move_list,
+                Some(mv.sq),
             );
-            ctx.eval_mode = mode;
-
-            let ref1 = midgame::evaluate_depth1(&mut ctx, &board, -Score::INF, Score::INF);
-            let got1 = verify_depth1(&mut ctx, &board, -Score::INF, Score::INF);
-            assert_eq!(got1, ref1, "verify_depth1 mismatch for {mode:?}");
-
-            let ref2 = midgame::evaluate_depth2(&mut ctx, &board, -Score::INF, Score::INF);
-            let got2 = verify_depth2(&mut ctx, &board, -Score::INF, Score::INF, &move_list, None);
-            assert_eq!(got2, ref2, "verify_depth2 mismatch for {mode:?}");
-
-            for mv in move_list.iter() {
-                let with_tt = verify_depth2(
-                    &mut ctx,
-                    &board,
-                    -Score::INF,
-                    Score::INF,
-                    &move_list,
-                    Some(mv.sq),
-                );
-                assert_eq!(with_tt, ref2, "verify_depth2 tt_move={:?} mismatch", mv.sq);
-            }
+            assert_eq!(with_tt, ref2, "verify_depth2 tt_move={:?} mismatch", mv.sq);
         }
     }
 }

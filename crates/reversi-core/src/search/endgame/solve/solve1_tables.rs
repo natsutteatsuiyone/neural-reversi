@@ -1,11 +1,8 @@
 //! Lookup tables shared by last-empty-square scoring.
 //!
-//! `COUNT_FLIP_RAW` is the canonical 8x256 line-count table. The scalar path
-//! uses its aligned `COUNT_FLIP` view for indexed lookups, the BMI2 path reads
-//! `COUNT_FLIP` at runtime for row and file counts while reading
-//! `COUNT_FLIP_RAW` at compile time to build `DIAG_UNION_COUNT` (and
-//! `SOLVE1_TABLE`) for diagonals, and NEON reads `COUNT_FLIP_RAW` at compile
-//! time to build `COUNT_PAIR`.
+//! The scalar path reads all lines from `COUNT_FLIP`. BMI2 uses it for rows
+//! and files. At compile time, `COUNT_FLIP_RAW` supplies the diagonal counts
+//! for BMI2 and the paired counts for AArch64.
 //!
 //! The remaining entries are kindergarten multiply/shift extractor parameters
 //! for scalar and NEON builds. They are cfg-excluded from BMI2 builds, where
@@ -240,12 +237,10 @@ const fn build_count_pair() -> [[u16; 256]; PAIR_ROWS] {
     out
 }
 
-/// Line counts for both sides in one entry: the low byte is the mover's flip
-/// count for line index `idx`, the high byte is the opponent's count for the
-/// same line. With one empty square the opponent holds exactly the line cells
-/// the mover does not, so the opponent's index is `idx ^ mask` for the class's
-/// valid-cell mask. Summing four entries never carries between the bytes
-/// because a single line flips at most 12.
+/// Each byte holds twice the number of discs flipped on a line. The low byte
+/// is for the mover (`idx`), the high byte for the opponent (`idx ^ mask`).
+/// A line can flip at most six discs, so adding four entries cannot carry
+/// from the low byte into the high byte.
 #[cfg(target_arch = "aarch64")]
 pub(super) static COUNT_PAIR: Align64<[[u16; 256]; PAIR_ROWS]> = Align64(build_count_pair());
 

@@ -15,7 +15,6 @@ use crate::square::Square;
 /// A move and the position it leads to.
 #[derive(Clone, Copy)]
 pub(super) struct SmallMove {
-    /// Position after the move.
     pub(super) next: Board,
     /// Legal moves of `next`, set by [`SmallMoveList::evaluate_and_iter`].
     pub(super) next_moves: LegalMoves,
@@ -48,10 +47,8 @@ impl SmallMove {
     }
 }
 
-/// Move list that keeps each child position and its legal moves.
-///
-/// The enhanced transposition cutoff and the child search reuse them instead
-/// of computing them again.
+/// Caches child boards for enhanced transposition cutoffs. Move ordering
+/// fills in each child's legal moves for the recursive search.
 pub(super) struct SmallMoveList {
     moves: [MaybeUninit<SmallMove>; Self::CAPACITY],
     len: usize,
@@ -173,9 +170,6 @@ impl SmallMoveList {
         self.best_first_iter()
     }
 
-    /// Returns an iterator over the moves from the highest value down.
-    ///
-    /// Ties are broken as in [`crate::move_list::BestFirstMoveIterator`].
     #[inline(always)]
     fn best_first_iter(&mut self) -> impl Iterator<Item = SmallMove> + '_ {
         let mut from = 0;
@@ -241,7 +235,6 @@ mod tests {
                 assert_eq!(mv.next_moves, LegalMoves::EMPTY);
                 assert_eq!(mv.value, 0);
             }
-            // Re-generating on an already-populated list must reset safely.
             assert_eq!(list.generate(&board, moves), GenerateOutcome::Moves);
             assert!(list.iter().map(|mv| mv.sq).eq(moves.iter()));
         }

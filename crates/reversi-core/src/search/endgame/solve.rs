@@ -1,7 +1,7 @@
-//! Specialized exact solvers for the final endgame plies.
+//! Null-window search for the last one to four empty squares.
 //!
-//! Contains solvers for positions with one to four empty squares and the
-//! parity ordering used before the four-empty solver.
+//! A result at or below `alpha` is an upper bound on the final disc
+//! difference. A result above `alpha` is a lower bound.
 
 cfg_select! {
     all(target_arch = "x86_64", target_feature = "bmi2") => {
@@ -67,11 +67,10 @@ pub(in crate::search) fn sort_last4(
     }
 }
 
-/// Specialized solver for positions with exactly 4 empty squares.
+/// Solves positions with 4 empty squares.
 ///
-/// Uses the eager SIMD flip path when available, otherwise the guarded fallback.
-/// Both paths produce identical scores and node counts. Unlike [`solve1`],
-/// [`solve2`], and [`solve3`], this function does not count itself as a node.
+/// Both SIMD and fallback paths produce identical scores and node counts.
+/// The caller counts this node. [`solve1`], [`solve2`] and [`solve3`] count their own.
 #[inline(always)]
 pub(in crate::search) fn solve4(
     ctx: &mut SearchContext,
@@ -85,10 +84,9 @@ pub(in crate::search) fn solve4(
     solve4_impl(ctx, board, alpha, sq1, sq2, sq3, sq4)
 }
 
-/// Specialized solver for positions with exactly 3 empty squares.
+/// Solves positions with 3 empty squares.
 ///
-/// Uses the eager SIMD flip path when available, otherwise the guarded fallback.
-/// Both paths produce identical scores and node counts.
+/// Both SIMD and fallback paths produce identical scores and node counts.
 #[inline(always)]
 pub(in crate::search) fn solve3(
     ctx: &mut SearchContext,
@@ -111,9 +109,10 @@ cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "aarch64", target_feature = "neon")
     ) => {
-        /// Eager-SIMD `solve4` implementation. A non-empty flip already implies
-        /// an adjacent opponent disc, so dropping the `has_adjacent_bit` guard
-        /// is safe; the `is_empty` checks subsume it.
+        /// Solves 4-empty positions using eager 4-way SIMD flips.
+        ///
+        /// A non-empty flip implies an adjacent opponent disc, so the
+        /// `is_empty` checks subsume `has_adjacent_bit`.
         fn solve4_impl(
             ctx: &mut SearchContext,
             board: &Board,
@@ -127,8 +126,6 @@ cfg_select! {
             let opponent = board.opponent();
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
-
-            // Player to move.
             let (fp1, fp2, fp3, fp4) = flip::flip4(sq1, sq2, sq3, sq4, player, opponent);
 
             if !fp1.is_empty() {
@@ -194,12 +191,10 @@ cfg_select! {
             solve4_eager_pass(ctx, board, alpha, sq1, sq2, sq3, sq4)
         }
 
-        /// Cold continuation of [`solve4_impl`] for positions where the side to
-        /// move has no legal move on any of the four empties.
+        /// Solves 4-empty pass positions where the side to move has no legal move.
         ///
-        /// Kept out of line so the hot path does not keep the shared flip masks
-        /// and board broadcasts alive (spilled to the stack) across its `solve3`
-        /// calls just to rematerialize them for this rare opponent-side retry.
+        /// Kept out of line so [`solve4_impl`] does not spill shared flip masks
+        /// and board broadcasts across [`solve3`] calls for this rare retry.
         #[cold]
         #[inline(never)]
         fn solve4_eager_pass(
@@ -280,9 +275,10 @@ cfg_select! {
             best_score
         }
 
-        /// Eager-SIMD `solve3` implementation. A non-empty flip already implies
-        /// an adjacent opponent disc, so dropping the `has_adjacent_bit` guard
-        /// is safe; the `is_empty` checks subsume it.
+        /// Solves 3-empty positions using eager 3-way SIMD flips.
+        ///
+        /// A non-empty flip implies an adjacent opponent disc, so the
+        /// `is_empty` checks subsume `has_adjacent_bit`.
         fn solve3_impl(
             ctx: &mut SearchContext,
             board: &Board,
@@ -296,8 +292,6 @@ cfg_select! {
             let opponent = board.opponent();
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
-
-            // Player to move.
             let (fp1, fp2, fp3) = flip::flip3(sq1, sq2, sq3, player, opponent);
 
             if !fp1.is_empty() {
@@ -388,8 +382,7 @@ cfg_select! {
             Some(board.make_move_with_flipped(flipped, sq))
         }
 
-        /// Guarded fallback `solve4` implementation, kept so scalar builds are
-        /// not slowed by eager unguarded flips.
+        /// Solves 4-empty positions with neighbor-guarded scalar flips.
         fn solve4_impl(
             ctx: &mut SearchContext,
             board: &Board,
@@ -470,8 +463,7 @@ cfg_select! {
             best_score
         }
 
-        /// Guarded fallback `solve3` implementation, kept so scalar builds are
-        /// not slowed by eager unguarded flips.
+        /// Solves 3-empty positions with neighbor-guarded scalar flips.
         fn solve3_impl(
             ctx: &mut SearchContext,
             board: &Board,
@@ -484,7 +476,6 @@ cfg_select! {
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
 
-            // player moves
             if let Some(next) = try_make_move(board, sq1) {
                 best_score = -solve2(ctx, &next, -beta, sq2, sq3);
                 if best_score >= beta {
@@ -509,7 +500,6 @@ cfg_select! {
                 return best_score;
             }
 
-            // opponent moves
             ctx.increment_nodes();
             best_score = DISC_SCORE_INF;
             let pass = board.switch_players();
@@ -543,7 +533,7 @@ cfg_select! {
     }
 }
 
-/// Specialized solver for positions with exactly 2 empty squares.
+/// Solves positions with 2 empty squares.
 #[inline(always)]
 pub(in crate::search) fn solve2(
     ctx: &mut SearchContext,
@@ -561,9 +551,10 @@ cfg_select! {
         target_feature = "avx512cd",
         target_feature = "avx512vl"
     ) => {
-        /// AVX-512 `solve2` implementation. A non-empty flip already implies an
-        /// adjacent opponent disc, so dropping the `has_adjacent_bit` guards is
-        /// safe; the `is_empty` checks subsume them.
+        /// Solves 2-empty positions using eager 2-way AVX-512 flips.
+        ///
+        /// A non-empty flip implies an adjacent opponent disc, so the
+        /// `is_empty` checks subsume `has_adjacent_bit`.
         #[inline(always)]
         fn solve2_impl(
             ctx: &mut SearchContext,
@@ -577,7 +568,6 @@ cfg_select! {
             let opponent = board.opponent();
             let beta = alpha + 1;
 
-            // Player to move.
             let (fp1, fp2) = flip::flip2(sq1, sq2, player, opponent);
             if !fp1.is_empty() {
                 let best_score = -solve1(ctx, opponent.apply_flip(fp1), -beta, sq2);
@@ -593,7 +583,6 @@ cfg_select! {
                 return -solve1(ctx, opponent.apply_flip(fp2), -beta, sq1);
             }
 
-            // Player passed at both empties: opponent to move.
             ctx.increment_nodes();
             let (fo1, fo2) = flip::flip2(sq1, sq2, opponent, player);
             if !fo1.is_empty() {
@@ -610,13 +599,11 @@ cfg_select! {
                 return solve1(ctx, player.apply_flip(fo2), alpha, sq1);
             }
 
-            // both players pass
             board.terminal_disc_diff(2)
         }
     }
     _ => {
-        /// Guarded fallback `solve2` implementation (non-AVX-512), kept so
-        /// scalar/AVX2 builds are not slowed by eager unguarded flips.
+        /// Solves 2-empty positions with neighbor-guarded flips.
         #[inline(always)]
         fn solve2_impl(
             ctx: &mut SearchContext,
@@ -691,13 +678,12 @@ cfg_select! {
                 }
             }
 
-            // both players pass
             board.terminal_disc_diff(2)
         }
     }
 }
 
-/// Specialized solver for positions with exactly 1 empty square.
+/// Solves positions with 1 empty square.
 #[inline(always)]
 pub(in crate::search) fn solve1(
     ctx: &mut SearchContext,

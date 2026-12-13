@@ -4,7 +4,7 @@ use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::square::Square;
 
-/// Strategic ordering of squares for optimal move generation.
+/// Default search order for the last few empty squares.
 #[rustfmt::skip]
 const PRESORTED: [Square; 64] = [
     Square::A1, Square::H1, Square::A8, Square::H8,

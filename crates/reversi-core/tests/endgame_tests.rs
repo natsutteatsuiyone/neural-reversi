@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use reversi_core::board::Board;
@@ -110,38 +110,30 @@ fn aborted_endgame_reports_last_completed_selectivity() {
         PlayerColor::Black,
     )
     .unwrap();
-    let completed = Arc::new(Mutex::new(None));
-    let abort_requested = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(OnceLock::new());
     let callback_completed = completed.clone();
-    let callback_abort_requested = abort_requested.clone();
     let stop = StopToken::new();
     let callback_stop = stop.clone();
     let options = SearchRunOptions::with_level(Level::perfect())
         .stop_token(stop)
         .callback(move |progress| {
-            if !callback_abort_requested.swap(true, Ordering::SeqCst) {
-                *callback_completed.lock().unwrap() = Some((
-                    progress.best_move,
-                    progress.score,
-                    progress.selectivity,
-                    progress.pv_line,
-                ));
+            if callback_completed.set(progress).is_ok() {
                 callback_stop.stop();
             }
         });
 
     let result = engine.search(game, &board, &options);
-    let (best_move, score, selectivity, pv_line) = completed
-        .lock()
-        .unwrap()
-        .clone()
+    let first = completed
+        .get()
         .expect("the first endgame selectivity must complete before abort");
 
-    assert_eq!(result.best_move(), best_move);
-    assert_eq!(result.score(), Some(score));
-    assert_eq!(result.selectivity(), selectivity);
-    assert_eq!(result.pv_line(), pv_line);
-    replay_pv(board, best_move.unwrap(), result.pv_line());
+    assert_eq!(first.selectivity, Selectivity::Level1);
+    assert_eq!(result.n_nodes(), first.nodes);
+    assert_eq!(result.best_move(), first.best_move);
+    assert_eq!(result.score(), Some(first.score));
+    assert_eq!(result.selectivity(), first.selectivity);
+    assert_eq!(result.pv_line(), first.pv_line);
+    replay_pv(board, first.best_move.unwrap(), result.pv_line());
 }
 
 #[test]

@@ -82,11 +82,7 @@ const fn diag_union_offset(sq: usize) -> usize {
     offset
 }
 
-/// Per-square metadata used only by `solve1`.
-///
-/// This keeps the straight-line DU13 algorithm, but avoids loading
-/// multiple per-square tables in the inlined solve1 hot path. The record is
-/// exactly 32 bytes, so two squares fit in one cache line.
+/// Per-square metadata for [`solve1`] (32 bytes, two entries per cache line).
 #[repr(C, align(32))]
 #[derive(Copy, Clone)]
 struct Solve1Table {
@@ -134,7 +130,7 @@ const fn build_solve1_table() -> [Solve1Table; 64] {
     out
 }
 
-/// Maps each union cell (low to high bit of `mask`) to the `diag0` / `diag1`
+/// Maps each union cell (low to high bit of `index_mask`) to the `diag0` / `diag1`
 /// sub-index bit it occupies, leaving zero where the cell is not on that
 /// diagonal. Returns both per-cell mask tables and the union cell count.
 const fn diag_union_index_masks(
@@ -189,11 +185,9 @@ const DIAG_UNION_COUNT_LEN: usize = {
     total
 };
 
-/// Precomputes `DIAG_UNION_COUNT`: for every square and every occupancy of its
-/// indexed diagonal union, the combined flip count of both diagonals. Union
-/// occupancies are enumerated as a plain counter; each increment toggles only
-/// the changed bits, so the two diagonal sub-indices are maintained
-/// incrementally instead of being recomputed per entry.
+/// Stores twice the number of discs flipped along both diagonals for each
+/// square and occupancy. Only bits that change between successive occupancies
+/// need to be toggled in the two diagonal indices.
 const fn build_diag_union_count() -> [u8; DIAG_UNION_COUNT_LEN] {
     let mut out = [0u8; DIAG_UNION_COUNT_LEN];
     let mut sq = 0usize;

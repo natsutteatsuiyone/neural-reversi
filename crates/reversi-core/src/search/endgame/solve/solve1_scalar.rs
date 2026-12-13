@@ -43,8 +43,8 @@ fn count_one(p: u64, pp: &SqParams) -> i32 {
         >> 56) as usize;
 
     let count_flip = &COUNT_FLIP.0;
-    // SAFETY: `t0`..`t3` are COUNT_FLIP row numbers from the const-generated
-    // parameter table, and every extractor yields a byte (`>> 56` or `& 0xff`).
+    // SAFETY: all `t0`..`t3` values in PARAMS are in 0..8, and every
+    // extractor yields a byte (`>> 56` or `& 0xff`).
     let count = unsafe {
         *count_flip.get_unchecked(pp.t0 as usize).get_unchecked(idx0) as i32
             + *count_flip.get_unchecked(pp.t1 as usize).get_unchecked(idx1) as i32
