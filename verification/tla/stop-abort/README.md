@@ -28,7 +28,7 @@ python3 verification/tla/stop-abort/check.py --all      # clean + deep + all mut
 - **`Runner`**: executes `1..MaxRuns` sequential searches (`begin_search` -> optional `StopToken::attach` -> optional `SearchTimer::start` -> `is_aborted` polling -> `StopAttachment::drop` -> `SearchTimer::stop`).
 - **Concurrent actors**:
   - `StopCaller \in 1..NumTokens`: invokes `StopToken::stop()` at any point (before attach, during search, after detach, after wraparound, or never).
-  - `Timer` checks the mutex-protected stop predicate, drops the lock during the deadline probe, and reacquires it before entering the timed condition-variable wait. Cancellation can arrive during the probe or while the timer is parked.
+  - `Timer` is a resident thread that checks the mutex-protected `active` job, waits on `wake_timer` when idle or before a deadline, and drops the lock only while running `check_time_for` (`probing = TRUE`). Cancellation can arrive while the timer is parked or during the unlocked probe.
   - `StaleAbortCaller`: models a delayed `request_abort_for(prev_gen)` targeting the previous generation after `begin_search()` has advanced `gen`.
 
 ## Checked properties
@@ -43,7 +43,7 @@ python3 verification/tla/stop-abort/check.py --all      # clean + deep + all mut
 
 ### Liveness and deadlock
 
-- `EventuallyTerminates == <>AllRunsDone`: under weak fairness (`fair process`), every search run completes, detaches its `StopAttachment`, and joins its timer thread without deadlock or livelock.
+- `EventuallyTerminates == <>AllRunsDone`: under weak fairness (`fair process`), every search run completes, detaches its `StopAttachment`, disarms the resident timer, and waits for any in-flight probe without deadlock or livelock.
 
 ## Mutants
 
@@ -52,13 +52,14 @@ python3 verification/tla/stop-abort/check.py --all      # clean + deep + all mut
 | `wrap_keeps_old_abort_marker` | `begin_search` increments `gen` without resetting `abort_gen` to `prev_gen`, colliding with the initial marker after wrap | `FreshRunNotSpuriouslyAborted` |
 | `attach_skips_pre_stopped_check` | `StopToken::attach` pushes to `runs` without checking `if state.stopped` | `StoppedTokenReachesAttached` |
 | `detach_does_not_remove` | `StopAttachment::drop` omits removing `(abort_state, generation)` from `runs`, leaking an abort after generation wrap (ABA) | `NoStaleAbortLeak` |
-| `skip_timer_join` | `SearchTimer::stop` signals its predicate without joining the handle, letting an old timer survive a full generation wrap (ABA) | `NoStaleAbortLeak` |
-| `unscoped_timer_abort` | `timer_loop` calls unscoped `request_abort()` while `stop_timer` does not join | `NoStaleAbortLeak` |
+| `skip_timer_join` | `SearchTimer::stop` clears `active` without waiting for `~probing`, letting an in-flight probe survive a full generation wrap (ABA) | `NoStaleAbortLeak` |
+| `unscoped_timer_abort` | `timer_loop` calls unscoped `request_abort()` while `stop_timer` does not wait for `~probing` | `NoStaleAbortLeak` |
 | `request_abort_for_ignores_gen` | `request_abort_for` drops its generation check and sets `abort_gen := gen` unconditionally | `NoStaleAbortLeak` |
 | `request_abort_for_clobbers_abort` | `request_abort_for` drops its generation check and writes `abort_gen := target_gen`, erasing an active abort | `StoppedTokenReachesAttached` |
-| `stop_timer_skips_flag` | `SearchTimer::stop` joins the handle without setting the stop predicate, blocking on a timer that never reaches its deadline | `Deadlock` |
-| `stop_skips_notify` | The stopper sets the predicate and omits `notify_one`, leaving a registered waiter until its next timeout | `StopWakesTimer` |
-| `wait_skips_stop_recheck` | A timer registers a wait after stop occurred during its unlocked deadline probe | `StopWakesTimer` |
+| `stop_timer_skips_flag` | `SearchTimer::stop` omits clearing `active`, leaving a prior run's timer armed across later runs | `NoStaleAbortLeak` |
+| `probe_skips_done` | `timer_loop` omits clearing `probing` after `check_time_for`, leaving `SearchTimer::stop` blocked on `probe_done` | `Deadlock` |
+| `stop_skips_notify` | The stopper clears `active` and omits `notify_one`, leaving a parked timer waiting until its next timeout | `StopWakesTimer` |
+| `wait_skips_stop_recheck` | A timer enters a timed wait after `active` was cleared | `StopWakesTimer` |
 
 `MaxRuns > GenMod` is essential so generation reuse catches the wraparound ABA bugs (`detach_does_not_remove` and `skip_timer_join`).
 

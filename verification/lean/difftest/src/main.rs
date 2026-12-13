@@ -35,6 +35,13 @@ mod search {
     pub(crate) mod time_control;
     pub(crate) mod threading {
         pub(crate) use crate::abort::AbortState;
+
+        #[derive(Clone, Debug)]
+        pub(crate) struct TimerNotifier;
+
+        impl TimerNotifier {
+            pub(crate) fn notify(&self) {}
+        }
     }
 }
 use search::time_control;

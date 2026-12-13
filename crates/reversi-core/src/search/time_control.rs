@@ -2,11 +2,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::probcut::{ENDGAME_STEPS, Selectivity};
 use crate::search::Depth;
-use crate::search::threading::AbortState;
+use crate::search::threading::{AbortState, TimerNotifier};
 use crate::square::Square;
 
 mod endgame_budget;
@@ -232,6 +232,9 @@ pub(crate) struct TimeManager {
 
     /// Whether a timeout check requested an abort because the deadline passed.
     deadline_reached: AtomicBool,
+
+    /// Wake handle for the pool's resident timer thread when `optimum_time_ms` changes.
+    notifier: OnceLock<TimerNotifier>,
 }
 
 impl TimeManager {
@@ -267,7 +270,36 @@ impl TimeManager {
             state: Mutex::new(IterationState::new(&allocation, is_endgame)),
             timed_out: AtomicBool::new(false),
             deadline_reached: AtomicBool::new(false),
+            notifier: OnceLock::new(),
         }
+    }
+
+    /// Attaches the pool's timer wake handle so deadline adjustments wake the
+    /// resident timer thread immediately.
+    pub(crate) fn attach_notifier(&self, notifier: TimerNotifier) {
+        let _ = self.notifier.set(notifier);
+    }
+
+    fn notify_deadline_changed(&self) {
+        if let Some(notifier) = self.notifier.get() {
+            notifier.notify();
+        }
+    }
+
+    /// Returns the time remaining until the current optimum deadline, or
+    /// [`None`] for an unlimited search.
+    pub(crate) fn remaining_until_deadline(&self) -> Option<Duration> {
+        if self.mode == TimeControlMode::Infinite {
+            return None;
+        }
+        let deadline = Duration::from_millis(self.optimum_time_ms.load(Ordering::Acquire));
+        Some(deadline.saturating_sub(self.start_time.elapsed()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shrink_deadline_for_test(&self, optimum_ms: u64) {
+        self.optimum_time_ms.store(optimum_ms, Ordering::Release);
+        self.notify_deadline_changed();
     }
 
     /// Calculates safe time limit based on time control mode.
@@ -372,46 +404,49 @@ impl TimeManager {
             return;
         }
 
-        let mut state = self.state.lock().unwrap();
-        if depth >= MIN_STABILITY_CHECK_DEPTH {
-            let prev = state.prev_best_move.replace(sq);
-            let pv_changed = prev.is_some_and(|prev_sq| prev_sq != sq);
+        {
+            let mut state = self.state.lock().unwrap();
+            if depth >= MIN_STABILITY_CHECK_DEPTH {
+                let prev = state.prev_best_move.replace(sq);
+                let pv_changed = prev.is_some_and(|prev_sq| prev_sq != sq);
 
-            state.pv_instability =
-                EMA_DECAY.mul_add(state.pv_instability, if pv_changed { 1.0 } else { 0.0 });
+                state.pv_instability =
+                    EMA_DECAY.mul_add(state.pv_instability, if pv_changed { 1.0 } else { 0.0 });
 
-            if pv_changed {
-                state.best_move_streak = 0;
-            } else if prev.is_some() {
-                state.best_move_streak += 1;
+                if pv_changed {
+                    state.best_move_streak = 0;
+                } else if prev.is_some() {
+                    state.best_move_streak += 1;
+                }
+                state.window_clean = window_clean;
             }
-            state.window_clean = window_clean;
-        }
 
-        let falling = match state.prev_iter_score.replace(current_score) {
-            None => 1.0,
-            Some(prev_score) => {
-                let drop = f64::from(prev_score - current_score);
-                (drop / FALLING_DIVISOR + 1.0).clamp(FALLING_MIN, FALLING_MAX)
+            let falling = match state.prev_iter_score.replace(current_score) {
+                None => 1.0,
+                Some(prev_score) => {
+                    let drop = f64::from(prev_score - current_score);
+                    (drop / FALLING_DIVISOR + 1.0).clamp(FALLING_MIN, FALLING_MAX)
+                }
+            };
+
+            let optimum = self.recompute_optimum(&state, falling);
+
+            if is_debug_enabled() {
+                eprintln!(
+                    "[TimeManager] Iteration: sq={:?}, depth={}, score={:.2}, streak={}, \
+                     inst={:.3}, falling={:.3}, easy={}, optimum={}ms",
+                    sq,
+                    depth,
+                    current_score,
+                    state.best_move_streak,
+                    state.pv_instability,
+                    falling,
+                    state.is_easy_move(),
+                    optimum,
+                );
             }
-        };
-
-        let optimum = self.recompute_optimum(&state, falling);
-
-        if is_debug_enabled() {
-            eprintln!(
-                "[TimeManager] Iteration: sq={:?}, depth={}, score={:.2}, streak={}, \
-                 inst={:.3}, falling={:.3}, easy={}, optimum={}ms",
-                sq,
-                depth,
-                current_score,
-                state.best_move_streak,
-                state.pv_instability,
-                falling,
-                state.is_easy_move(),
-                optimum,
-            );
         }
+        self.notify_deadline_changed();
     }
 
     /// Returns the elapsed time in milliseconds since search started.
@@ -478,7 +513,7 @@ impl TimeManager {
 
         let optimum = (base as f64 * state.stability_scale() * instability_factor * falling) as u64;
         let capped = optimum.min(self.mode_cap(base, hard, falling)).min(hard);
-        self.optimum_time_ms.store(capped, Ordering::Relaxed);
+        self.optimum_time_ms.store(capped, Ordering::Release);
         capped
     }
 
@@ -589,7 +624,7 @@ impl TimeManager {
 
     /// Returns the current optimum time (abort deadline) in milliseconds.
     fn optimum_time_ms(&self) -> u64 {
-        self.optimum_time_ms.load(Ordering::Relaxed)
+        self.optimum_time_ms.load(Ordering::Acquire)
     }
 
     /// Returns whether the search runs against a clock.
@@ -603,27 +638,30 @@ impl TimeManager {
     /// stability is not evidence about the endgame solve. Calling this when
     /// already in endgame mode is a no-op.
     pub(crate) fn enter_endgame_mode(&self) {
-        let mut state = self.state.lock().unwrap();
-        if state.is_endgame_mode {
-            return;
-        }
-        state.is_endgame_mode = true;
-        let Allocation {
-            base_ms,
-            optimum_ms,
-            hard_ms,
-        } = Self::calculate_allocation(self.mode, self.n_empties, true);
-        state.base_time_ms = base_ms;
-        state.hard_time_limit_ms = hard_ms;
-        self.optimum_time_ms.store(optimum_ms, Ordering::Relaxed);
-        state.reset_iteration_stats();
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.is_endgame_mode {
+                return;
+            }
+            state.is_endgame_mode = true;
+            let Allocation {
+                base_ms,
+                optimum_ms,
+                hard_ms,
+            } = Self::calculate_allocation(self.mode, self.n_empties, true);
+            state.base_time_ms = base_ms;
+            state.hard_time_limit_ms = hard_ms;
+            self.optimum_time_ms.store(optimum_ms, Ordering::Release);
+            state.reset_iteration_stats();
 
-        if is_debug_enabled() {
-            eprintln!(
-                "[TimeManager] Entered endgame mode: base={}ms, optimum={}ms",
-                base_ms, optimum_ms
-            );
+            if is_debug_enabled() {
+                eprintln!(
+                    "[TimeManager] Entered endgame mode: base={}ms, optimum={}ms",
+                    base_ms, optimum_ms
+                );
+            }
         }
+        self.notify_deadline_changed();
     }
 
     /// Returns whether running out of time aborted an iteration in progress.

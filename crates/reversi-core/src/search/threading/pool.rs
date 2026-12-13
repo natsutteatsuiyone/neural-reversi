@@ -15,8 +15,9 @@ use super::placement;
 use super::root_epoch::RootEpochState;
 use super::thread::{HelperJob, Thread};
 
-/// Interval in milliseconds at which the timer thread checks the search deadline.
-const CHECK_INTERVAL_MS: u64 = 1;
+/// Cap on a single `Condvar::wait_timeout` sleep so huge deadlines (such as
+/// `u64::MAX` ms) cannot overflow OS timeout conversions.
+const MAX_WAIT: Duration = Duration::from_secs(3600);
 
 /// Messages that can be sent to the main thread.
 pub(super) enum Message {
@@ -32,63 +33,154 @@ pub(super) enum Message {
     Exit,
 }
 
-/// Deadline watcher thread with immediate wake on cancellation.
+struct TimerJob {
+    time_manager: Arc<TimeManager>,
+    generation: u32,
+}
+
+struct TimerState {
+    active: Option<TimerJob>,
+    probing: bool,
+    exit: bool,
+}
+
+struct TimerShared {
+    state: Mutex<TimerState>,
+    wake_timer: Condvar,
+    probe_done: Condvar,
+}
+
+/// Wake handle passed to [`TimeManager`] so deadline updates wake the resident
+/// timer thread without polling.
+#[derive(Clone)]
+pub(crate) struct TimerNotifier {
+    shared: Arc<TimerShared>,
+}
+
+impl std::fmt::Debug for TimerNotifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TimerNotifier")
+    }
+}
+
+impl TimerNotifier {
+    pub(crate) fn notify(&self) {
+        let _guard = self.shared.state.lock().unwrap();
+        self.shared.wake_timer.notify_one();
+    }
+}
+
+/// Resident deadline watcher thread with condition-variable waits.
 struct SearchTimer {
-    stop: Arc<(Mutex<bool>, Condvar)>,
-    handle: Mutex<Option<JoinHandle<()>>>,
+    shared: Arc<TimerShared>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl SearchTimer {
     fn new() -> Self {
+        let shared = Arc::new(TimerShared {
+            state: Mutex::new(TimerState {
+                active: None,
+                probing: false,
+                exit: false,
+            }),
+            wake_timer: Condvar::new(),
+            probe_done: Condvar::new(),
+        });
+        let worker_shared = shared.clone();
+        let handle = thread::Builder::new()
+            .name("search-timer".to_string())
+            .spawn(move || Self::timer_loop(&worker_shared))
+            .expect("failed to spawn timer thread");
         Self {
-            stop: Arc::new((Mutex::new(false), Condvar::new())),
-            handle: Mutex::new(None),
+            shared,
+            handle: Some(handle),
         }
     }
 
     fn start(&self, time_manager: Arc<TimeManager>, generation: u32) {
-        let mut handle_slot = self.handle.lock().unwrap();
+        time_manager.attach_notifier(TimerNotifier {
+            shared: self.shared.clone(),
+        });
+        let mut state = self.shared.state.lock().unwrap();
         debug_assert!(
-            handle_slot.is_none(),
+            state.active.is_none() && !state.probing,
             "previous search timer must be stopped before starting a new one"
         );
-        *self.stop.0.lock().unwrap() = false;
-
-        let stop = self.stop.clone();
-        let handle = thread::Builder::new()
-            .name("search-timer".to_string())
-            .spawn(move || Self::timer_loop(&time_manager, generation, &stop))
-            .expect("failed to spawn timer thread");
-
-        *handle_slot = Some(handle);
+        state.active = Some(TimerJob {
+            time_manager,
+            generation,
+        });
+        self.shared.wake_timer.notify_one();
     }
 
-    fn timer_loop(time_manager: &TimeManager, generation: u32, stop: &(Mutex<bool>, Condvar)) {
-        const CHECK_INTERVAL: Duration = Duration::from_millis(CHECK_INTERVAL_MS);
+    fn timer_loop(shared: &TimerShared) {
+        let mut state = shared.state.lock().unwrap();
+        loop {
+            if state.exit {
+                return;
+            }
+            let Some(job) = state.active.as_ref() else {
+                state = shared.wake_timer.wait(state).unwrap();
+                continue;
+            };
+            let Some(remaining) = job.time_manager.remaining_until_deadline() else {
+                state = shared.wake_timer.wait(state).unwrap();
+                continue;
+            };
+            if remaining.is_zero() {
+                let time_manager = job.time_manager.clone();
+                let generation = job.generation;
+                state.probing = true;
+                drop(state);
 
-        let mut stopped = stop.0.lock().unwrap();
-        while !*stopped {
-            drop(stopped);
-            if time_manager.check_time_for(generation) {
-                return;
+                let expired = time_manager.check_time_for(generation);
+
+                state = shared.state.lock().unwrap();
+                state.probing = false;
+                if expired
+                    && state
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.generation == generation)
+                {
+                    state.active = None;
+                }
+                shared.probe_done.notify_one();
+                continue;
             }
-            stopped = stop.0.lock().unwrap();
-            if *stopped {
-                return;
-            }
-            (stopped, _) = stop.1.wait_timeout(stopped, CHECK_INTERVAL).unwrap();
+            (state, _) = shared
+                .wake_timer
+                .wait_timeout(state, remaining.min(MAX_WAIT))
+                .unwrap();
         }
     }
 
     fn stop(&self) {
-        {
-            let mut stopped = self.stop.0.lock().unwrap();
-            *stopped = true;
-            self.stop.1.notify_one();
+        let mut state = self.shared.state.lock().unwrap();
+        state.active = None;
+        self.shared.wake_timer.notify_one();
+        while state.probing {
+            state = self.shared.probe_done.wait(state).unwrap();
         }
-        if let Some(handle) = self.handle.lock().unwrap().take() {
+    }
+
+    fn shutdown(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.active = None;
+            state.exit = true;
+            self.shared.wake_timer.notify_one();
+        }
+        if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+impl Drop for SearchTimer {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -205,7 +297,7 @@ impl ThreadPool {
         }
 
         // Stop timer thread first to prevent it from setting abort flags
-        self.stop_timer();
+        self.timer.shutdown();
 
         // Signal all threads to exit and wake any sleeping workers
         for thread in &self.threads {
@@ -314,10 +406,11 @@ impl ThreadPool {
         self.abort_state.clone()
     }
 
-    /// Stops the timer thread if running.
+    /// Disarms the resident timer thread if a timed search is active and waits
+    /// for any in-flight deadline probe to finish.
     ///
     /// This should be called after the search result is received, or before
-    /// explicitly aborting a search, to ensure clean shutdown.
+    /// explicitly aborting a search, to ensure clean handoff to the next search.
     pub(crate) fn stop_timer(&self) {
         self.timer.stop();
     }
@@ -703,5 +796,63 @@ mod tests {
         );
         assert!(main.is_exit_requested());
         assert!(observed_pool.upgrade().is_none());
+    }
+
+    #[test]
+    fn resident_timer_reuses_thread_and_wakes_on_shortened_deadline() {
+        use crate::search::time_control::TimeControlMode;
+
+        let timer = SearchTimer::new();
+        let abort = Arc::new(AbortState::new());
+
+        // First search: short fixed deadline expires and aborts its generation.
+        let gen1 = abort.begin_search();
+        let tm1 = Arc::new(TimeManager::new(
+            TimeControlMode::Fixed {
+                time_per_move_ms: 20,
+            },
+            abort.clone(),
+            40,
+            false,
+        ));
+        timer.start(tm1, gen1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !abort.is_aborted() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first timed search did not abort"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        timer.stop();
+
+        // Second search: long Fischer deadline shortened when entering endgame
+        // mode wakes the parked timer promptly instead of sleeping for the old
+        // budget.
+        let gen2 = abort.begin_search();
+        let tm2 = Arc::new(TimeManager::new(
+            TimeControlMode::Fischer {
+                main_time_ms: 5_000,
+                increment_ms: 0,
+            },
+            abort.clone(),
+            20,
+            false,
+        ));
+        timer.start(tm2.clone(), gen2);
+        // Let the timer enter wait_timeout on the initial budget, then shrink
+        // optimum_time_ms via report_iteration (or stop cleanly).
+        thread::sleep(Duration::from_millis(10));
+        assert!(!abort.is_aborted());
+        tm2.shrink_deadline_for_test(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !abort.is_aborted() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timer did not wake for shortened deadline"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        timer.stop();
     }
 }

@@ -18,7 +18,7 @@ mod thread;
 
 pub(crate) use abort::AbortState;
 pub(in crate::search) use in_flight::{Claim, FreshClaim};
-pub(crate) use pool::ThreadPool;
+pub(crate) use pool::{ThreadPool, TimerNotifier};
 pub(in crate::search) use root_epoch::{RootEpoch, RootEpochState};
 pub(in crate::search) use thread::HelperJob;
 pub(crate) use thread::{SearchThread, Thread};

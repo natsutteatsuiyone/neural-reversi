@@ -11,12 +11,14 @@ ASSUME GenMod >= 2 /\ MaxRuns > GenMod /\ NumTokens >= 1
 
 Gens == 0..(GenMod - 1)
 NO_TOKEN == 0
+NO_JOB == <<-1, 0, "none">>
 Tokens == 1..NumTokens
 RunnerId == 0
 TimerId == NumTokens + 1
 StaleCallerId == NumTokens + 2
 TimerModes == {"quiet", "fire"}
-TimerPhases == {"ready", "probe", "wait"}
+TimerPhases == {"idle", "ready", "probe", "wait"}
+TimerJobs == Gens \X (1..MaxRuns) \X TimerModes
 
 (* --algorithm StopAbort
 
@@ -32,9 +34,13 @@ variables
     tokenStopped = [t \in Tokens |-> FALSE],
     tokenRuns = [t \in Tokens |-> {}],
 
-    \* SearchTimer::stop predicate and live <<armedGen, originRunId, mode, phase>>.
-    timerStop = FALSE,
-    activeTimers = {},
+    \* Resident SearchTimer mutex-protected state and thread phase:
+    \* active job (NO_JOB or <<armedGen, originRunId, mode>>), whether a
+    \* probe is running outside the mutex, and the local job being probed.
+    timerActive = NO_JOB,
+    timerProbing = FALSE,
+    timerProbeJob = NO_JOB,
+    timerPhase = "idle",
 
     \* Consecutive search run bookkeeping (ghost + runner state).
     runId = 0,
@@ -56,8 +62,10 @@ define
         /\ abortGen \in Gens
         /\ tokenStopped \in [Tokens -> BOOLEAN]
         /\ tokenRuns \in [Tokens -> SUBSET (Gens \X (1..MaxRuns))]
-        /\ timerStop \in BOOLEAN
-        /\ activeTimers \subseteq (Gens \X (1..MaxRuns) \X TimerModes \X TimerPhases)
+        /\ timerActive \in TimerJobs \cup {NO_JOB}
+        /\ timerProbing \in BOOLEAN
+        /\ timerProbeJob \in TimerJobs \cup {NO_JOB}
+        /\ timerPhase \in TimerPhases
         /\ runId \in 0..MaxRuns
         /\ runActive \in BOOLEAN
         /\ runAttached \in BOOLEAN
@@ -68,8 +76,8 @@ define
         /\ staleLeak \in BOOLEAN
         /\ allRunsDone \in BOOLEAN
 
-    \* No StopToken::stop() entry from a prior run, no delayed timer from a
-    \* prior run, and no stale request_abort_for(prev_gen) ever aborts a
+    \* No StopToken::stop() entry from a prior run, no delayed timer probe from
+    \* a prior run, and no stale request_abort_for(prev_gen) ever aborts a
     \* different/subsequent run.
     NoStaleAbortLeak == ~staleLeak
 
@@ -85,10 +93,10 @@ define
     StoppedTokenReachesAttached ==
         (runActive /\ runAttached /\ tokenStopped[runTok]) => IsAborted
 
-    Parked == {t \in activeTimers : t[4] = "wait"}
-
-    \* Liveness: every search run completes, detaches, and joins its timer.
-    AllRunsDone == allRunsDone /\ activeTimers = {}
+    \* Liveness: every search run completes, detaches, and returns the resident
+    \* timer thread to idle with no active job or in-flight probe.
+    AllRunsDone ==
+        allRunsDone /\ timerActive = NO_JOB /\ ~timerProbing /\ timerPhase = "idle"
     EventuallyTerminates == <>AllRunsDone
 end define;
 
@@ -168,8 +176,10 @@ R_StartTimer:
         \* Optional SearchTimer::start(time_manager, generation)
         with mode \in {"none", "quiet", "fire"} do
             if mode # "none" then
-                timerStop := FALSE;
-                activeTimers := activeTimers \cup {<<gen, runId, mode, "ready">>};
+                timerActive := <<gen, runId, mode>>;
+                if timerPhase \in {"idle", "wait"} then
+                    timerPhase := "ready";
+                end if;
             end if;
         end with;
 R_Search:
@@ -187,63 +197,72 @@ R_Detach:
         runActive := FALSE;
         runAbortAuthorized := FALSE;
 R_StopTimerFlag:
-        \* SearchTimer::stop sets the predicate and calls notify_one under its mutex.
+        \* SearchTimer::stop clears `active` and calls wake_timer.notify_one under its mutex.
         if Mutant # "stop_timer_skips_flag" then
-            timerStop := TRUE;
+            timerActive := NO_JOB;
         end if;
-        if Parked # {} /\ Mutant # "stop_skips_notify" then
-            with t \in Parked do
-                activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "ready"]};
-            end with;
+        if timerPhase = "wait" /\ Mutant # "stop_skips_notify" then
+            timerPhase := "ready";
         end if;
 R_StopTimerJoin:
-        \* Step 2 joins timer_handle (blocks until the timer thread exits).
+        \* Wait on probe_done while an in-flight probe runs check_time_for.
         if Mutant \notin {"skip_timer_join", "unscoped_timer_abort"} then
-            await activeTimers = {};
+            await ~timerProbing;
         end if;
     end while;
 R_Finish:
     allRunsDone := TRUE;
 end process;
 
-\* SearchTimer::timer_loop releases the stop mutex around check_time_for.
+\* Resident SearchTimer::timer_loop. Holds the mutex while checking `active` and
+\* entering `idle` / `wait`, and drops it only while probing `check_time_for`.
 fair process Timer = TimerId
 begin
 T_Step:
-    while ~allRunsDone \/ activeTimers # {} do
-        if activeTimers # {} then
-            with t \in {x \in activeTimers : x[4] # "wait" \/ x[3] = "fire" \/ timerStop} do
-                if t[4] = "ready" then
-                    if timerStop then
-                        activeTimers := activeTimers \ {t};
-                    else
-                        activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "probe"]};
-                    end if;
-                elsif t[4] = "wait" then
-                    \* Timeout or spurious wake; quiet, non-expiring polls stutter.
-                    activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "ready"]};
+    while ~allRunsDone \/ timerActive # NO_JOB \/ timerProbing \/ timerPhase # "idle" do
+        if timerPhase = "idle" then
+            await allRunsDone \/ timerActive # NO_JOB;
+            if timerActive # NO_JOB then
+                timerPhase := "ready";
+            end if;
+        elsif timerPhase = "ready" then
+            if timerActive = NO_JOB then
+                if Mutant = "wait_skips_stop_recheck" then
+                    timerPhase := "wait";
                 else
-                    either
-                        await t[3] = "fire";
-                        if Mutant = "unscoped_timer_abort" then
-                            RequestAbort(t[2]);
-                        else
-                            RequestAbortFor(t[1], t[2]);
-                        end if;
-                        activeTimers := activeTimers \ {t};
-                    or
-                        \* Reacquire the mutex, recheck the predicate, then
-                        \* atomically release the mutex and register the wait.
-                        if timerStop /\ Mutant # "wait_skips_stop_recheck" then
-                            activeTimers := activeTimers \ {t};
-                        else
-                            activeTimers := (activeTimers \ {t}) \cup {[t EXCEPT ![4] = "wait"]};
-                        end if;
-                    end either;
+                    timerPhase := "idle";
                 end if;
-            end with;
+            else
+                either
+                    await timerActive[3] = "fire";
+                    timerProbing := TRUE;
+                    timerProbeJob := timerActive;
+                    timerPhase := "probe";
+                or
+                    timerPhase := "wait";
+                end either;
+            end if;
+        elsif timerPhase = "wait" then
+            \* Timeout, deadline-update notify, or spurious wake; quiet,
+            \* non-expiring polls stutter unless disarmed or shutting down.
+            await allRunsDone \/ timerActive = NO_JOB \/ timerActive[3] = "fire";
+            timerPhase := "ready";
         else
-            await allRunsDone;
+            \* timerPhase = "probe": executing check_time_for outside the mutex,
+            \* then reacquiring the mutex to clear `probing` and (if expired) `active`.
+            if Mutant = "unscoped_timer_abort" then
+                RequestAbort(timerProbeJob[2]);
+            else
+                RequestAbortFor(timerProbeJob[1], timerProbeJob[2]);
+            end if;
+            if Mutant # "probe_skips_done" then
+                timerProbing := FALSE;
+            end if;
+            if timerActive = timerProbeJob then
+                timerActive := NO_JOB;
+            end if;
+            timerProbeJob := NO_JOB;
+            timerPhase := "ready";
         end if;
     end while;
 end process;
@@ -315,8 +334,9 @@ end algorithm; *)
 \* END TRANSLATION
 
 StopWakesTimer == [][
-    /\ ((timerStop /\ timerStop') => Parked' \subseteq Parked)
-    /\ ((pc[RunnerId] = "R_StopTimerFlag" /\ pc'[RunnerId] = "R_StopTimerJoin" /\ Parked # {})
-        => Cardinality(Parked') < Cardinality(Parked))
+    /\ ((timerActive = NO_JOB /\ timerActive' = NO_JOB)
+        => (timerPhase' = "wait" => timerPhase = "wait"))
+    /\ ((pc[RunnerId] = "R_StopTimerFlag" /\ pc'[RunnerId] = "R_StopTimerJoin" /\ timerPhase = "wait")
+        => timerPhase' # "wait")
 ]_vars
 =============================================================================
