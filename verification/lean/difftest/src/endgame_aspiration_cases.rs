@@ -9,11 +9,12 @@ use crate::search::Depth;
 struct Board;
 struct EndGameStrategy;
 
-struct Thread {
+struct SearchThread<'a> {
     aborted: AtomicBool,
+    _marker: std::marker::PhantomData<&'a ()>,
 }
 
-impl Thread {
+impl SearchThread<'_> {
     fn is_search_aborted(&self) -> bool {
         self.aborted.load(Ordering::Relaxed)
     }
@@ -33,7 +34,7 @@ fn search<NT: NodeType, Strategy>(
     depth: Depth,
     alpha: Score,
     beta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
     cut_node: bool,
 ) -> Score {
     assert!(NT::ROOT_NODE && !cut_node);
@@ -64,7 +65,7 @@ impl Workers<'_> {
         board: &Board,
         alpha: Score,
         beta: Score,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Score {
         let n_empties = ctx.n_empties;
         search::<Root, EndGameStrategy>(ctx, board, n_empties, alpha, beta, thread, false)
@@ -89,14 +90,20 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                             trials: Vec::new(),
                         };
                         let board = Board;
-                        let thread = Thread {
+                        let mut thread = SearchThread {
                             aborted: AtomicBool::new(false),
+                            _marker: std::marker::PhantomData,
                         };
                         let mut alpha = Score::from_raw(lo);
                         let mut beta = Score::from_raw(hi);
                         let workers = Workers(std::marker::PhantomData);
                         let result = aspiration_search(
-                            &mut ctx, &board, &mut alpha, &mut beta, &workers, &thread,
+                            &mut ctx,
+                            &board,
+                            &mut alpha,
+                            &mut beta,
+                            &workers,
+                            &mut thread,
                         );
                         write!(
                             out,

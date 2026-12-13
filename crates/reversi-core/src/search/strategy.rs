@@ -9,7 +9,7 @@ use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::midgame;
 use crate::search::node_type::NodeType;
-use crate::search::threading::Thread;
+use crate::search::threading::SearchThread;
 use crate::square::Square;
 use crate::transposition_table::TTEntryData;
 
@@ -43,7 +43,7 @@ pub(crate) trait SearchStrategy: 'static {
         depth: Depth,
         alpha: Score,
         beta: Score,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Score;
 
     /// Calls the phase-specific probcut implementation.
@@ -62,7 +62,7 @@ pub(crate) trait SearchStrategy: 'static {
         move_list: &MoveList,
         tt_data: Option<TTEntryData>,
         tt_move: Option<Square>,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Option<Score>;
 
     /// Returns the selectivity a node's result is stored with, given the
@@ -95,7 +95,7 @@ impl SearchStrategy for MidGameStrategy {
         depth: Depth,
         alpha: Score,
         beta: Score,
-        _thread: &Thread,
+        _thread: &mut SearchThread<'_>,
     ) -> Score {
         match depth {
             0 => midgame::evaluate(ctx, board),
@@ -116,7 +116,7 @@ impl SearchStrategy for MidGameStrategy {
         _move_list: &MoveList,
         tt_data: Option<TTEntryData>,
         _tt_move: Option<Square>,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Option<Score> {
         midgame::try_probcut(
             ctx,
@@ -156,7 +156,7 @@ impl SearchStrategy for EndGameStrategy {
         depth: Depth,
         alpha: Score,
         beta: Score,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Score {
         endgame::evaluate_shallow(ctx, board, depth, alpha, beta, thread)
     }
@@ -173,7 +173,7 @@ impl SearchStrategy for EndGameStrategy {
         move_list: &MoveList,
         tt_data: Option<TTEntryData>,
         tt_move: Option<Square>,
-        _thread: &Thread,
+        _thread: &mut SearchThread<'_>,
     ) -> Option<Score> {
         endgame::try_probcut(
             ctx,

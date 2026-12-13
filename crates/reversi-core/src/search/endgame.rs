@@ -27,7 +27,7 @@ use crate::search::node_type::NonPV;
 use crate::search::result::{CompletedState, SearchResult};
 use crate::search::root_move::RootMoves;
 use crate::search::strategy::{EndGameStrategy, SearchStrategy};
-use crate::search::threading::Thread;
+use crate::search::threading::{SearchThread, Thread};
 use crate::search::time_control::{TimeManager, record_abort};
 use crate::search::{SearchProgress, SearchTask, midgame};
 use crate::square::Square;
@@ -130,7 +130,11 @@ impl EndGameCaches {
 }
 
 /// Performs root search for endgame positions using iterative selectivity.
-pub fn search_root(task: SearchTask, last: Selectivity, thread: &Thread) -> SearchResult {
+pub fn search_root(
+    task: SearchTask,
+    last: Selectivity,
+    thread: &mut SearchThread<'_>,
+) -> SearchResult {
     let board = task.board;
     let root_moves = RootMoves::new(&board);
 
@@ -192,7 +196,7 @@ fn notify_endgame_progress(
 pub(super) fn solve_root(
     ctx: &mut SearchContext,
     task: &SearchTask,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
     base_score: Score,
     mut completed: CompletedState,
     min_reported: Selectivity,
@@ -343,7 +347,7 @@ fn aspiration_search(
     alpha: &mut Score,
     beta: &mut Score,
     workers: &Workers<'_>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Score {
     let mut delta = ASPIRATION_DELTA;
 
@@ -687,7 +691,7 @@ pub(super) fn evaluate_shallow(
     depth: Depth,
     alpha: Score,
     beta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Score {
     let alpha_d = alpha.to_disc_diff();
 
@@ -707,7 +711,7 @@ pub(super) fn evaluate_shallow(
     };
 
     let nodes_before = ctx.n_nodes;
-    let caches = thread.endgame_caches();
+    let (raw_thread, caches) = thread.split();
     let empties = Empties::new(board);
     let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
         run_nws(
@@ -717,7 +721,7 @@ pub(super) fn evaluate_shallow(
             caches,
             board.legal_moves(),
             empties,
-            thread,
+            raw_thread,
         )
     } else {
         evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
@@ -735,7 +739,7 @@ pub(super) fn evaluate_shallow(
             beta,
             depth,
             nodes_before,
-            thread,
+            raw_thread,
         );
     }
 
@@ -751,12 +755,12 @@ pub(super) fn evaluate_shallow_leaf(
     tt_key: u64,
     alpha: Score,
     precomputed_moves: Option<LegalMoves>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Score {
     let depth = ctx.abdada.leaf_depth;
     let beta = alpha + 1;
     let alpha_d = alpha.to_disc_diff();
-    let caches = thread.endgame_caches();
+    let (raw_thread, caches) = thread.split();
     if let Some(score_d) = caches.probe_ec_with_hash(board, tt_key, alpha_d) {
         return Score::from_disc_diff(score_d);
     }
@@ -773,7 +777,7 @@ pub(super) fn evaluate_shallow_leaf(
     let empties = Empties::new(board);
     let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
         let moves = precomputed_moves.unwrap_or_else(|| board.legal_moves());
-        run_nws(ctx, board, alpha_d, caches, moves, empties, thread)
+        run_nws(ctx, board, alpha_d, caches, moves, empties, raw_thread)
     } else {
         evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
     };
@@ -788,7 +792,7 @@ pub(super) fn evaluate_shallow_leaf(
         beta,
         depth,
         nodes_before,
-        thread,
+        raw_thread,
     );
     score
 }
@@ -1144,14 +1148,9 @@ mod tests {
             ctx.root_moves.set_pv_idx(idx);
             let original = (score_of(low), score_of(high));
             let (mut alpha, mut beta) = original;
-            let score = aspiration_search(
-                &mut ctx,
-                &board,
-                &mut alpha,
-                &mut beta,
-                &workers,
-                pool.main(),
-            );
+            let score = pool.main().with_caches(|t| {
+                aspiration_search(&mut ctx, &board, &mut alpha, &mut beta, &workers, t)
+            });
             assert_ne!((alpha, beta), original);
             assert!(alpha < score && score < beta);
             assert_eq!(score, score_of(exact));
@@ -1183,8 +1182,9 @@ mod tests {
         let pass_score = Score::from_disc_diff(DiscScore::new(-2));
         for alpha in [exact - 1, exact, pass_score - 1, pass_score] {
             let beta = alpha + 1;
-            let result =
-                EndGameStrategy::shallow_search(&mut ctx, &board, 1, alpha, beta, pool.main());
+            let result = pool.main().with_caches(|t| {
+                EndGameStrategy::shallow_search(&mut ctx, &board, 1, alpha, beta, t)
+            });
             if result >= beta {
                 assert!(result <= exact);
             } else {
@@ -1391,15 +1391,17 @@ mod tests {
         let (root_moves, task, completed) = solve_fallback_fixture(&pool, false, None);
         let mut ctx = fallback_context(&task, root_moves);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert_is_fallback_result(&result);
     }
@@ -1410,15 +1412,17 @@ mod tests {
         let (root_moves, task, completed) = solve_fallback_fixture(&pool, false, None);
         let mut ctx = fallback_context(&task, root_moves);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level1,
-            Selectivity::Mid,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level1,
+                Selectivity::Mid,
+            )
+        });
 
         assert_is_fallback_result(&result);
     }
@@ -1444,15 +1448,17 @@ mod tests {
             }
             let mut ctx = fallback_context(&task, root_moves);
 
-            let result = solve_root(
-                &mut ctx,
-                &task,
-                pool.main(),
-                Score::ZERO,
-                completed,
-                Selectivity::Level2,
-                Selectivity::None,
-            );
+            let result = pool.main().with_caches(|t| {
+                solve_root(
+                    &mut ctx,
+                    &task,
+                    t,
+                    Score::ZERO,
+                    completed,
+                    Selectivity::Level2,
+                    Selectivity::None,
+                )
+            });
 
             assert_is_fallback_result(&result);
             assert!(pool.main().is_search_aborted());
@@ -1468,15 +1474,17 @@ mod tests {
             solve_fallback_fixture(&pool, true, abort_on_report(&pool, &abort_at));
         let mut ctx = fallback_context(&task, root_moves);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert!(pool.main().is_search_aborted());
         assert_is_fallback_result(&result);
@@ -1504,15 +1512,17 @@ mod tests {
             solve_fallback_fixture(&pool, false, abort_on_report(&pool, &abort_at));
         let mut ctx = fallback_context(&task, root_moves);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert_is_fallback_result(&result);
     }
@@ -1525,15 +1535,17 @@ mod tests {
             solve_fallback_fixture(&pool, false, abort_on_report(&pool, &abort_at));
         let mut ctx = fallback_context(&task, root_moves);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert!(result.is_endgame());
         assert_eq!(result.depth(), 9);
@@ -1555,15 +1567,17 @@ mod tests {
             Ordering::Relaxed,
         );
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert!(pool.main().is_search_aborted());
         assert_is_fallback_result(&result);
@@ -1587,15 +1601,17 @@ mod tests {
             completed.line_completed(&ctx, depth, false);
         }
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            midgame_score,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                midgame_score,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert!(!result.is_endgame());
         assert_eq!(result.depth(), depth);
@@ -1613,15 +1629,17 @@ mod tests {
         let n_levels = Selectivity::ENDGAME_LADDER.len();
         abort_at.store(ctx.root_moves.count() * n_levels, Ordering::Relaxed);
 
-        let result = solve_root(
-            &mut ctx,
-            &task,
-            pool.main(),
-            Score::ZERO,
-            completed,
-            Selectivity::Level2,
-            Selectivity::None,
-        );
+        let result = pool.main().with_caches(|t| {
+            solve_root(
+                &mut ctx,
+                &task,
+                t,
+                Score::ZERO,
+                completed,
+                Selectivity::Level2,
+                Selectivity::None,
+            )
+        });
 
         assert!(result.is_endgame());
         assert_eq!(result.pv_moves().len(), ctx.root_moves.count());
@@ -1697,15 +1715,24 @@ mod tests {
                 // give the mover sixteen permanent discs, hence a margin of at least -32.
                 let floor = Score::from_disc_diff(DiscScore::new(-32));
                 let alpha = floor - 1;
-                let score = crate::search::search::<NonPV, EndGameStrategy>(
-                    &mut ctx, &board, depth, alpha, floor, thread, false,
-                );
+                let (score, cached) = thread.with_caches(|search_thread| {
+                    let score = crate::search::search::<NonPV, EndGameStrategy>(
+                        &mut ctx,
+                        &board,
+                        depth,
+                        alpha,
+                        floor,
+                        search_thread,
+                        false,
+                    );
+                    let cached = search_thread.endgame_caches().probe_ec_with_hash(
+                        &board,
+                        board.hash(),
+                        alpha.to_disc_diff(),
+                    );
+                    (score, cached)
+                });
                 assert!(score >= floor);
-                let cached = thread.endgame_caches().probe_ec_with_hash(
-                    &board,
-                    board.hash(),
-                    alpha.to_disc_diff(),
-                );
                 assert_eq!(cached, (depth == 13).then(|| score.to_disc_diff()));
             }
             drop(guard);

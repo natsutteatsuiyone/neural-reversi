@@ -16,7 +16,7 @@ use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::node_type::NonPV;
 use crate::search::strategy::{EndGameStrategy, SearchStrategy};
-use crate::search::threading::{Claim, FreshClaim, Thread};
+use crate::search::threading::{Claim, FreshClaim, SearchThread};
 use crate::square::Square;
 use crate::transposition_table::{Bound, TTEntryData, TTSlot, TranspositionTable};
 
@@ -74,7 +74,7 @@ fn eval_pre_leaf_child(
     hash: u64,
     precomputed_moves: Option<LegalMoves>,
     alpha: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<Score, EarlyExit> {
     ctx.update_without_features();
     let score =
@@ -90,7 +90,7 @@ fn resolve_pre_leaf_claim(
     child: &ChildPosition,
     claim: EldestClaim<'_>,
     alpha: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<Score, EarlyExit> {
     match claim {
         EldestClaim::Cutoff(score) => Ok(score),
@@ -170,7 +170,7 @@ pub(super) fn search_pre_leaf(
     tt_move: Option<Square>,
     tt_slot: TTSlot<'_>,
     tt_pv: bool,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Score {
     debug_assert_eq!(frame.depth, ctx.abdada.leaf_depth + 1);
     debug_assert_eq!(frame.beta.value(), alpha.value() + 1);
@@ -264,7 +264,7 @@ fn search_pre_leaf_children(
     children: &[MaybeUninit<ChildPosition>; MAX_PRE_LEAF_MOVES],
     n_moves: usize,
     tt_idx: Option<usize>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<NodeBest, EarlyExit> {
     let use_abdada = frame.depth >= ctx.abdada.defer_depth && thread.is_parallel_pool();
     let mut best = NodeBest::new(alpha);
@@ -277,7 +277,14 @@ fn search_pre_leaf_children(
         searched_idx = Some(idx);
 
         let claim = if use_abdada {
-            wait_and_claim_eldest::<NonPV>(ctx, frame, &child.next, child.hash, alpha, thread)?
+            wait_and_claim_eldest::<NonPV>(
+                ctx,
+                frame,
+                &child.next,
+                child.hash,
+                alpha,
+                thread.as_thread(),
+            )?
         } else {
             EldestClaim::Claimed {
                 claim: Claim::untracked(),
@@ -301,7 +308,14 @@ fn search_pre_leaf_children(
         // SAFETY: `1 - done < 2 == n_moves`, initialized above.
         let child = unsafe { children[1 - done].assume_init() };
         let claim = if use_abdada {
-            claim_or_wait_single_leaf(ctx, frame, &child.next, child.hash, alpha, thread)?
+            claim_or_wait_single_leaf(
+                ctx,
+                frame,
+                &child.next,
+                child.hash,
+                alpha,
+                thread.as_thread(),
+            )?
         } else {
             EldestClaim::Claimed {
                 claim: Claim::untracked(),
@@ -361,7 +375,7 @@ fn search_pre_leaf_scored(
     searched_tt: bool,
     use_abdada: bool,
     best: &mut NodeBest,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<(), EarlyExit> {
     if !use_abdada {
         for from in 0..len {
@@ -391,7 +405,7 @@ fn search_pre_leaf_scored(
         let mv = take_best_pre_leaf(buf, from, len);
         let can_defer = searched_tt || from > 0 || all_node || cut_speculation;
         let _claim = if can_defer {
-            match thread.claim_fresh_hash(mv.hash) {
+            match thread.as_thread().claim_fresh_hash(mv.hash) {
                 FreshClaim::Acquired(claim) => claim,
                 FreshClaim::Busy => {
                     deferred_moves[deferred_count].write(mv);
@@ -401,7 +415,14 @@ fn search_pre_leaf_scored(
                 }
             }
         } else {
-            match wait_and_claim_eldest::<NonPV>(ctx, frame, &mv.next, mv.hash, alpha, thread)? {
+            match wait_and_claim_eldest::<NonPV>(
+                ctx,
+                frame,
+                &mv.next,
+                mv.hash,
+                alpha,
+                thread.as_thread(),
+            )? {
                 EldestClaim::Cutoff(score) => {
                     if best
                         .record::<NonPV>(ctx, mv.sq, score, frame.beta, false)
@@ -444,7 +465,7 @@ fn search_pre_leaf_scored(
                 ctx.stats.increment_tt_hit();
                 -tt_data.score()
             } else {
-                let _claim = thread.enter_hash(entry.hash);
+                let _claim = thread.as_thread().enter_hash(entry.hash);
                 eval_pre_leaf_child(
                     ctx,
                     &mv.next,
@@ -543,16 +564,6 @@ mod tests {
                     &search_tt,
                     &eval,
                 );
-                super::super::search::<NonPV, EndGameStrategy>(
-                    &mut ctx,
-                    &board,
-                    depth,
-                    alpha,
-                    beta,
-                    pool.main(),
-                    false,
-                );
-
                 let tt = TranspositionTable::new(0);
                 let frame = NodeFrame {
                     board: &board,
@@ -563,19 +574,24 @@ mod tests {
                 };
                 let mut children: [MaybeUninit<ChildPosition>; MAX_PRE_LEAF_MOVES] =
                     [const { MaybeUninit::uninit() }; MAX_PRE_LEAF_MOVES];
-                let cutoff = prepare_pre_leaf_children(
-                    PreLeafTt {
-                        tt: &tt,
-                        slot: tt.probe(&board, key).slot(),
-                        best_move: None,
-                        is_pv: false,
-                    },
-                    frame,
-                    &move_list,
-                    pool.main().endgame_caches(),
-                    &mut children,
-                )
-                .err();
+                let cutoff = pool.main().with_caches(|thread| {
+                    super::super::search::<NonPV, EndGameStrategy>(
+                        &mut ctx, &board, depth, alpha, beta, thread, false,
+                    );
+                    prepare_pre_leaf_children(
+                        PreLeafTt {
+                            tt: &tt,
+                            slot: tt.probe(&board, key).slot(),
+                            best_move: None,
+                            is_pv: false,
+                        },
+                        frame,
+                        &move_list,
+                        thread.endgame_caches(),
+                        &mut children,
+                    )
+                    .err()
+                });
                 let Some(score) = cutoff else {
                     assert!(tt.lookup(&board, key).is_none());
                     continue;

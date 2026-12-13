@@ -223,9 +223,12 @@ impl Network {
         unsafe {
             input.forward_avx512_inline(self.d4_canon, pattern_feature, &mut l1_input);
         }
-        // SAFETY: `forward_avx512_inline` initializes all 64 bytes of `l1_input`.
-        let l1_input = unsafe { l1_input.assume_init_ref() };
-        stack.forward_avx512::<true, false, false>(l1_input)
+        // SAFETY: `forward_avx512_inline` initializes all 64 bytes of `l1_input`,
+        // and `avx512vnni` is enabled by this function's `target_feature` attribute.
+        unsafe {
+            let l1_input = l1_input.assume_init_ref();
+            stack.forward_avx512::<true, false, false>(l1_input)
+        }
     }
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]

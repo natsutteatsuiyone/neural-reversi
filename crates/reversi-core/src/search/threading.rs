@@ -21,4 +21,4 @@ pub(in crate::search) use in_flight::{Claim, FreshClaim};
 pub(crate) use pool::ThreadPool;
 pub(in crate::search) use root_epoch::{RootEpoch, RootEpochState};
 pub(in crate::search) use thread::HelperJob;
-pub(crate) use thread::Thread;
+pub(crate) use thread::{SearchThread, Thread};

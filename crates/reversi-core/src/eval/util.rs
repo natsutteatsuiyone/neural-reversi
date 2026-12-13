@@ -13,9 +13,18 @@ pub const fn ceil_to_multiple(n: usize, base: usize) -> usize {
 /// Multiplies signed 16-bit lanes by signed 16-bit lanes and accumulates into 32-bit results.
 ///
 /// Matches the semantics of `VPDPWSSD`, using a portable fallback when VNNI is unavailable.
+///
+/// # Safety
+///
+/// When `USE_VNNI` is `true`, the CPU must support `avx512vnni` (and the caller
+/// must execute in a context where `avx512vnni` is enabled).
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
 #[inline(always)]
-pub fn mm512_dpwssd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
+pub unsafe fn mm512_dpwssd_epi32<const USE_VNNI: bool>(
+    src: __m512i,
+    a: __m512i,
+    b: __m512i,
+) -> __m512i {
     unsafe {
         if USE_VNNI {
             _mm512_dpwssd_epi32(src, a, b)
@@ -29,9 +38,18 @@ pub fn mm512_dpwssd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m
 /// Multiplies unsigned 8-bit lanes by signed 8-bit lanes and accumulates into 32-bit results.
 ///
 /// Emulates `VPDPBUSD`, expanding to a VNNI-free sequence when the instruction is missing.
+///
+/// # Safety
+///
+/// When `USE_VNNI` is `true`, the CPU must support `avx512vnni` (and the caller
+/// must execute in a context where `avx512vnni` is enabled).
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
 #[inline(always)]
-pub fn mm512_dpbusd_epi32<const USE_VNNI: bool>(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
+pub unsafe fn mm512_dpbusd_epi32<const USE_VNNI: bool>(
+    src: __m512i,
+    a: __m512i,
+    b: __m512i,
+) -> __m512i {
     unsafe {
         if USE_VNNI {
             _mm512_dpbusd_epi32(src, a, b)
@@ -65,13 +83,22 @@ pub fn mm512_dpbusd_epi32_unsaturated(src: __m512i, a: __m512i, b: __m512i) -> _
 /// Multiplies signed 16-bit lanes by signed 16-bit lanes and accumulates into 32-bit results.
 ///
 /// Matches the semantics of `VPDPWSSD`, using a portable fallback when VNNI is unavailable.
+///
+/// # Safety
+///
+/// When `USE_VNNI` is `true`, the CPU must support `avxvnni` (and the caller
+/// must execute in a context where `avxvnni` is enabled).
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
     any(test, not(target_feature = "avx512bw"))
 ))]
 #[inline(always)]
-pub fn mm256_dpwssd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m256i) -> __m256i {
+pub unsafe fn mm256_dpwssd_epi32<const USE_VNNI: bool>(
+    src: __m256i,
+    a: __m256i,
+    b: __m256i,
+) -> __m256i {
     unsafe {
         if USE_VNNI {
             _mm256_dpwssd_avx_epi32(src, a, b)
@@ -85,13 +112,22 @@ pub fn mm256_dpwssd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m
 /// Multiplies unsigned 8-bit lanes by signed 8-bit lanes and accumulates into 32-bit results.
 ///
 /// Emulates `VPDPBUSD`, expanding to a VNNI-free sequence when the instruction is missing.
+///
+/// # Safety
+///
+/// When `USE_VNNI` is `true`, the CPU must support `avxvnni` (and the caller
+/// must execute in a context where `avxvnni` is enabled).
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
     any(test, not(target_feature = "avx512bw"))
 ))]
 #[inline(always)]
-pub fn mm256_dpbusd_epi32<const USE_VNNI: bool>(src: __m256i, a: __m256i, b: __m256i) -> __m256i {
+pub unsafe fn mm256_dpbusd_epi32<const USE_VNNI: bool>(
+    src: __m256i,
+    a: __m256i,
+    b: __m256i,
+) -> __m256i {
     unsafe {
         if USE_VNNI {
             _mm256_dpbusd_avx_epi32(src, a, b)

@@ -167,13 +167,19 @@ impl LayerStack {
                 target_arch = "x86_64",
                 target_feature = "avx512bw",
                 target_feature = "avx512vnni"
-            ) => self.forward_avx512::<true, false, false>(l1_input),
+            ) => {
+                // SAFETY: `avx512bw` and `avx512vnni` are enabled at compile time.
+                unsafe { self.forward_avx512::<true, false, false>(l1_input) }
+            }
             all(
                 target_arch = "x86_64",
                 target_feature = "avx2",
                 not(target_feature = "avx512bw"),
                 target_feature = "avxvnni"
-            ) => self.forward_avx2::<true, false, false>(l1_input),
+            ) => {
+                // SAFETY: `avx2` and `avxvnni` are enabled at compile time.
+                unsafe { self.forward_avx2::<true, false, false>(l1_input) }
+            }
             all(target_arch = "x86_64", target_feature = "avx2") => {
                 // SAFETY: `select_forward_fn` returns only a kernel valid for this CPU.
                 unsafe { (self.forward_fn)(self, l1_input) }
@@ -196,7 +202,8 @@ impl LayerStack {
     ))]
     #[target_feature(enable = "avx512bw,avx512vnni")]
     fn forward_avx512_vnni(&self, l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>) -> Score {
-        self.forward_avx512::<true, false, false>(l1_input)
+        // SAFETY: `avx512vnni` is enabled by this function's `target_feature` attribute.
+        unsafe { self.forward_avx512::<true, false, false>(l1_input) }
     }
 
     #[cfg(all(
@@ -209,12 +216,19 @@ impl LayerStack {
         &self,
         l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>,
     ) -> Score {
-        self.forward_avx512::<false, L1_UNSAT, L2_UNSAT>(l1_input)
+        // SAFETY: `USE_VNNI` is `false`; `avx512bw` is enabled by `target_feature`.
+        unsafe { self.forward_avx512::<false, L1_UNSAT, L2_UNSAT>(l1_input) }
     }
 
+    /// Evaluates the stack using AVX-512 register-resident layers.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avx512vnni` (and the caller
+    /// must execute in a context where `avx512vnni` is enabled).
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[inline(always)]
-    pub(super) fn forward_avx512<
+    pub(super) unsafe fn forward_avx512<
         const USE_VNNI: bool,
         const L1_UNSAT: bool,
         const L2_UNSAT: bool,
@@ -253,7 +267,8 @@ impl LayerStack {
     ))]
     #[target_feature(enable = "avx2,avxvnni")]
     fn forward_avx2_vnni(&self, l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>) -> Score {
-        self.forward_avx2::<true, false, false>(l1_input)
+        // SAFETY: `avxvnni` is enabled by this function's `target_feature` attribute.
+        unsafe { self.forward_avx2::<true, false, false>(l1_input) }
     }
 
     #[cfg(all(
@@ -267,16 +282,23 @@ impl LayerStack {
         &self,
         l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>,
     ) -> Score {
-        self.forward_avx2::<false, L1_UNSAT, L2_UNSAT>(l1_input)
+        // SAFETY: `USE_VNNI` is `false`; `avx2` is enabled by `target_feature`.
+        unsafe { self.forward_avx2::<false, L1_UNSAT, L2_UNSAT>(l1_input) }
     }
 
+    /// Evaluates the stack using AVX2 register-resident layers.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avxvnni` (and the caller
+    /// must execute in a context where `avxvnni` is enabled).
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
         not(target_feature = "avx512bw")
     ))]
     #[inline(always)]
-    fn forward_avx2<const USE_VNNI: bool, const L1_UNSAT: bool, const L2_UNSAT: bool>(
+    unsafe fn forward_avx2<const USE_VNNI: bool, const L1_UNSAT: bool, const L2_UNSAT: bool>(
         &self,
         l1_input: &Align64<[u8; L1_PADDED_INPUT_DIMS]>,
     ) -> Score {

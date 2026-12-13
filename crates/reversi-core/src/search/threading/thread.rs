@@ -1,4 +1,4 @@
-use std::cell::SyncUnsafeCell;
+use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -15,7 +15,49 @@ use super::root_epoch::{RootEpoch, RootEpochState};
 
 /// Search the main thread hands to the other threads of the pool, such as a
 /// Lazy SMP helper search; each runs it until it returns or is aborted.
-pub(in crate::search) type HelperJob = Arc<dyn Fn(&Thread) + Send + Sync>;
+pub(in crate::search) type HelperJob = Arc<dyn Fn(&mut SearchThread<'_>) + Send + Sync>;
+
+/// Pairs a shared [`Thread`] handle with the OS thread's exclusively owned
+/// [`EndGameCaches`].
+pub(crate) struct SearchThread<'a> {
+    thread: &'a Thread,
+    caches: &'a mut EndGameCaches,
+}
+
+impl<'a> SearchThread<'a> {
+    /// Creates a search handle binding `thread` to `caches` on the executing OS thread.
+    #[inline]
+    pub(in crate::search) fn new(thread: &'a Thread, caches: &'a mut EndGameCaches) -> Self {
+        Self { thread, caches }
+    }
+
+    /// Returns the underlying shared [`Thread`] reference without borrowing `self`.
+    #[inline(always)]
+    pub(in crate::search) fn as_thread(&self) -> &'a Thread {
+        self.thread
+    }
+
+    /// Borrows this thread's endgame cache set.
+    #[inline(always)]
+    pub(in crate::search) fn endgame_caches(&mut self) -> &mut EndGameCaches {
+        self.caches
+    }
+
+    /// Splits into disjoint references to the shared [`Thread`] and mutable [`EndGameCaches`].
+    #[inline(always)]
+    pub(in crate::search) fn split(&mut self) -> (&'a Thread, &mut EndGameCaches) {
+        (self.thread, self.caches)
+    }
+}
+
+impl Deref for SearchThread<'_> {
+    type Target = Thread;
+
+    #[inline(always)]
+    fn deref(&self) -> &Thread {
+        self.thread
+    }
+}
 
 /// Binding of a thread to a root epoch; dropping it unbinds the thread.
 pub(in crate::search) struct RootEpochGuard<'a>(&'a Thread);
@@ -62,12 +104,6 @@ pub(crate) struct Thread {
     /// Number of threads in the pool.
     pool_size: usize,
 
-    /// Endgame cache set owned by this search thread.
-    ///
-    /// Access is owner-only through `endgame_caches`, on the OS thread that is
-    /// currently executing search work for this `Thread`.
-    endgame_caches: SyncUnsafeCell<EndGameCaches>,
-
     /// Cold worker lifecycle state (job booking, completion, failure, shutdown).
     worker: Mutex<WorkerSlot>,
 
@@ -108,7 +144,6 @@ impl Thread {
             expected_root_epoch: AtomicU64::new(0),
             pool_size,
             in_flight,
-            endgame_caches: SyncUnsafeCell::new(EndGameCaches::for_thread_count(pool_size)),
             worker: Mutex::new(WorkerSlot::default()),
             thinking,
             has_job: AtomicBool::new(false),
@@ -116,16 +151,6 @@ impl Thread {
             worker_wake: Condvar::new(),
             worker_done: Condvar::new(),
         }
-    }
-
-    /// Borrows this thread's endgame cache set.
-    #[inline]
-    #[allow(clippy::mut_from_ref)]
-    pub(in crate::search) fn endgame_caches(&self) -> &mut EndGameCaches {
-        // SAFETY: endgame caches are owner-only search scratch state. Search
-        // recursion receives the `Thread` for the currently executing OS thread,
-        // and no cross-thread code calls this method.
-        unsafe { &mut *self.endgame_caches.get() }
     }
 
     /// Returns this thread's index in the pool; the main thread is 0.
@@ -191,6 +216,7 @@ impl Thread {
 
     /// Runs the worker idle loop until shutdown is signaled.
     pub(super) fn idle_loop(&self) {
+        let mut caches = EndGameCaches::for_thread_count(self.pool_size);
         while !self.exit.load(Ordering::Acquire) {
             if self.has_job.load(Ordering::Acquire) {
                 let mut slot = self.worker.lock().unwrap();
@@ -200,7 +226,7 @@ impl Thread {
                 self.has_job.store(false, Ordering::Relaxed);
                 if let Some(job) = slot.job.take() {
                     drop(slot);
-                    self.run_helper_job(&job);
+                    self.run_helper_job(&job, &mut caches);
                     continue;
                 }
             }
@@ -220,13 +246,13 @@ impl Thread {
             if let Some(job) = slot.job.take() {
                 self.has_job.store(false, Ordering::Relaxed);
                 drop(slot);
-                self.run_helper_job(&job);
+                self.run_helper_job(&job, &mut caches);
             }
         }
     }
 
     /// Runs the helper job this thread is booked for, then marks it idle.
-    fn run_helper_job(&self, job: &HelperJob) {
+    fn run_helper_job(&self, job: &HelperJob, caches: &mut EndGameCaches) {
         struct FinishJob<'a>(&'a Thread);
 
         impl Drop for FinishJob<'_> {
@@ -241,7 +267,8 @@ impl Thread {
         }
 
         let _finish_job = FinishJob(self);
-        job(self);
+        let mut search_thread = SearchThread::new(self, caches);
+        job(&mut search_thread);
     }
 
     /// Runs the main thread message processing loop.
@@ -254,6 +281,7 @@ impl Thread {
             }
         }
 
+        let mut caches = EndGameCaches::for_thread_count(self.pool_size);
         while let Ok(message) = receiver.recv() {
             match message {
                 Message::StartThinking(task, stop, result_sender) => {
@@ -263,7 +291,10 @@ impl Thread {
                     pool.thinking.store(true, Ordering::Release);
                     let clear_thinking = ClearThinking(&pool.thinking);
                     pool.wake_workers();
-                    let result = catch_unwind(AssertUnwindSafe(|| search::search_root(task, self)));
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        let mut search_thread = SearchThread::new(self, &mut caches);
+                        search::search_root(task, &mut search_thread)
+                    }));
                     drop(stop);
                     drop(clear_thinking);
                     // Leave ThreadPool::drop to the caller, which owns the pool.
@@ -348,6 +379,16 @@ impl Thread {
     #[inline]
     pub(in crate::search) fn should_stop(&self) -> bool {
         self.root_job_stopped() || self.is_search_aborted()
+    }
+
+    #[cfg(test)]
+    pub(in crate::search) fn with_caches<R>(
+        &self,
+        f: impl FnOnce(&mut SearchThread<'_>) -> R,
+    ) -> R {
+        let mut caches = EndGameCaches::for_thread_count(self.pool_size);
+        let mut search_thread = SearchThread::new(self, &mut caches);
+        f(&mut search_thread)
     }
 }
 

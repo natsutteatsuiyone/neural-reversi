@@ -160,16 +160,25 @@ impl<
 
     /// Computes a 16-output AVX-512 forward pass, returning the single 16-lane `i32`
     /// result vector directly in a register.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avx512vnni` (and the caller
+    /// must execute in a context where `avx512vnni` is enabled).
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[inline(always)]
-    pub(super) fn forward_avx512_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+    pub(super) unsafe fn forward_avx512_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
         &self,
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
     ) -> std::arch::x86_64::__m512i {
         use crate::eval::util::{mm512_dpbusd_epi32, mm512_dpbusd_epi32_unsaturated};
         use std::arch::x86_64::*;
 
-        debug_assert_eq!(OUTPUT_DIMS, 16);
+        const {
+            assert!(OUTPUT_DIMS == 16);
+            assert!(PADDED_OUTPUT_DIMS >= 16);
+            assert!(PADDED_INPUT_DIMS >= INPUT_DIMS.div_ceil(4) * 4);
+        }
 
         unsafe {
             let dot = |src: __m512i, a: __m512i, b: __m512i| {
@@ -216,16 +225,25 @@ impl<
 
     /// Computes a 32-output AVX-512 forward pass, returning the two 16-lane `i32`
     /// result vectors directly in registers so fused callers avoid a memory round-trip.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avx512vnni` (and the caller
+    /// must execute in a context where `avx512vnni` is enabled).
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[inline(always)]
-    pub(super) fn forward_avx512_32_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+    pub(super) unsafe fn forward_avx512_32_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
         &self,
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
     ) -> (std::arch::x86_64::__m512i, std::arch::x86_64::__m512i) {
         use crate::eval::util::{mm512_dpbusd_epi32, mm512_dpbusd_epi32_unsaturated};
         use std::arch::x86_64::*;
 
-        debug_assert_eq!(OUTPUT_DIMS, 32);
+        const {
+            assert!(OUTPUT_DIMS == 32);
+            assert!(PADDED_OUTPUT_DIMS >= 32);
+            assert!(PADDED_INPUT_DIMS >= INPUT_DIMS.div_ceil(4) * 4);
+        }
 
         unsafe {
             let dot = |src: __m512i, a: __m512i, b: __m512i| {
@@ -289,20 +307,29 @@ impl<
 
     /// Computes a 16-output AVX2 forward pass, returning the two 8-lane `i32`
     /// result vectors directly in registers.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avxvnni` (and the caller
+    /// must execute in a context where `avxvnni` is enabled).
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
         any(test, not(target_feature = "avx512bw"))
     ))]
     #[inline(always)]
-    pub(super) fn forward_avx2_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+    pub(super) unsafe fn forward_avx2_16_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
         &self,
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
     ) -> (std::arch::x86_64::__m256i, std::arch::x86_64::__m256i) {
         use crate::eval::util::{mm256_dpbusd_epi32, mm256_dpbusd_epi32_unsaturated};
         use std::arch::x86_64::*;
 
-        debug_assert_eq!(OUTPUT_DIMS, 16);
+        const {
+            assert!(OUTPUT_DIMS == 16);
+            assert!(PADDED_OUTPUT_DIMS >= 16);
+            assert!(PADDED_INPUT_DIMS >= INPUT_DIMS.div_ceil(4) * 4);
+        }
 
         unsafe {
             let dot = |src: __m256i, a: __m256i, b: __m256i| {
@@ -363,13 +390,18 @@ impl<
 
     /// Computes a 32-output AVX2 forward pass, returning the four 8-lane `i32`
     /// result vectors directly in registers so fused callers avoid a memory round-trip.
+    ///
+    /// # Safety
+    ///
+    /// When `USE_VNNI` is `true`, the CPU must support `avxvnni` (and the caller
+    /// must execute in a context where `avxvnni` is enabled).
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",
         any(test, not(target_feature = "avx512bw"))
     ))]
     #[inline(always)]
-    pub(super) fn forward_avx2_32_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
+    pub(super) unsafe fn forward_avx2_32_regs<const USE_VNNI: bool, const UNSATURATED: bool>(
         &self,
         input: &Align64<[u8; PADDED_INPUT_DIMS]>,
     ) -> (
@@ -381,7 +413,11 @@ impl<
         use crate::eval::util::{mm256_dpbusd_epi32, mm256_dpbusd_epi32_unsaturated};
         use std::arch::x86_64::*;
 
-        debug_assert_eq!(OUTPUT_DIMS, 32);
+        const {
+            assert!(OUTPUT_DIMS == 32);
+            assert!(PADDED_OUTPUT_DIMS >= 32);
+            assert!(PADDED_INPUT_DIMS >= INPUT_DIMS.div_ceil(4) * 4);
+        }
 
         unsafe {
             let dot = |src: __m256i, a: __m256i, b: __m256i| {

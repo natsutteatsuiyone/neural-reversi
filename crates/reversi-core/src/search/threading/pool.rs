@@ -381,6 +381,7 @@ mod tests {
         use crate::search::node_type::NonPV;
         use crate::search::root_move::RootMoves;
         use crate::search::strategy::EndGameStrategy;
+        use crate::search::threading::SearchThread;
         use crate::square::Square;
         use crate::transposition_table::Bound;
 
@@ -389,7 +390,7 @@ mod tests {
             beta: Score,
             tt: &TranspositionTable,
             eval: &Eval,
-            thread: &Thread,
+            thread: &mut SearchThread<'_>,
         ) -> (Score, u64) {
             let roots = RootMoves::new(board);
             let mut ctx = SearchContext::new(board, Selectivity::None, roots, tt, eval);
@@ -446,7 +447,9 @@ mod tests {
 
         // The main worker's endgame ETC uses that upper bound as a lower
         // bound on the parent. No other root child has been searched.
-        let (parent_score, visited) = scout(&board, truth, &tt, &eval, pool.main());
+        let (parent_score, visited) = pool
+            .main()
+            .with_caches(|t| scout(&board, truth, &tt, &eval, t));
         assert!(visited > 0 && visited <= u64::from(board.legal_moves().count()));
         assert_eq!(parent_score, -child_score);
         let entry = tt.lookup(&board, board.hash()).unwrap();

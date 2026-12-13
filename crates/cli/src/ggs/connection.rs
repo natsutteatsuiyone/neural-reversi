@@ -9,7 +9,7 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -156,19 +156,27 @@ impl Connection {
     /// deadline without any server line means the link is no longer live.
     pub fn recv_or_keepalive(&mut self, interval: Duration) -> Result<Option<Event>, String> {
         let remaining = interval.saturating_sub(self.last_send.elapsed());
-        if !remaining.is_zero() {
-            match self.events.recv_timeout(remaining) {
-                Ok(event) => {
-                    if let Event::Server(line) = &event {
-                        self.keepalive_pending = false;
-                        self.log_line('<', line);
-                    }
-                    return Ok(Some(event));
+        // Past the deadline, events already queued (possibly the READY that
+        // answers the pending keepalive) still come first.
+        let received = if remaining.is_zero() {
+            self.events.try_recv().map_err(|error| match error {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            })
+        } else {
+            self.events.recv_timeout(remaining)
+        };
+        match received {
+            Ok(event) => {
+                if let Event::Server(line) = &event {
+                    self.keepalive_pending = false;
+                    self.log_line('<', line);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("GGS event channel disconnected".to_string());
-                }
+                return Ok(Some(event));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("GGS event channel disconnected".to_string());
             }
         }
         if self.keepalive_pending {
@@ -429,6 +437,30 @@ mod tests {
         stream.write_all(b"READY\r\n").unwrap();
         assert!(matches!(
             conn.recv_or_keepalive(Duration::from_secs(1)).unwrap(),
+            Some(Event::Server(line)) if line == "READY"
+        ));
+        assert!(conn.recv_or_keepalive(interval).unwrap().is_none());
+    }
+
+    #[test]
+    fn reply_queued_past_the_deadline_still_counts() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut conn, events) = Connection::connect("127.0.0.1", port).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+
+        let interval = Duration::from_millis(20);
+        assert!(conn.recv_or_keepalive(interval).unwrap().is_none());
+        events.send(Event::Tick).unwrap();
+        stream.write_all(b"READY\r\n").unwrap();
+        thread::sleep(Duration::from_millis(300));
+
+        assert!(matches!(
+            conn.recv_or_keepalive(interval).unwrap(),
+            Some(Event::Tick)
+        ));
+        assert!(matches!(
+            conn.recv_or_keepalive(interval).unwrap(),
             Some(Event::Server(line)) if line == "READY"
         ));
         assert!(conn.recv_or_keepalive(interval).unwrap().is_none());

@@ -22,7 +22,7 @@ use crate::search::node_type::{NonPV, Root};
 use crate::search::result::{CompletedState, SearchResult};
 use crate::search::root_move::{RootMove, RootMoves};
 use crate::search::strategy::MidGameStrategy;
-use crate::search::threading::Thread;
+use crate::search::threading::SearchThread;
 use crate::search::time_control::{record_abort, should_stop_iteration};
 use crate::search::{SearchProgress, SearchTask, search};
 use crate::square::Square;
@@ -54,7 +54,7 @@ pub(in crate::search) const DEPTH1_MOVE_ORDER_MASKS: [Bitboard; 10] = [
 pub(in crate::search) fn search_root(
     task: SearchTask,
     max_depth: Depth,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> SearchResult {
     let board = task.board;
     let root_moves = RootMoves::new(&board);
@@ -126,7 +126,7 @@ fn iterate(
     task: &SearchTask,
     max_depth: Depth,
     helpers: &Helpers<'_>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Outcome {
     let board = &task.board;
     let time_manager = task.time_manager.as_deref();
@@ -253,7 +253,7 @@ fn aspiration_search(
     alpha: &mut Score,
     beta: &mut Score,
     delta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> (Score, bool) {
     retry_midgame(alpha, beta, delta, |alpha, beta| {
         let score = search::<Root, MidGameStrategy>(ctx, board, depth, alpha, beta, thread, false);
@@ -290,7 +290,7 @@ pub(in crate::search) fn try_probcut(
     eval_score: Score,
     player_moves: u32,
     tt_data: Option<TTEntryData>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Option<Score> {
     debug_assert!(ctx.selectivity.is_enabled());
     if !beta.is_finite() {
@@ -322,7 +322,7 @@ fn midgame_probcut_decision(
     eval_score: Score,
     player_moves: u32,
     tt_data: Option<TTEntryData>,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Option<Score> {
     if tt_data.is_some_and(|tt| tt.is_pv()) {
         return None;
@@ -667,15 +667,9 @@ mod schedule_tests {
             let tt = TranspositionTable::new(0);
             let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
             let delta = Score::ZERO + 512;
-            let (score, clean) = aspiration_search(
-                &mut ctx,
-                &board,
-                5,
-                &mut alpha,
-                &mut beta,
-                delta,
-                pool.main(),
-            );
+            let (score, clean) = pool.main().with_caches(|t| {
+                aspiration_search(&mut ctx, &board, 5, &mut alpha, &mut beta, delta, t)
+            });
             assert!(alpha < score && score < beta);
             (score, clean)
         };
@@ -701,34 +695,38 @@ mod schedule_tests {
             let before = ctx.n_nodes;
             for sentinel in [-Score::INF, Score::INF] {
                 assert_eq!(
-                    try_probcut(
-                        &mut ctx,
-                        &board,
-                        depth,
-                        sentinel,
-                        true,
-                        static_eval,
-                        move_list.count() as u32,
-                        None,
-                        thread,
-                    ),
+                    thread.with_caches(|t| {
+                        try_probcut(
+                            &mut ctx,
+                            &board,
+                            depth,
+                            sentinel,
+                            true,
+                            static_eval,
+                            move_list.count() as u32,
+                            None,
+                            t,
+                        )
+                    }),
                     None,
                 );
             }
             assert_eq!(ctx.n_nodes, before);
             let beta = -Score::INF + 1;
             assert_eq!(
-                try_probcut(
-                    &mut ctx,
-                    &board,
-                    depth,
-                    beta,
-                    true,
-                    static_eval,
-                    move_list.count() as u32,
-                    None,
-                    thread,
-                ),
+                thread.with_caches(|t| {
+                    try_probcut(
+                        &mut ctx,
+                        &board,
+                        depth,
+                        beta,
+                        true,
+                        static_eval,
+                        move_list.count() as u32,
+                        None,
+                        t,
+                    )
+                }),
                 Some(beta),
             );
             assert_eq!(ctx.n_nodes > before, depth >= 6);
@@ -777,17 +775,19 @@ mod schedule_tests {
             let tt_data = tt.probe(&board, board.hash()).data();
             let before = ctx.n_nodes;
             assert_eq!(
-                try_probcut(
-                    &mut ctx,
-                    &board,
-                    8,
-                    beta,
-                    true,
-                    static_eval,
-                    move_list.count() as u32,
-                    tt_data,
-                    pool.main(),
-                ),
+                pool.main().with_caches(|t| {
+                    try_probcut(
+                        &mut ctx,
+                        &board,
+                        8,
+                        beta,
+                        true,
+                        static_eval,
+                        move_list.count() as u32,
+                        tt_data,
+                        t,
+                    )
+                }),
                 None,
             );
             assert_eq!(ctx.n_nodes, before);
@@ -820,17 +820,19 @@ mod schedule_tests {
             SearchContext::new(&board, Selectivity::Mid, RootMoves::new(&board), &tt, &eval);
         let before = ctx.n_nodes;
         assert_eq!(
-            try_probcut(
-                &mut ctx,
-                &board,
-                8,
-                beta,
-                true,
-                Score::MAX,
-                move_list.count() as u32,
-                tt_data,
-                pool.main(),
-            ),
+            pool.main().with_caches(|t| {
+                try_probcut(
+                    &mut ctx,
+                    &board,
+                    8,
+                    beta,
+                    true,
+                    Score::MAX,
+                    move_list.count() as u32,
+                    tt_data,
+                    t,
+                )
+            }),
             None,
         );
         assert_eq!(ctx.n_nodes, before);
@@ -858,15 +860,9 @@ mod schedule_tests {
         for (alpha, beta) in [(-Score::INF, -Score::INF + 1), (Score::INF - 1, Score::INF)] {
             let shallow = evaluate_shallow_with_tt(&mut ctx, &board, 3, alpha, beta);
             assert!(shallow.is_finite());
-            let root = search::<Root, MidGameStrategy>(
-                &mut ctx,
-                &board,
-                5,
-                alpha,
-                beta,
-                pool.main(),
-                false,
-            );
+            let root = pool.main().with_caches(|t| {
+                search::<Root, MidGameStrategy>(&mut ctx, &board, 5, alpha, beta, t, false)
+            });
             assert!(root.is_finite());
         }
     }
@@ -973,7 +969,7 @@ mod schedule_tests {
             corrections: Default::default(),
         };
 
-        let result = search_root(task, 1, pool.main());
+        let result = pool.main().with_caches(|t| search_root(task, 1, t));
 
         assert_eq!(result.depth(), 1);
         assert!(result.best_move().is_some());
@@ -1039,7 +1035,7 @@ mod schedule_tests {
             corrections: Default::default(),
         };
 
-        let result = search_root(task, n_empties, pool.main());
+        let result = pool.main().with_caches(|t| search_root(task, n_empties, t));
 
         assert!(result.is_endgame());
         assert_eq!(result.depth(), n_empties);

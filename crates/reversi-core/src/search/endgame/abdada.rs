@@ -20,7 +20,9 @@ use crate::search::counters::SearchCounters;
 use crate::search::node_type::Root;
 use crate::search::root_move::{RootMove, RootMoves};
 use crate::search::strategy::EndGameStrategy;
-use crate::search::threading::{HelperJob, RootEpoch, RootEpochState, Thread, ThreadPool};
+use crate::search::threading::{
+    HelperJob, RootEpoch, RootEpochState, SearchThread, Thread, ThreadPool,
+};
 use crate::search::{SearchTask, search};
 use crate::transposition_table::TranspositionTable;
 
@@ -180,7 +182,7 @@ fn search_root_with_leaf(
     board: &Board,
     alpha: Score,
     beta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Score {
     // Selective searches still need ProbCut at 13 empties.
     let wide_leaf = ctx.n_empties >= 26 && ctx.selectivity == Selectivity::None;
@@ -205,10 +207,10 @@ fn search_root_in_epoch(
     alpha: Score,
     beta: Score,
     epoch: RootEpoch,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> EpochSearchOutcome {
     ctx.abdada.reset_for_epoch(ctx.n_nodes);
-    let _guard = thread.bind_root_epoch(epoch);
+    let _guard = thread.as_thread().bind_root_epoch(epoch);
     let score = search_root_with_leaf(ctx, board, alpha, beta, thread);
     if thread.should_stop() {
         EpochSearchOutcome::Stopped
@@ -278,7 +280,7 @@ impl SharedState {
         }
     }
 
-    fn run_helper(&self, thread: &Thread) {
+    fn run_helper(&self, thread: &mut SearchThread<'_>) {
         let root_moves = RootMoves::new(&self.board);
         let mut ctx = SearchContext::new(
             &self.board,
@@ -291,7 +293,7 @@ impl SharedState {
         ctx.abdada
             .configure_depths(self.leaf_depth, self.defer_depth);
 
-        let root_epoch = thread.root_epoch();
+        let root_epoch = thread.as_thread().root_epoch();
         let mut last_epoch = None;
 
         while let Some(epoch) = self.wait_for_next_epoch(thread, last_epoch) {
@@ -368,7 +370,8 @@ impl<'a> Workers<'a> {
             results: Mutex::new(SearchCounters::default()),
         });
         let worker_shared = shared.clone();
-        let job: HelperJob = Arc::new(move |thread: &Thread| worker_shared.run_helper(thread));
+        let job: HelperJob =
+            Arc::new(move |thread: &mut SearchThread<'_>| worker_shared.run_helper(thread));
         task.pool.start_helpers(&job);
         Self(Some(ActiveWorkers {
             pool: &task.pool,
@@ -406,13 +409,13 @@ impl<'a> Workers<'a> {
         board: &Board,
         alpha: Score,
         beta: Score,
-        thread: &Thread,
+        thread: &mut SearchThread<'_>,
     ) -> Score {
         let Some(active) = &self.0 else {
             return search_root_with_leaf(ctx, board, alpha, beta, thread);
         };
         let shared = &active.shared;
-        let root_epoch = thread.root_epoch();
+        let root_epoch = thread.as_thread().root_epoch();
 
         let epoch = shared.job.lock().unwrap().start(
             root_epoch,
@@ -599,8 +602,16 @@ mod tests {
         epochs.finish(stale);
         let active = epochs.publish_next(|_| {});
         for (epoch, completed) in [(stale, false), (active, true)] {
-            let result =
-                search_root_in_epoch(&mut ctx, &board, -Score::INF, Score::INF, epoch, thread);
+            let result = thread.with_caches(|search_thread| {
+                search_root_in_epoch(
+                    &mut ctx,
+                    &board,
+                    -Score::INF,
+                    Score::INF,
+                    epoch,
+                    search_thread,
+                )
+            });
             match result {
                 EpochSearchOutcome::Stopped => assert!(!completed),
                 EpochSearchOutcome::Completed(score) => {

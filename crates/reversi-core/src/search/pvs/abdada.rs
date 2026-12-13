@@ -16,7 +16,7 @@ use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::node_type::{NodeType, NonPV, PV};
 use crate::search::strategy::SearchStrategy;
-use crate::search::threading::{Claim, FreshClaim, Thread};
+use crate::search::threading::{Claim, FreshClaim, SearchThread, Thread};
 use crate::transposition_table::{Bound, TTEntryData, TranspositionTable};
 
 use super::ancestors::AncestorStack;
@@ -658,7 +658,7 @@ pub(super) fn prefill_pv_sibling_tt<SS: SearchStrategy>(
     eldest_hash: u64,
     eldest_alpha: Score,
     eldest_beta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<(), EarlyExit> {
     let saved_speculation = ctx.abdada.speculation.replace(SpeculationTarget {
         eldest_board,
@@ -688,7 +688,7 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
     mv: Move,
     entry: DeferredEntry,
     alpha: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<Score, EarlyExit> {
     let child_depth = frame.depth - 1;
     let is_eldest = NT::PV_NODE && entry.is_eldest;
@@ -739,7 +739,7 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
     let skip_features = skip_endgame_features::<SS>(ctx, frame.depth);
 
     let score = with_contended_split(ctx, split_contended, child_depth, |ctx| {
-        let mut claim = thread.enter_hash(entry.hash);
+        let mut claim = thread.as_thread().enter_hash(entry.hash);
         ctx.update_for_child(mv.sq, mv.flipped, skip_features);
 
         let mut score = -Score::INF;
@@ -785,7 +785,7 @@ pub(super) fn search_deferred_moves<NT: NodeType, SS: SearchStrategy>(
     move_list: &MoveList,
     deferred: &mut DeferredMoves,
     best: &mut NodeBest,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<(), EarlyExit> {
     if let Some(score) = parent_tt_cutoff::<NT>(ctx, frame) {
         return Err(EarlyExit::ParentCutoff(score));
@@ -961,15 +961,17 @@ mod tests {
             }
             let roots = RootMoves::new(&board);
             let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
-            let actual = super::super::search::<PV, EndGameStrategy>(
-                &mut ctx,
-                &board,
-                3,
-                -Score::INF,
-                Score::INF,
-                pool.main(),
-                false,
-            );
+            let actual = pool.main().with_caches(|t| {
+                super::super::search::<PV, EndGameStrategy>(
+                    &mut ctx,
+                    &board,
+                    3,
+                    -Score::INF,
+                    Score::INF,
+                    t,
+                    false,
+                )
+            });
             assert_eq!(actual, score);
             if valid {
                 assert_eq!(&ctx.pv()[..4], &[Some(G6), Some(C1), Some(F2), None]);
@@ -1034,14 +1036,16 @@ mod tests {
                 hash,
                 is_eldest: false,
             };
-            let result = search_deferred_move::<PV, EndGameStrategy>(
-                &mut ctx,
-                frame,
-                mv,
-                entry,
-                disc(alpha),
-                pool.main(),
-            );
+            let result = pool.main().with_caches(|t| {
+                search_deferred_move::<PV, EndGameStrategy>(
+                    &mut ctx,
+                    frame,
+                    mv,
+                    entry,
+                    disc(alpha),
+                    t,
+                )
+            });
             assert_eq!(
                 result.ok(),
                 Some(disc(expected)),
@@ -1092,18 +1096,20 @@ mod tests {
                 .find(|&n| ctx.abdada.ancestors.is_check_due(n))
                 .unwrap();
             ctx.n_nodes = due - 2;
-            let res = prefill_pv_sibling_tt::<EndGameStrategy>(
-                &mut ctx,
-                &sibling,
-                mv,
-                depth,
-                Score::ZERO,
-                eldest,
-                eldest.hash(),
-                Score::ZERO - 1,
-                Score::ZERO + 1,
-                thread,
-            );
+            let res = thread.with_caches(|t| {
+                prefill_pv_sibling_tt::<EndGameStrategy>(
+                    &mut ctx,
+                    &sibling,
+                    mv,
+                    depth,
+                    Score::ZERO,
+                    eldest,
+                    eldest.hash(),
+                    Score::ZERO - 1,
+                    Score::ZERO + 1,
+                    t,
+                )
+            });
             assert!(res.is_ok());
             assert!(ctx.n_nodes >= due && !ctx.abdada.ancestors.is_check_due(ctx.n_nodes));
             assert_eq!(ctx.n_empties, board.empty_count());

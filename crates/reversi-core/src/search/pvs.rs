@@ -21,7 +21,7 @@ use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::node_type::{NodeType, NonPV, PV};
 use crate::search::strategy::{EndGameStrategy, SearchStrategy};
-use crate::search::threading::{Claim, FreshClaim, Thread};
+use crate::search::threading::{Claim, FreshClaim, SearchThread, Thread};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
 use crate::transposition_table::{Bound, TTSlot};
@@ -58,7 +58,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
     depth: Depth,
     alpha: Score,
     beta: Score,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
     cut_node: bool,
 ) -> Score {
     let all_node = !NT::PV_NODE && !cut_node;
@@ -545,7 +545,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
     move_list: &mut MoveList,
     tt_move: Option<Square>,
     tt_pv: bool,
-    thread: &Thread,
+    thread: &mut SearchThread<'_>,
 ) -> Result<NodeBest, EarlyExit> {
     let n_moves = move_list.count();
     let use_abdada =
@@ -577,7 +577,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
         let child_events = ctx.selective_events;
         let claim_result = if use_abdada {
             if n_moves > 1 && defer_all_tt_move {
-                match thread.claim_fresh_hash(next.hash()) {
+                match thread.as_thread().claim_fresh_hash(next.hash()) {
                     FreshClaim::Acquired(claim) => Some(EldestClaim::Claimed {
                         claim,
                         contended: false,
@@ -591,7 +591,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                     &next,
                     next.hash(),
                     alpha,
-                    thread,
+                    thread.as_thread(),
                 )?)
             }
         } else {
@@ -698,7 +698,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                     -best.alpha,
                     ctx.selectivity,
                 )
-                && let FreshClaim::Acquired(claim) = thread.claim_fresh_hash(next_hash)
+                && let FreshClaim::Acquired(claim) = thread.as_thread().claim_fresh_hash(next_hash)
             {
                 let res = prefill_pv_sibling_tt::<SS>(
                     ctx,
@@ -730,10 +730,10 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                     deferred.push_eldest(idx, next_hash, next);
                     continue;
                 }
-                (thread.enter_hash(next_hash), false)
+                (thread.as_thread().enter_hash(next_hash), false)
             } else if can_defer {
                 let next_hash = next.hash();
-                match thread.claim_fresh_hash(next_hash) {
+                match thread.as_thread().claim_fresh_hash(next_hash) {
                     FreshClaim::Acquired(claim) => (claim, false),
                     FreshClaim::Busy => {
                         if NT::PV_NODE && idx == 0 {
@@ -751,7 +751,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                     &next,
                     next.hash(),
                     best.alpha,
-                    thread,
+                    thread.as_thread(),
                 )? {
                     EldestClaim::Cutoff(score) => {
                         move_count += 1;
@@ -1437,75 +1437,77 @@ mod tests {
             &probe_tt,
             &eval,
         );
-        let remaining_score = -search::<PV, EndGameStrategy>(
-            &mut probe_ctx,
-            &remaining_child,
-            depth - 1,
-            -Score::MAX,
-            Score::MAX,
-            pool.main(),
-            false,
-        );
+        pool.main().with_caches(|thread| {
+            let remaining_score = -search::<PV, EndGameStrategy>(
+                &mut probe_ctx,
+                &remaining_child,
+                depth - 1,
+                -Score::MAX,
+                Score::MAX,
+                thread,
+                false,
+            );
 
-        let floor = remaining_score + Score::from_disc_diff(DiscScore::new(4));
-        let alpha = floor + Score::from_disc_diff(DiscScore::new(2));
-        assert!(stability_cutoff(&board, depth, alpha.to_disc_diff()).is_none());
-        let nws_tt = TranspositionTable::new(1);
-        let mut nws_ctx = SearchContext::new(
-            &remaining_child,
-            Selectivity::None,
-            RootMoves::new(&remaining_child),
-            &nws_tt,
-            &eval,
-        );
-        let remaining_nws = -search::<NonPV, EndGameStrategy>(
-            &mut nws_ctx,
-            &remaining_child,
-            depth - 1,
-            -(alpha + 1),
-            -alpha,
-            pool.main(),
-            true,
-        );
-        assert!(remaining_nws < floor);
+            let floor = remaining_score + Score::from_disc_diff(DiscScore::new(4));
+            let alpha = floor + Score::from_disc_diff(DiscScore::new(2));
+            assert!(stability_cutoff(&board, depth, alpha.to_disc_diff()).is_none());
+            let nws_tt = TranspositionTable::new(1);
+            let mut nws_ctx = SearchContext::new(
+                &remaining_child,
+                Selectivity::None,
+                RootMoves::new(&remaining_child),
+                &nws_tt,
+                &eval,
+            );
+            let remaining_nws = -search::<NonPV, EndGameStrategy>(
+                &mut nws_ctx,
+                &remaining_child,
+                depth - 1,
+                -(alpha + 1),
+                -alpha,
+                thread,
+                true,
+            );
+            assert!(remaining_nws < floor);
 
-        let tt = TranspositionTable::new(1);
-        store_endgame_child_bound(
-            &tt,
-            &board,
-            &moves[0],
-            -floor,
-            Bound::Lower,
-            depth - 1,
-            Selectivity::None,
-        );
-        for mv in moves.iter().skip(1).take(moves.count() - 2) {
+            let tt = TranspositionTable::new(1);
             store_endgame_child_bound(
                 &tt,
                 &board,
-                mv,
-                Score::MAX,
+                &moves[0],
+                -floor,
                 Bound::Lower,
                 depth - 1,
                 Selectivity::None,
             );
-        }
+            for mv in moves.iter().skip(1).take(moves.count() - 2) {
+                store_endgame_child_bound(
+                    &tt,
+                    &board,
+                    mv,
+                    Score::MAX,
+                    Bound::Lower,
+                    depth - 1,
+                    Selectivity::None,
+                );
+            }
 
-        let root_moves = RootMoves::new(&board);
-        let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
-        let score = search::<NonPV, EndGameStrategy>(
-            &mut ctx,
-            &board,
-            depth,
-            alpha,
-            alpha + 1,
-            pool.main(),
-            false,
-        );
-        assert_eq!(score, floor);
-        let stored = tt.lookup(&board, board.hash()).unwrap();
-        assert_eq!(stored.bound(), Bound::Upper);
-        assert_eq!(stored.score(), floor);
+            let root_moves = RootMoves::new(&board);
+            let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
+            let score = search::<NonPV, EndGameStrategy>(
+                &mut ctx,
+                &board,
+                depth,
+                alpha,
+                alpha + 1,
+                thread,
+                false,
+            );
+            assert_eq!(score, floor);
+            let stored = tt.lookup(&board, board.hash()).unwrap();
+            assert_eq!(stored.bound(), Bound::Upper);
+            assert_eq!(stored.score(), floor);
+        });
     }
 
     #[test]
@@ -1757,15 +1759,9 @@ mod tests {
         let eval = Eval::shared_for_tests();
         let pool = ThreadPool::new(1);
         let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
-        let returned = search::<PV, EndGameStrategy>(
-            &mut ctx,
-            &board,
-            2,
-            a1_score - 2,
-            a1_score - 1,
-            pool.main(),
-            false,
-        );
+        let returned = pool.main().with_caches(|t| {
+            search::<PV, EndGameStrategy>(&mut ctx, &board, 2, a1_score - 2, a1_score - 1, t, false)
+        });
 
         let stored = tt.lookup(&board, key).unwrap();
         assert_eq!(returned, a1_score);
@@ -1882,15 +1878,17 @@ mod tests {
                     &tt,
                     &eval,
                 );
-                let score = search::<PV, EndGameStrategy>(
-                    &mut ctx,
-                    &board,
-                    board.empty_count(),
-                    alpha,
-                    beta,
-                    pool.main(),
-                    false,
-                );
+                let score = pool.main().with_caches(|t| {
+                    search::<PV, EndGameStrategy>(
+                        &mut ctx,
+                        &board,
+                        board.empty_count(),
+                        alpha,
+                        beta,
+                        t,
+                        false,
+                    )
+                });
                 assert_fail_soft(score, alpha, beta, exact);
                 assert_eq!(ctx.n_empties, board.empty_count());
             }
@@ -1938,15 +1936,9 @@ mod tests {
                     &eval,
                 );
                 let beta = alpha + 1;
-                let score = search::<NonPV, EndGameStrategy>(
-                    &mut ctx,
-                    &board,
-                    depth,
-                    alpha,
-                    beta,
-                    pool.main(),
-                    false,
-                );
+                let score = pool.main().with_caches(|t| {
+                    search::<NonPV, EndGameStrategy>(&mut ctx, &board, depth, alpha, beta, t, false)
+                });
                 assert_fail_soft(score, alpha, beta, exact);
                 let stored = tt.lookup(&board, key).unwrap();
                 assert_eq!(stored.bound(), Bound::classify::<NonPV>(score, alpha, beta));
@@ -1986,8 +1978,9 @@ mod tests {
                 &eval,
             );
             let side = ctx.side_to_move;
-            let score =
-                search::<PV, EndGameStrategy>(&mut ctx, &board, 1, alpha, beta, pool.main(), false);
+            let score = pool.main().with_caches(|t| {
+                search::<PV, EndGameStrategy>(&mut ctx, &board, 1, alpha, beta, t, false)
+            });
             assert_eq!(score, exact);
             let stored = tt.lookup(&child, child.hash()).unwrap();
             assert_eq!(stored.score(), -exact);
@@ -2020,15 +2013,9 @@ mod tests {
 
         let pool = ThreadPool::new(1);
         let mut ctx = SearchContext::new(&board, Selectivity::None, root_moves, &tt, &eval);
-        let score = search::<Root, MidGameStrategy>(
-            &mut ctx,
-            &board,
-            4,
-            -Score::INF,
-            Score::INF,
-            pool.main(),
-            false,
-        );
+        let score = pool.main().with_caches(|t| {
+            search::<Root, MidGameStrategy>(&mut ctx, &board, 4, -Score::INF, Score::INF, t, false)
+        });
         ctx.root_moves.sort_from_pv_idx();
 
         assert_eq!(score, Score::MAX);
@@ -2087,15 +2074,9 @@ mod tests {
         let alpha = Score::ZERO;
         let beta = alpha + 1;
         let depth = EndGameStrategy::DEPTH_TO_SHALLOW + 2;
-        let ret = search::<NonPV, EndGameStrategy>(
-            &mut ctx,
-            &board,
-            depth,
-            alpha,
-            beta,
-            pool.main(),
-            false,
-        );
+        let ret = pool.main().with_caches(|t| {
+            search::<NonPV, EndGameStrategy>(&mut ctx, &board, depth, alpha, beta, t, false)
+        });
 
         assert_eq!(ret, Score::ZERO);
         assert!(ctx.abdada.ancestors.is_unwinding());
@@ -2131,15 +2112,11 @@ mod tests {
                     let pool = ThreadPool::new(1);
                     let mut ctx =
                         SearchContext::new(&board, selectivity, RootMoves::new(&board), &tt, &eval);
-                    let score = search::<NonPV, EndGameStrategy>(
-                        &mut ctx,
-                        &board,
-                        depth,
-                        alpha,
-                        beta,
-                        pool.main(),
-                        false,
-                    );
+                    let score = pool.main().with_caches(|t| {
+                        search::<NonPV, EndGameStrategy>(
+                            &mut ctx, &board, depth, alpha, beta, t, false,
+                        )
+                    });
                     if let Some(entry) = tt.lookup(&board, board.hash())
                         && entry.selectivity() == Selectivity::None
                     {

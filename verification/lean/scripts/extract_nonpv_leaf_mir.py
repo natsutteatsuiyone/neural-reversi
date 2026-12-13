@@ -37,7 +37,7 @@ def pvs_body(dump):
     text = path.read_text(encoding="utf-8")
     checked(text.startswith(f"// MIR for `search::pvs::search` after {PASS}\n"), "wrong PVS MIR")
     signature = ("fn search(_1: &mut SearchContext<'_>, _2: &Board, _3: u32, _4: Score, _5: Score, "
-                 "_6: &threading::thread::Thread, _7: bool) -> Score {")
+                 "_6: &mut SearchThread<'_>, _7: bool) -> Score {")
     checked(text.splitlines().count(signature) == 1, "unexpected PVS signature")
     units = set(re.findall(r"^\s+let (?:mut )?(_\d+): \(\);$", text, re.M))
     result = {}

@@ -36,7 +36,7 @@ use crate::eval::{Eval, EvalMode};
 use crate::probcut::Selectivity;
 use crate::search::correction_history::CorrectionHistories;
 use crate::search::result::SearchResult;
-use crate::search::threading::{Thread, ThreadPool};
+use crate::search::threading::{SearchThread, ThreadPool};
 use crate::search::time_control::TimeManager;
 use crate::transposition_table::TranspositionTable;
 
@@ -99,7 +99,7 @@ pub(crate) fn midgame_selectivity(options: &SearchRunOptions) -> Selectivity {
     }
 }
 
-fn search_root(task: SearchTask, thread: &Thread) -> SearchResult {
+fn search_root(task: SearchTask, thread: &mut SearchThread<'_>) -> SearchResult {
     match task.phase {
         RootPhase::Midgame { max_depth } => midgame::search_root(task, max_depth, thread),
         RootPhase::Endgame { last } => endgame::search_root(task, last, thread),

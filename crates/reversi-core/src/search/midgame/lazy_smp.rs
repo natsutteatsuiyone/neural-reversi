@@ -27,7 +27,7 @@ use crate::search::correction_history::CorrectionHistories;
 use crate::search::counters::SearchCounters;
 use crate::search::result::Iteration;
 use crate::search::root_move::RootMoves;
-use crate::search::threading::{HelperJob, Thread, ThreadPool};
+use crate::search::threading::{HelperJob, SearchThread, ThreadPool};
 use crate::transposition_table::TranspositionTable;
 
 use super::{aspiration_search, aspiration_window};
@@ -97,7 +97,7 @@ impl<'a> Helpers<'a> {
             max_depth,
             report: report.clone(),
         };
-        let job: HelperJob = Arc::new(move |thread: &Thread| search.run(thread));
+        let job: HelperJob = Arc::new(move |thread: &mut SearchThread<'_>| search.run(thread));
         task.pool.start_helpers(&job);
         Self(Some(ActiveHelpers {
             pool: &task.pool,
@@ -145,7 +145,7 @@ struct HelperSearch {
 impl HelperSearch {
     /// Iterates on the root on `thread` until the maximum depth is completed
     /// or the main thread aborts the helpers, then reports to the main thread.
-    fn run(&self, thread: &Thread) {
+    fn run(&self, thread: &mut SearchThread<'_>) {
         let helper =
             Helper(NonZeroUsize::new(thread.idx()).expect("helpers run on worker threads"));
         let root_moves = RootMoves::new(&self.board);
