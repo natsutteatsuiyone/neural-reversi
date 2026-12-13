@@ -629,7 +629,13 @@ fn parse_clock_time_field(field: &str) -> Option<u64> {
     if negative {
         Some(0)
     } else {
-        Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000)
+        days.checked_mul(24)?
+            .checked_add(hh)?
+            .checked_mul(60)?
+            .checked_add(mm)?
+            .checked_mul(60)?
+            .checked_add(ss)?
+            .checked_mul(1000)
     }
 }
 
@@ -1332,5 +1338,12 @@ mod tests {
             assert_eq!(my_color, Some(expected_color));
             assert_eq!(my_clock.map(|clock| clock.main_ms), Some(expected_ms));
         }
+    }
+
+    #[test]
+    fn overflowing_clock_field_returns_none() {
+        assert_eq!(parse_clock_time_field("99999999999999999999:00"), None);
+        assert_eq!(parse_clock_time_field("18446744073709551615"), None);
+        assert_eq!(parse_clock_time_field("300000000000000.00:00:00"), None);
     }
 }

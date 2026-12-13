@@ -24,16 +24,21 @@ use crate::record::{
     GameRecord, append_records, read_records_from_file, truncate_incomplete_record,
 };
 
+fn ensure_parent_dir(output: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent directory '{}'", parent.display()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn execute(
     depth: u8,
     hash_size: usize,
     level: Level,
     output: &Path,
 ) -> anyhow::Result<()> {
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create parent directory '{}'", parent.display()))?;
-    }
+    ensure_parent_dir(output)?;
 
     println!("Enumerating positions up to depth {depth}...");
     let mut positions: Vec<(Board, PlayerColor)> = Vec::new();
@@ -163,5 +168,27 @@ fn enumerate_positions(
         if next.has_legal_moves() {
             enumerate_positions(&next, side_to_move.opposite(), depth, visited, positions);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_parent_dir_accepts_bare_filename() {
+        ensure_parent_dir(Path::new("openings.bin")).unwrap();
+    }
+
+    #[test]
+    fn ensure_parent_dir_creates_nested_directories() {
+        let base = std::env::temp_dir().join(format!(
+            "neural-reversi-score-openings-{}",
+            std::process::id()
+        ));
+        let target = base.join("nested").join("openings.bin");
+        ensure_parent_dir(&target).unwrap();
+        assert!(base.join("nested").is_dir());
+        let _ = fs::remove_dir_all(&base);
     }
 }

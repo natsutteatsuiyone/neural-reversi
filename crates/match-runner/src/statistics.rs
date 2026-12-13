@@ -127,12 +127,14 @@ impl MatchStatistics {
         engine1_name: &str,
         engine2_name: &str,
         sprt: Option<(SprtConfig, SprtResult)>,
-    ) {
+    ) -> io::Result<()> {
         let stdout = io::stdout();
         let is_terminal = stdout.is_terminal();
         let mut output = stdout.lock();
-        self.write_final_results(&mut output, engine1_name, engine2_name, sprt, is_terminal)
-            .expect("failed to write final results to stdout");
+        match self.write_final_results(&mut output, engine1_name, engine2_name, sprt, is_terminal) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
     }
 
     fn write_final_results(

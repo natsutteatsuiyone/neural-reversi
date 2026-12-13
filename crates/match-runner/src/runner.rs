@@ -11,7 +11,11 @@ use std::{
 
 use indicatif::ProgressBar;
 use rand::{SeedableRng, rngs::StdRng};
-use reversi_core::{game_state::GameState, player_color::PlayerColor, square::Square};
+use reversi_core::{
+    game_state::{GameState, HistoryAction},
+    player_color::PlayerColor,
+    square::Square,
+};
 
 use crate::config::{Config, parse_engine_command, read_opening_file};
 use crate::display;
@@ -119,6 +123,7 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         sequences.into_iter().map(Opening::Sequence).collect()
     };
 
+    let mut sprt = config.sprt_config()?.map(Sprt::new);
     let mut engines = initialize_engines(config)?;
     if config.ggs_random_discs.is_some() {
         engines.0.require_setboard()?;
@@ -127,7 +132,6 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
     let engine_names = (engines.0.name(), engines.1.name());
     let mut time_tracker =
         TimeTracker::new(config.main_time, config.byoyomi_time, config.byoyomi_stones);
-    let mut sprt = config.sprt_config()?.map(Sprt::new);
     let total_games = openings.len() * 2;
     let mut statistics = MatchStatistics::default();
     statistics.random_seed = random_seed;
@@ -162,7 +166,8 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
                     let result = statistics.update_sprt(sprt);
                     (sprt.config, result)
                 });
-                statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt);
+                let _ =
+                    statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt);
             }
             return Err(error);
         }
@@ -180,7 +185,7 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         let result = statistics.update_sprt(sprt);
         (sprt.config, result)
     });
-    statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt);
+    statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt)?;
     Ok(())
 }
 
@@ -261,6 +266,21 @@ fn apply_opening_moves(
         let mv = square.to_string();
         black_engine.play(color, &mv)?;
         white_engine.play(color, &mv)?;
+        sync_automatic_pass(game_state, black_engine, white_engine)?;
+    }
+    Ok(())
+}
+
+fn sync_automatic_pass(
+    game_state: &GameState,
+    black_engine: &mut GtpEngine,
+    white_engine: &mut GtpEngine,
+) -> Result<()> {
+    if let Some(entry) = game_state.move_history().last()
+        && entry.action == HistoryAction::AutomaticPass
+    {
+        black_engine.play(entry.side_to_move, "pass")?;
+        white_engine.play(entry.side_to_move, "pass")?;
     }
     Ok(())
 }
@@ -298,11 +318,11 @@ fn execute_move(
         mv
     };
 
-    let opponent_engine = match mover {
-        PlayerColor::Black => white_engine,
-        PlayerColor::White => black_engine,
-    };
-    opponent_engine.play(mover, move_to_send)
+    match mover {
+        PlayerColor::Black => white_engine.play(mover, move_to_send)?,
+        PlayerColor::White => black_engine.play(mover, move_to_send)?,
+    }
+    sync_automatic_pass(game_state, black_engine, white_engine)
 }
 
 fn initialize_engines(config: &Config) -> Result<(GtpEngine, GtpEngine)> {

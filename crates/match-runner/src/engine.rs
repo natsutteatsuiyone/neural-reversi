@@ -33,8 +33,138 @@ const ERR_STDIN_FAILED: &str = "Failed to open stdin";
 const ERR_STDOUT_FAILED: &str = "Failed to open stdout";
 const ERR_PROCESS_CLOSED: &str = "Process closed stdout";
 const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const READER_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 type OutputMessage = io::Result<Option<String>>;
+
+#[cfg(windows)]
+struct JobObject(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl JobObject {
+    fn attach(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        // SAFETY: Null pointers create an anonymous job with default security.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        let job = Self(handle);
+
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain Win32 struct.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        // SAFETY: `job.0` is a valid job handle and `info` matches `JobObjectExtendedLimitInformation`.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: `job.0` and `child.as_raw_handle()` are valid handles for this call.
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+        if assigned == 0 {
+            return None;
+        }
+        Some(job)
+    }
+
+    fn terminate(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: `self.0` is a valid job handle owned by `self`.
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: `self.0` is owned by `self` and closed once on drop.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+struct ChildProcess {
+    child: Child,
+    /// Set once `wait` succeeds; the child's pid may then belong to another process group.
+    reaped: bool,
+    #[cfg(windows)]
+    job: Option<JobObject>,
+}
+
+impl ChildProcess {
+    fn spawn(executable: &str, args: &[String], working_dir: &Path) -> io::Result<Self> {
+        let mut command = Command::new(executable);
+        command
+            .args(args)
+            .current_dir(working_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn()?;
+        #[cfg(windows)]
+        let job = JobObject::attach(&child);
+        Ok(Self {
+            child,
+            reaped: false,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    fn terminate(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+        #[cfg(unix)]
+        if !self.reaped {
+            let pgid = self.child.id() as libc::pid_t;
+            if pgid > 0 {
+                // SAFETY: `pgid` is the child's own process group created with `process_group(0)`.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+        let _ = self.child.kill();
+    }
+
+    fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(status)
+    }
+}
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        self.terminate();
+        let _ = self.wait();
+    }
+}
 
 /// A GTP-compatible Reversi engine process.
 ///
@@ -45,7 +175,7 @@ type OutputMessage = io::Result<Option<String>>;
 /// The engine's stdin is retained for commands. A dedicated owned thread reads
 /// stdout continuously and forwards complete lines in protocol order.
 pub struct GtpEngine {
-    process: Child,
+    process: ChildProcess,
     stdin: ChildStdin,
     responses: Receiver<OutputMessage>,
     reader_thread: Option<JoinHandle<()>>,
@@ -91,19 +221,15 @@ impl GtpEngine {
     ) -> Result<Self> {
         let working_dir = working_dir.unwrap_or_else(|| Self::default_working_dir(executable));
 
-        let mut process = Command::new(executable)
-            .args(args)
-            .current_dir(&working_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+        let mut process = ChildProcess::spawn(executable, args, &working_dir)?;
 
         let stdin = process
+            .child
             .stdin
             .take()
             .ok_or_else(|| MatchRunnerError::Engine(ERR_STDIN_FAILED.to_string()))?;
         let stdout = process
+            .child
             .stdout
             .take()
             .ok_or_else(|| MatchRunnerError::Engine(ERR_STDOUT_FAILED.to_string()))?;
@@ -250,7 +376,7 @@ impl GtpEngine {
         );
 
         if matches!(&result, Err(MatchRunnerError::Timeout(_))) {
-            let _ = self.process.kill();
+            self.process.terminate();
         }
 
         result
@@ -337,7 +463,7 @@ impl GtpEngine {
             settings.byoyomi_stones(),
         ))?;
         // Not all engines support time_settings.
-        let _ = Self::parse_optional_response(&response);
+        Self::parse_optional_response(&response)?;
         Ok(())
     }
 
@@ -345,7 +471,7 @@ impl GtpEngine {
     pub fn time_left(&mut self, color: PlayerColor, time: u64, stones: u32) -> Result<()> {
         let response = self.send_command(&format!("time_left {color} {time} {stones}"))?;
         // Not all engines support time_left.
-        let _ = Self::parse_optional_response(&response);
+        Self::parse_optional_response(&response)?;
         Ok(())
     }
 
@@ -406,10 +532,25 @@ impl GtpEngine {
 
 impl Drop for GtpEngine {
     fn drop(&mut self) {
-        let _ = self.process.kill();
+        self.process.terminate();
         let _ = self.process.wait();
         if let Some(reader_thread) = self.reader_thread.take() {
-            let _ = reader_thread.join();
+            let deadline = Instant::now() + READER_JOIN_TIMEOUT;
+            let mut closed = false;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match self.responses.recv_timeout(remaining) {
+                    Ok(Ok(Some(_))) => continue,
+                    Ok(Ok(None) | Err(_)) | Err(RecvTimeoutError::Disconnected) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
+            }
+            if closed {
+                let _ = reader_thread.join();
+            }
         }
     }
 }

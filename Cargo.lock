@@ -2332,6 +2332,7 @@ dependencies = [
  "colored",
  "ctrlc",
  "indicatif",
+ "libc",
  "rand 0.10.4",
  "reversi-core",
  "shlex",

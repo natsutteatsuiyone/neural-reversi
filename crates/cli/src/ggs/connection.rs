@@ -8,12 +8,14 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::session::FoundMove;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Events streamed to the main event loop in `run_ggs`.
 #[derive(Debug)]
@@ -55,8 +57,26 @@ pub struct Connection {
     writer: TcpStream,
     events: Receiver<Event>,
     last_send: Instant,
+    /// True after a keepalive `:` was sent until any server line arrives.
+    keepalive_pending: bool,
     /// Transcript of every line sent and received after [`Connection::log_to`].
     log: Option<File>,
+}
+
+fn connect_with_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let mut last_error = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any addresses",
+        )
+    }))
 }
 
 impl Connection {
@@ -65,7 +85,7 @@ impl Connection {
     /// `Sender<Event>` that downstream code (e.g. the search worker thread)
     /// can use to feed search results back into the loop.
     pub fn connect(host: &str, port: u16) -> std::io::Result<(Self, Sender<Event>)> {
-        let writer = TcpStream::connect((host, port))?;
+        let writer = connect_with_timeout(host, port, CONNECT_TIMEOUT)?;
         let reader_stream = writer.try_clone()?;
 
         let (tx, rx) = mpsc::channel::<Event>();
@@ -86,6 +106,7 @@ impl Connection {
                 writer,
                 events: rx,
                 last_send: Instant::now(),
+                keepalive_pending: false,
                 log: None,
             },
             tx,
@@ -130,12 +151,16 @@ impl Connection {
 
     /// Waits for the next event until `interval` has passed since the last
     /// send, then sends a keepalive instead and returns `None`.
+    ///
+    /// GGS answers every `:` with `READY`, so reaching the next keepalive
+    /// deadline without any server line means the link is no longer live.
     pub fn recv_or_keepalive(&mut self, interval: Duration) -> Result<Option<Event>, String> {
         let remaining = interval.saturating_sub(self.last_send.elapsed());
         if !remaining.is_zero() {
             match self.events.recv_timeout(remaining) {
                 Ok(event) => {
                     if let Event::Server(line) = &event {
+                        self.keepalive_pending = false;
                         self.log_line('<', line);
                     }
                     return Ok(Some(event));
@@ -146,8 +171,12 @@ impl Connection {
                 }
             }
         }
+        if self.keepalive_pending {
+            return Err("GGS server stopped responding to keepalive".to_string());
+        }
         self.send_line(":")
             .map_err(|e| format!("keepalive failed: {e}"))?;
+        self.keepalive_pending = true;
         Ok(None)
     }
 }
@@ -373,5 +402,35 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         assert_eq!(line, ":\n");
+    }
+
+    #[test]
+    fn unanswered_keepalive_reports_dead_connection() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut conn, _events) = Connection::connect("127.0.0.1", port).unwrap();
+        let (_stream, _) = listener.accept().unwrap();
+
+        let interval = Duration::from_millis(20);
+        assert!(conn.recv_or_keepalive(interval).unwrap().is_none());
+        let err = conn.recv_or_keepalive(interval).unwrap_err();
+        assert!(err.contains("keepalive"), "{err}");
+    }
+
+    #[test]
+    fn server_reply_resets_keepalive_liveness() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut conn, _events) = Connection::connect("127.0.0.1", port).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+
+        let interval = Duration::from_millis(50);
+        assert!(conn.recv_or_keepalive(interval).unwrap().is_none());
+        stream.write_all(b"READY\r\n").unwrap();
+        assert!(matches!(
+            conn.recv_or_keepalive(Duration::from_secs(1)).unwrap(),
+            Some(Event::Server(line)) if line == "READY"
+        ));
+        assert!(conn.recv_or_keepalive(interval).unwrap().is_none());
     }
 }
