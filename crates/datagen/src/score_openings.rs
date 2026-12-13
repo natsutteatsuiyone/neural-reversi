@@ -63,7 +63,7 @@ pub(crate) fn execute(
     };
 
     let options = SearchOptions::new(hash_size);
-    let engine = Engine::new(&options);
+    let engine = Engine::new(&options)?;
     let search = engine.open();
     let run_options = SearchRunOptions::with_level(level);
 

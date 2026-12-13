@@ -211,33 +211,12 @@ fn emit(events: &Sender<Event>, generation: &AtomicU64, id: u64, kind: EventKind
     }
 }
 
-struct PanicGuard {
-    events: Sender<Event>,
-    generation: Arc<AtomicU64>,
-}
-
-impl Drop for PanicGuard {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            let id = self.generation.load(Ordering::Acquire);
-            let _ = self.events.send(Event {
-                id,
-                kind: EventKind::Error(EngineError::WorkerUnavailable),
-            });
-        }
-    }
-}
-
 fn worker(
     jobs: Receiver<Job>,
     events: Sender<Event>,
     generation: Arc<AtomicU64>,
     hash_size: usize,
 ) {
-    let _panic_guard = PanicGuard {
-        events: events.clone(),
-        generation: generation.clone(),
-    };
     let mut engine = None;
     let mut job = Job {
         id: 0,
@@ -288,13 +267,14 @@ fn engine_for_tests(hash_size: usize) -> NativeEngine {
 }
 
 #[cfg(not(test))]
-fn create_engine(hash_size: usize) -> NativeEngine {
+fn create_engine(hash_size: usize) -> Result<NativeEngine, EngineError> {
     NativeEngine::new(&SearchOptions::new(hash_size))
+        .map_err(|error| EngineError::Other(error.to_string()))
 }
 
 #[cfg(test)]
-fn create_engine(hash_size: usize) -> NativeEngine {
-    engine_for_tests(hash_size)
+fn create_engine(hash_size: usize) -> Result<NativeEngine, EngineError> {
+    Ok(engine_for_tests(hash_size))
 }
 
 fn execute(
@@ -309,15 +289,13 @@ fn execute(
             engine.resize_tt(*game, hash_size);
             engine.reset(*game);
         } else {
-            let native = create_engine(hash_size);
+            let native = create_engine(hash_size)?;
             let game = native.open();
             *engine = Some((native, game));
         }
         return Ok((id, EventKind::Ready));
     }
-    let (engine, game) = engine
-        .as_ref()
-        .expect("the worker runs Initialize before any other job");
+    let (engine, game) = engine.as_ref().ok_or(EngineError::WorkerUnavailable)?;
     let game = *game;
     let start = Instant::now();
     let (board, options) = match request {
@@ -504,23 +482,22 @@ mod tests {
     }
 
     #[test]
-    fn worker_panic_emits_worker_unavailable_error() {
-        let (tx, rx) = mpsc::channel();
+    fn uninitialized_engine_returns_worker_unavailable_without_panicking() {
+        let (tx, _rx) = mpsc::channel();
         let generation = Arc::new(AtomicU64::new(7));
-        let guard_generation = generation.clone();
-        let handle = thread::spawn(move || {
-            let _guard = PanicGuard {
-                events: tx,
-                generation: guard_generation,
-            };
-            panic!("simulated worker panic");
-        });
-        assert!(handle.join().is_err());
-        let event = rx.try_recv().expect("panic guard emits error");
-        assert_eq!(event.id, 7);
-        assert!(matches!(
-            event.kind,
-            EventKind::Error(EngineError::WorkerUnavailable)
-        ));
+        let mut engine = None;
+        let job = Job {
+            id: 7,
+            request: Request::Move {
+                board: Board::new(),
+                level: 1,
+                remaining_ms: None,
+            },
+            stop: StopToken::new(),
+        };
+        let err = execute(job, &mut engine, &tx, &generation)
+            .err()
+            .expect("missing engine must return an error");
+        assert_eq!(err, EngineError::WorkerUnavailable);
     }
 }

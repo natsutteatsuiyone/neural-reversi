@@ -1348,7 +1348,13 @@ fn main() {
     }
 
     let search_options = SearchOptions::new(args.hash_size as usize).with_threads(args.threads);
-    let engine = Engine::new(&search_options);
+    let engine = match Engine::new(&search_options) {
+        Ok(engine) => engine,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    };
     if args.pin_threads && !engine.pin_threads() {
         eprintln!("Warning: --pin-threads had no effect: cannot bind threads on this system");
     }

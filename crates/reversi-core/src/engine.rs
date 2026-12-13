@@ -6,6 +6,7 @@ mod turn;
 
 pub use games::{Finished, GameId, SearchKind, SearchStart};
 
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use crate::constants::MAX_THREADS;
@@ -32,17 +33,20 @@ pub struct Engine {
 impl Engine {
     /// Loads the evaluation networks and creates an engine.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the evaluation weight files cannot be loaded.
-    pub fn new(options: &SearchOptions) -> Self {
+    /// Returns an error if the evaluation weight files cannot be read or decoded.
+    pub fn new(options: &SearchOptions) -> io::Result<Self> {
         let eval = Eval::with_weight_files(
             options.eval_path.as_deref(),
             options.eval_sm_path.as_deref(),
-        )
-        .unwrap_or_else(|err| panic!("failed to load evaluation weights: {err}"));
+        )?;
 
-        Self::from_eval(Arc::new(eval), options.tt_mb_size, Some(options.n_threads))
+        Ok(Self::from_eval(
+            Arc::new(eval),
+            options.tt_mb_size,
+            Some(options.n_threads),
+        ))
     }
 
     /// Creates an engine with preloaded evaluation networks.

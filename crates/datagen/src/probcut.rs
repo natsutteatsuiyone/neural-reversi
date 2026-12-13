@@ -272,7 +272,7 @@ pub(crate) fn execute(input: &Path, output: &Path) -> anyhow::Result<()> {
     let mut writer = MidgameCsvWriter::create(output)?;
 
     let options = SearchOptions::new(TT_SIZE_MB);
-    let engine = Engine::new(&options);
+    let engine = Engine::new(&options)?;
     let search = engine.open();
     let mut visited: HashSet<Board> = HashSet::new();
 

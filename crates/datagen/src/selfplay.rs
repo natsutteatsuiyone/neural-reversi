@@ -156,7 +156,7 @@ pub(crate) fn execute(
 
     let options = SearchOptions::new(hash_size);
 
-    let engine = Engine::new(&options);
+    let engine = Engine::new(&options)?;
     let search = engine.open();
     let mut record_cache: HashMap<Board, GameRecord> = HashMap::new();
     let mut file_state = FileState::new(prefix, output_dir, games_per_file)?;
@@ -202,7 +202,7 @@ pub(crate) fn execute_with_openings(
 
     let options = SearchOptions::new(hash_size);
 
-    let engine = Engine::new(&options);
+    let engine = Engine::new(&options)?;
     let search = engine.open();
     let mut record_cache: HashMap<Board, GameRecord> = HashMap::new();
     let mut file_state = FileState::new(prefix, output_dir, games_per_file)?;

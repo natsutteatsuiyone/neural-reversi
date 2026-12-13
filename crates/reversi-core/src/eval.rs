@@ -69,11 +69,8 @@ impl Eval {
     /// # Errors
     ///
     /// Returns an error if the executable's directory cannot be determined,
-    /// an override cannot be read, or the weights cannot be decoded.
-    ///
-    /// # Panics
-    ///
-    /// With debug assertions enabled, panics if a required default file cannot be read.
+    /// an override or default weight file cannot be read, or the weights cannot
+    /// be decoded.
     pub fn new() -> io::Result<Self> {
         let exe_path = env::current_exe()?;
         let exe_dir = exe_path.parent().ok_or_else(|| {
@@ -96,23 +93,20 @@ impl Eval {
     ///
     /// # Errors
     ///
-    /// Returns an error if a supplied file cannot be read or the weights cannot be decoded.
-    ///
-    /// # Panics
-    ///
-    /// With debug assertions enabled, panics if a required default file cannot be read.
+    /// Returns an error if a supplied or default weight file cannot be read or
+    /// the weights cannot be decoded.
     pub fn with_weight_files(
         eval_path: Option<&Path>,
         eval_sm_path: Option<&Path>,
     ) -> io::Result<Self> {
         let network = match eval_path {
             Some(path) => load_weights(path, Network::new),
-            None => Network::from_bytes(eval_weights::main_bytes()),
+            None => eval_weights::main_bytes().and_then(Network::from_bytes),
         }?;
 
         let network_sm = match eval_sm_path {
             Some(path) => load_weights(path, NetworkSmall::new),
-            None => NetworkSmall::from_bytes(eval_weights::small_bytes()),
+            None => eval_weights::small_bytes().and_then(NetworkSmall::from_bytes),
         }?;
 
         Ok(Eval {

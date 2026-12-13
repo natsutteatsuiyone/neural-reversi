@@ -416,7 +416,7 @@ pub(crate) fn trace(input: &Path, output: &Path, options: &TraceOptions) -> anyh
     // records belongs to the root that produced it.
     probcut::trace::set_sampling(options.one_in, options.sample_empties.clone());
     let engine =
-        Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(options.threads.max(1))));
+        Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(options.threads.max(1))))?;
     let search = engine.open();
     let mut samples = BTreeMap::<u32, AttemptSample<(usize, TraceRecord)>>::new();
     let mut rng = SmallRng::seed_from_u64(0);

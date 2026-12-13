@@ -478,7 +478,7 @@ pub(crate) fn trace(
 
     probcut::midgame_trace::set_sampling(options.one_in, options.sample_depths.clone());
     // Single-threaded root tracing keeps sampled positions and scores 100% deterministic.
-    let engine = Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(1)));
+    let engine = Engine::new(&SearchOptions::new(SEARCH_TT_MB).with_threads(Some(1)))?;
     let search = engine.open();
     let mut samples = BTreeMap::<Depth, AttemptSample<(usize, usize, MidgameTraceRecord)>>::new();
     let mut rng = SmallRng::seed_from_u64(0);
