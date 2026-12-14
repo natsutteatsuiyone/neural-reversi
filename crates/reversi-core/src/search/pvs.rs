@@ -345,6 +345,7 @@ pub fn search<NT: NodeType, SS: SearchStrategy>(
         &mut move_list,
         tt_move,
         tt_pv,
+        static_eval,
         thread,
     ) {
         Ok(best) => {
@@ -545,6 +546,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
     move_list: &mut MoveList,
     tt_move: Option<Square>,
     tt_pv: bool,
+    static_eval: Option<Score>,
     thread: &mut SearchThread<'_>,
 ) -> Result<NodeBest, EarlyExit> {
     let n_moves = move_list.count();
@@ -784,10 +786,11 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
                     frame.depth,
                     move_count,
                     n_moves,
-                    frame.cut_node,
                     tt_pv,
+                    tt_move.is_some(),
                     mv.value,
                     best.alpha,
+                    static_eval,
                 );
 
                 score = -search::<NonPV, SS>(
@@ -1069,16 +1072,15 @@ fn enhanced_transposition_cutoff<SS: SearchStrategy>(
     EtcOutcome::Hints(EtcHints::empty())
 }
 
-/// Minimum depth to enable Late Move Reductions.
 pub const LMR_MIN_DEPTH: Depth = 5;
+
+const LMR_FAST_MIN_DEPTH: Depth = 4;
+
+const LMR_FAST_EVAL_MARGIN: i32 = 2 * Score::SCALE;
 
 /// Fraction bits of the fixed-point reduction curve (1/256 ply).
 const LMR_FRAC_BITS: u32 = 8;
 
-/// `round(ln(x) * 256)` for `x` in `0..=60`, indexed by depth or move count.
-///
-/// Entries 0..=2 are never read: callers gate on `depth >= LMR_MIN_DEPTH` and
-/// `move_count >= 3`.
 #[rustfmt::skip]
 const LMR_LOG: [u16; 61] = [
        0,    0,  177,  281,  355,  412,  459,  498,  532,  562,
@@ -1093,41 +1095,21 @@ const LMR_LOG: [u16; 61] = [
 /// Constant term of the reduction curve, in 1/256 ply.
 const LMR_OFFSET: i32 = 128;
 
-/// Divisor of `ln(depth) * ln(move_count)`, in 1/256 ply.
-///
-/// Both logarithms carry a 256x scale, so the product is `65536 *
-/// ln(depth) * ln(move_count)`; dividing by `256 * 2.0` leaves
-/// `ln(depth) * ln(move_count) / 2.0` in 1/256 ply.
-const LMR_LOG_DIV: i32 = 512;
+const LMR_LOG_DIV: i32 = (5 << LMR_FRAC_BITS) / 2;
 
-/// Right shift turning an ordering-estimate shortfall against alpha into
-/// 1/256 ply: two discs of shortfall are worth one extra ply.
+const LMR_SHORTFALL_CENTER: i32 = 4 * Score::SCALE;
+
+const _: () = assert!(Score::SCALE == 1 << LMR_FRAC_BITS);
 const LMR_MARGIN_SHIFT: u32 = 1;
 
-/// Reduction credit for a move whose ordering estimate already reaches alpha,
-/// in 1/256 ply.
-const LMR_MARGIN_MIN: i32 = -(1 << LMR_FRAC_BITS);
+const LMR_MARGIN_MIN: i32 = -(2 << LMR_FRAC_BITS);
 
-/// Reduction penalty ceiling for a move far below alpha, in 1/256 ply.
-const LMR_MARGIN_MAX: i32 = 1 << LMR_FRAC_BITS;
+const LMR_MARGIN_MAX: i32 = 6 << LMR_FRAC_BITS;
 
 /// Reduction given back at nodes that have been on a principal variation,
 /// in 1/256 ply.
 const LMR_TT_PV_CREDIT: i32 = 1 << LMR_FRAC_BITS;
 
-/// Reduction beyond which All nodes give one ply back, in whole plies.
-const LMR_ALLNODE_KEEP: i32 = 2;
-
-/// Computes the LMR depth reduction for late moves.
-///
-/// Disabled for endgame search, PV nodes, and ProbCut verification search
-/// (selectivity disabled).
-///
-/// `move_value` must be a search estimate of the move on the same scale as
-/// `alpha`. Midgame move ordering provides one at and above
-/// [`LMR_MIN_DEPTH`], which is where the gate below admits moves: the shallow
-/// search score minus penalties for the opponent's mobility and potential
-/// mobility. Below it ordering falls back to unscaled heuristics.
 #[expect(clippy::too_many_arguments)]
 #[inline(always)]
 fn compute_lmr_reduction<NT: NodeType, SS: SearchStrategy>(
@@ -1135,36 +1117,38 @@ fn compute_lmr_reduction<NT: NodeType, SS: SearchStrategy>(
     depth: Depth,
     move_count: usize,
     n_moves: usize,
-    cut_node: bool,
     tt_pv: bool,
+    has_tt_move: bool,
     move_value: i32,
     alpha: Score,
+    static_eval: Option<Score>,
 ) -> Depth {
-    if SS::IS_ENDGAME
-        || NT::PV_NODE
-        || !selectivity.is_enabled()
-        || depth < LMR_MIN_DEPTH
-        || move_count <= 2
-        || n_moves < 4
-    {
+    if SS::IS_ENDGAME || NT::PV_NODE || !selectivity.is_enabled() || depth < LMR_FAST_MIN_DEPTH {
         return 0;
     }
 
-    let shortfall = alpha.value() - move_value;
-    let margin = (shortfall >> LMR_MARGIN_SHIFT).clamp(LMR_MARGIN_MIN, LMR_MARGIN_MAX);
-
-    let tt_pv_credit = if tt_pv { LMR_TT_PV_CREDIT } else { 0 };
-    let mut reduction = (lmr_curve(depth, move_count) + margin - tt_pv_credit) >> LMR_FRAC_BITS;
-    if !cut_node && reduction > LMR_ALLNODE_KEEP {
-        reduction -= 1;
+    let min_move_count = if has_tt_move { 3 } else { 2 };
+    if move_count < min_move_count || n_moves <= min_move_count {
+        return 0;
     }
 
-    let max_reduction = lmr_max_reduction(depth);
-    reduction.max(0).min(max_reduction as i32) as Depth
+    if depth < LMR_MIN_DEPTH {
+        return Depth::from(
+            !tt_pv
+                && static_eval.is_some_and(|se| se.value() <= alpha.value() + LMR_FAST_EVAL_MARGIN),
+        );
+    }
+
+    let shortfall = alpha.value() - move_value;
+    let margin = ((shortfall - LMR_SHORTFALL_CENTER) >> LMR_MARGIN_SHIFT)
+        .clamp(LMR_MARGIN_MIN, LMR_MARGIN_MAX);
+
+    let tt_pv_credit = if tt_pv { LMR_TT_PV_CREDIT } else { 0 };
+    let reduction = (lmr_curve(depth, move_count) + margin - tt_pv_credit) >> LMR_FRAC_BITS;
+
+    (reduction.max(0) as Depth).min(lmr_max_reduction(depth))
 }
 
-/// Evaluates the reduction curve `LMR_OFFSET + ln(depth) * ln(move_count) / 2.0`
-/// in 1/256 ply.
 #[inline(always)]
 fn lmr_curve(depth: Depth, move_count: usize) -> i32 {
     const LAST: usize = LMR_LOG.len() - 1;
@@ -1176,7 +1160,7 @@ fn lmr_curve(depth: Depth, move_count: usize) -> i32 {
 
 #[inline(always)]
 fn lmr_max_reduction(depth: Depth) -> Depth {
-    (depth / 3).max(1).min(depth - 2)
+    depth - 1
 }
 
 #[cfg(test)]
@@ -1575,70 +1559,126 @@ mod tests {
         assert_eq!(non_pv_moves[0].sq, tt_sq);
     }
 
-    /// Reduction for a move whose ordering estimate sits exactly on alpha, so
-    /// the ordering-margin term contributes nothing.
-    fn at_alpha<NT: NodeType, SS: SearchStrategy>(
+    fn at_neutral_margin<NT: NodeType, SS: SearchStrategy>(
         selectivity: Selectivity,
         depth: Depth,
         move_count: usize,
         n_moves: usize,
-        cut_node: bool,
+        has_tt_move: bool,
     ) -> Depth {
         compute_lmr_reduction::<NT, SS>(
             selectivity,
             depth,
             move_count,
             n_moves,
-            cut_node,
             false,
-            Score::ZERO.value(),
+            has_tt_move,
+            Score::ZERO.value() - LMR_SHORTFALL_CENTER,
             Score::ZERO,
+            Some(Score::ZERO),
         )
     }
 
     #[test]
     fn no_reduction_below_the_gating_thresholds() {
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(
+            at_neutral_margin::<NonPV, MidGameStrategy>(
                 Selectivity::Level1,
-                LMR_MIN_DEPTH - 1,
+                LMR_FAST_MIN_DEPTH - 1,
                 10,
                 10,
-                true
+                false
             ),
             0
         );
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 2, 10, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 2, 10, true),
             0
         );
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 6, 3, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 2, 2, false),
             0
         );
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::None, 8, 6, 10, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 6, 3, true),
+            0
+        );
+        assert_eq!(
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::None, 8, 6, 10, false),
             0
         );
     }
 
     #[test]
-    fn midgame_lmr_reduces_at_minimum_depth() {
+    fn midgame_lmr_reduces_at_minimum_depth_and_move2_without_tt_move() {
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 5, 3, 4, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 5, 3, 4, true),
             1
         );
+        assert_eq!(
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 2, 3, false),
+            1
+        );
+        assert_eq!(
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 3, 3, false),
+            1
+        );
+        assert_eq!(
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 2, 10, true),
+            0
+        );
+    }
+
+    #[test]
+    fn fast_depth4_reduction_gates_on_tt_pv_and_static_eval() {
+        let fast = |tt_pv: bool, has_tt_move: bool, mc: usize, n: usize, se: Option<Score>| {
+            compute_lmr_reduction::<NonPV, MidGameStrategy>(
+                Selectivity::Mid,
+                LMR_FAST_MIN_DEPTH,
+                mc,
+                n,
+                tt_pv,
+                has_tt_move,
+                0,
+                Score::ZERO,
+                se,
+            )
+        };
+        assert_eq!(
+            fast(
+                false,
+                true,
+                3,
+                4,
+                Some(Score::from_raw(LMR_FAST_EVAL_MARGIN))
+            ),
+            1
+        );
+        assert_eq!(
+            fast(
+                false,
+                true,
+                3,
+                4,
+                Some(Score::from_raw(LMR_FAST_EVAL_MARGIN + 1))
+            ),
+            0
+        );
+        assert_eq!(fast(true, true, 3, 4, Some(Score::ZERO)), 0);
+        assert_eq!(fast(false, true, 3, 4, None), 0);
+        assert_eq!(fast(false, false, 2, 3, Some(Score::ZERO)), 1);
+        assert_eq!(fast(false, true, 2, 10, Some(Score::ZERO)), 0);
     }
 
     #[test]
     fn curve_grows_monotonically_in_depth_and_move_count() {
         assert_eq!(lmr_curve(LMR_MIN_DEPTH, 3) >> LMR_FRAC_BITS, 1);
-        assert_eq!(lmr_curve(8, 6) >> LMR_FRAC_BITS, 2);
+        assert_eq!(lmr_curve(8, 6) >> LMR_FRAC_BITS, 1);
         assert_eq!(lmr_curve(16, 11) >> LMR_FRAC_BITS, 3);
-        assert_eq!(lmr_curve(24, 21) >> LMR_FRAC_BITS, 5);
+        assert_eq!(lmr_curve(24, 21) >> LMR_FRAC_BITS, 4);
 
         for depth in LMR_MIN_DEPTH..=60 {
-            for move_count in 3..34 {
+            for move_count in 2..34 {
                 let curve = lmr_curve(depth, move_count);
                 assert!(curve <= lmr_curve(depth + 1, move_count));
                 assert!(curve <= lmr_curve(depth, move_count + 1));
@@ -1647,50 +1687,42 @@ mod tests {
     }
 
     #[test]
-    fn ordering_margin_shifts_the_reduction_around_alpha() {
+    fn ordering_margin_shifts_the_reduction_around_neutral_shortfall() {
         let margin_reduction = |shortfall_discs: i32| {
             compute_lmr_reduction::<NonPV, MidGameStrategy>(
                 Selectivity::Level1,
                 16,
                 6,
                 20,
-                true,
                 false,
+                true,
                 Score::from_disc_diff(DiscScore::new(-shortfall_discs)).value(),
                 Score::ZERO,
+                Some(Score::ZERO),
             )
         };
 
-        assert_eq!(margin_reduction(0), 2);
-        // A move whose estimate beats alpha earns back at most one ply.
-        assert_eq!(margin_reduction(-2), 1);
-        assert_eq!(margin_reduction(-40), 1);
-        // A move below alpha pays at most one extra ply.
-        assert_eq!(margin_reduction(2), 3);
-        assert_eq!(margin_reduction(4), 3);
-        assert_eq!(margin_reduction(40), 3);
+        assert_eq!(margin_reduction(4), 2);
+        assert_eq!(margin_reduction(2), 1);
+        assert_eq!(margin_reduction(0), 0);
+        assert_eq!(margin_reduction(-40), 0);
+        assert_eq!(margin_reduction(6), 3);
+        assert_eq!(margin_reduction(16), 8);
+        assert_eq!(margin_reduction(40), 8);
     }
 
     #[test]
-    fn all_nodes_reduce_less_aggressively_while_enabled_selectivity_levels_share_schedule() {
+    fn enabled_selectivity_levels_share_schedule() {
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 8, 6, 10, true),
-            2
-        );
-        assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 16, 12, 20, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level1, 16, 12, 20, true),
             3
         );
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, 16, 12, 20, false),
-            2
-        );
-        assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level2, 16, 12, 20, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level2, 16, 12, 20, true),
             3
         );
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level3, 16, 12, 20, true),
+            at_neutral_margin::<NonPV, MidGameStrategy>(Selectivity::Level3, 16, 12, 20, true),
             3
         );
     }
@@ -1698,11 +1730,11 @@ mod tests {
     #[test]
     fn pv_nodes_are_never_reduced() {
         assert_eq!(
-            at_alpha::<PV, MidGameStrategy>(Selectivity::Level1, 8, 6, 10, false),
+            at_neutral_margin::<PV, MidGameStrategy>(Selectivity::Level1, 8, 6, 10, false),
             0
         );
         assert_eq!(
-            at_alpha::<PV, MidGameStrategy>(Selectivity::Level1, 15, 16, 20, false),
+            at_neutral_margin::<PV, MidGameStrategy>(Selectivity::Level1, 15, 16, 20, false),
             0
         );
     }
@@ -1710,18 +1742,38 @@ mod tests {
     #[test]
     fn endgame_nodes_are_never_reduced() {
         assert_eq!(
-            at_alpha::<NonPV, EndGameStrategy>(Selectivity::Level1, 30, 16, 20, true),
+            at_neutral_margin::<NonPV, EndGameStrategy>(Selectivity::Level1, 30, 16, 20, true),
             0
         );
     }
 
     #[test]
-    fn reduction_is_capped_by_depth_and_node_type() {
+    fn reduction_is_capped_by_depth_without_overflow() {
         assert_eq!(
-            at_alpha::<NonPV, MidGameStrategy>(Selectivity::Level1, LMR_MIN_DEPTH, 16, 20, true),
-            1
+            compute_lmr_reduction::<NonPV, MidGameStrategy>(
+                Selectivity::Level1,
+                LMR_MIN_DEPTH,
+                16,
+                20,
+                false,
+                true,
+                Score::from_disc_diff(DiscScore::new(-40)).value(),
+                Score::ZERO,
+                Some(Score::ZERO),
+            ),
+            LMR_MIN_DEPTH - 1
         );
-        assert_eq!(lmr_max_reduction(30), 10);
+        assert_eq!(lmr_max_reduction(30), 29);
+        assert_eq!(
+            at_neutral_margin::<NonPV, MidGameStrategy>(
+                Selectivity::Level1,
+                u32::MAX,
+                16,
+                20,
+                true
+            ),
+            5
+        );
     }
 
     #[test]

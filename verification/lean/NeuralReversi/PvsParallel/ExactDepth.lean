@@ -17,8 +17,8 @@ abbrev FlipConfig := Flip.Dispatch.X86Config
 def Full (b : Position) (depth : Depth) : Prop := depth = Board.emptyCount b.val
 
 def scoutDepth (depth : Depth) (node : LateMoveReduction.Node)
-    (cut ttPv : Bool) (alpha moveValue : Int) : Depth :=
-  depth - 1 - BitVec.ofNat 32 (LateMoveReduction.scheduled node cut ttPv alpha moveValue)
+    (ttPv : Bool) (alpha moveValue : Int) (staticEval : Option Int) : Depth :=
+  depth - 1 - BitVec.ofNat 32 (LateMoveReduction.scheduled node ttPv alpha moveValue staticEval)
 
 theorem move_depth (mc : X86Config) (fc : FlipConfig) (b : Position) (depth : Depth)
     (move : GeneratedSquare mc b.val) (full : Full b depth) :
@@ -36,13 +36,12 @@ theorem pass_depth (b : Position) (depth : Depth) (full : Full b depth) :
   full.trans (Board.switchPlayers_emptyCount b.val).symm
 
 theorem endgame_scout_depth (mc : X86Config) (fc : FlipConfig) (b : Position) (depth : Depth)
-    (move : GeneratedSquare mc b.val) (node : LateMoveReduction.Node) (cut ttPv : Bool)
-    (alpha moveValue : Int) (full : Full b depth) (endgame : node.endgame = true) :
-    scoutDepth depth node cut ttPv alpha moveValue = depth - 1 ∧
-    Full (play mc fc b move).val (scoutDepth depth node cut ttPv alpha moveValue) := by
-  have eq : scoutDepth depth node cut ttPv alpha moveValue = depth - 1 := by
-    simp [scoutDepth, LateMoveReduction.scheduled, LateMoveReduction.reduction,
-      LateMoveReduction.disabled, endgame]
+    (move : GeneratedSquare mc b.val) (node : LateMoveReduction.Node) (ttPv : Bool)
+    (alpha moveValue : Int) (staticEval : Option Int) (full : Full b depth) (endgame : node.endgame = true) :
+    scoutDepth depth node ttPv alpha moveValue staticEval = depth - 1 ∧
+    Full (play mc fc b move).val (scoutDepth depth node ttPv alpha moveValue staticEval) := by
+  have eq : scoutDepth depth node ttPv alpha moveValue staticEval = depth - 1 := by
+    simp [scoutDepth, LateMoveReduction.scheduled, LateMoveReduction.disabled, endgame]
   exact ⟨eq, eq ▸ (move_depth mc fc b depth move full).2.1⟩
 
 def iir (endgame root allNode selective : Bool) (depth : Nat) (ttMove : Bool) : Bool :=
@@ -57,13 +56,13 @@ def HeuristicGateContract : Prop :=
   (∀ root allNode selective depth ttMove, iir true root allNode selective depth ttMove = false) ∧
   (∀ pv selective, ttProbcut true pv selective = false) ∧
   (∀ decision, endgameProbcut 5 decision = none) ∧
-  ∀ (node : LateMoveReduction.Node) cut ttPv alpha ordering,
-    node.endgame = true → LateMoveReduction.scheduled node cut ttPv alpha ordering = 0
+  ∀ (node : LateMoveReduction.Node) ttPv alpha ordering staticEval,
+    node.endgame = true → LateMoveReduction.scheduled node ttPv alpha ordering staticEval = 0
 
 theorem heuristicGateContract_proven : HeuristicGateContract := by
   refine ⟨fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ => rfl, ?_⟩
-  intro node cut ttPv alpha ordering endgame
-  simp [LateMoveReduction.scheduled, LateMoveReduction.reduction, LateMoveReduction.disabled, endgame]
+  intro node ttPv alpha ordering staticEval endgame
+  simp [LateMoveReduction.scheduled, LateMoveReduction.disabled, endgame]
 
 inductive RecursiveCall (mc : X86Config) (fc : FlipConfig) :
     Position → Depth → Position → Depth → Prop

@@ -748,15 +748,18 @@ private def checkLmrCase (line : String) : Except String Unit := do
     | ["curve", depth, ordinal, value] =>
       pure (LateMoveReduction.curve (← parseNat "LMR natural number" depth)
         (← parseNat "LMR natural number" ordinal), ← parseNat "LMR natural number" value)
-    | ["reduce", depth, ordinal, total, flags, alpha, value, result] =>
+    | ["reduce", depth, ordinal, total, flags, alpha, value, staticEval, result] =>
       let bits ← parseNat "LMR natural number" flags
       unless bits < 32 do throw s!"invalid LMR flags: {line}"
       let node : LateMoveReduction.Node :=
         ⟨← parseNat "LMR natural number" depth, ← parseNat "LMR natural number" ordinal,
-          ← parseNat "LMR natural number" total, bits.testBit 4, bits.testBit 3, bits.testBit 0⟩
+          ← parseNat "LMR natural number" total, bits.testBit 4, bits.testBit 3, bits.testBit 0,
+          bits.testBit 1⟩
+      let se : Option Int ← if staticEval == "-" then pure none
+        else pure (some (← parseInt "LMR integer" staticEval))
       let resultLean :=
-        LateMoveReduction.scheduled node (bits.testBit 1) (bits.testBit 2)
-          (← parseInt "LMR integer" alpha) (← parseInt "LMR integer" value)
+        LateMoveReduction.scheduled node (bits.testBit 2)
+          (← parseInt "LMR integer" alpha) (← parseInt "LMR integer" value) se
       pure (resultLean, ← parseNat "LMR natural number" result)
     | _ => throw s!"malformed LMR case: {line}"
   unless actual == expected do

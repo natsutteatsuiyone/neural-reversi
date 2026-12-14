@@ -25,24 +25,24 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
             writeln!(out, "curve {depth} {moves} {}", lmr_curve(depth, moves))?;
         }
     }
-    for depth in [4, 5, 9, 16, 26, 60, 61, u32::MAX] {
-        for ordinal in [2, 3, 4, 9, 35, 61] {
-            for total in [3, 62] {
+    for depth in [3, 4, 5, 9, 16, 26, 60, 61, u32::MAX] {
+        for ordinal in [1, 2, 3, 4, 9, 35, 61] {
+            for total in [2, 3, 4, 62] {
                 for flags in 0..32 {
                     let selectivity = if flags & 1 != 0 {
                         Selectivity::Level1
                     } else {
                         Selectivity::None
                     };
-                    let cut = flags & 2 != 0;
+                    let has_tt_move = flags & 2 != 0;
                     let tt_pv = flags & 4 != 0;
                     for (alpha, value) in [
                         (0, 0),
                         (0, 1),
                         (0, -1),
-                        (0, 511),
-                        (0, -511),
-                        (0, -512),
+                        (0, -1024),
+                        (0, -1025),
+                        (0, -4096),
                         (32_767, -39_294),
                         (-32_767, 1 << 30),
                     ] {
@@ -53,12 +53,35 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                             2 => compute_lmr_reduction::<NonPV, Phase<true>>,
                             _ => compute_lmr_reduction::<PV, Phase<true>>,
                         };
-                        let result =
-                            reduction(selectivity, depth, ordinal, total, cut, tt_pv, value, score);
-                        writeln!(
-                            out,
-                            "reduce {depth} {ordinal} {total} {flags} {alpha} {value} {result}"
-                        )?;
+                        let eval_cases: &[Option<i32>] = if depth == 4 {
+                            &[None, Some(alpha), Some(alpha + 512), Some(alpha + 513)]
+                        } else {
+                            &[Some(alpha)]
+                        };
+                        for &se_raw in eval_cases {
+                            let static_eval = se_raw.map(|v| Score::ZERO + v);
+                            let result = reduction(
+                                selectivity,
+                                depth,
+                                ordinal,
+                                total,
+                                tt_pv,
+                                has_tt_move,
+                                value,
+                                score,
+                                static_eval,
+                            );
+                            match se_raw {
+                                Some(v) => writeln!(
+                                    out,
+                                    "reduce {depth} {ordinal} {total} {flags} {alpha} {value} {v} {result}"
+                                )?,
+                                None => writeln!(
+                                    out,
+                                    "reduce {depth} {ordinal} {total} {flags} {alpha} {value} - {result}"
+                                )?,
+                            }
+                        }
                     }
                 }
             }
