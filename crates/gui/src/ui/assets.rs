@@ -21,7 +21,7 @@ macro_rules! embedded_assets {
 
 embedded_assets! {
     icons: [
-        "play.svg", "calculator.svg", "lightbulb.svg", "menu.svg", "bot.svg",
+        "play.svg", "calculator.svg", "lightbulb.svg", "settings.svg", "bot.svg",
         "user.svg", "clock.svg", "timer.svg", "stop-circle.svg", "arrow-left.svg",
         "loader-circle.svg", "chevron-left.svg", "chevron-right.svg",
         "chevron-first.svg", "chevron-last.svg", "copy.svg", "chart.svg",

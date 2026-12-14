@@ -12,7 +12,7 @@ Desktop application for playing and analyzing Reversi (Othello). It is a single 
 - Endgame solver with selectable selectivity and best-move or all-moves output. It has its own history, and leaving it restores the game.
 - English and Japanese UI.
 
-Below a window width of 1024 px the sidebar moves under the board. The divider positions between the board, sidebar and analysis panel are saved.
+In compact windows, the move history sits beside the board when there is enough horizontal space. In narrower or taller windows, the scores and move controls sit below the board. Opening AI Analysis temporarily hides the move list if space is limited. The desktop layout saves the divider positions between the board, sidebar and analysis panel.
 
 ## Prerequisites
 

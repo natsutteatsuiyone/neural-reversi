@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 use reversi_core::level::MAX_LEVEL;
 
 use super::widgets::focusable;
-use super::{ACCENT, Action, MONO_FONT, ReversiApp, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, ReversiApp, SECONDARY, Ui, color};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SliderKind {
@@ -57,7 +57,7 @@ impl SliderKind {
             Self::AnalysisLevel => {
                 app.modal.is_none()
                     && app.analysis_view.level_menu
-                    && app.analysis_open()
+                    && app.settings.analysis_open
                     && app.session.activity() != Some(crate::session::Activity::Analysis)
             }
         }
@@ -133,7 +133,7 @@ pub(super) fn render_level_slider(ui: Ui, kind: SliderKind) -> View {
         .pb_1()
         .child(
             text(move || ui.read(|app| format!("Lv.{}", kind.value(app))))
-                .font_family(MONO_FONT)
+                .font_family(super::MONO_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(ACCENT)),
         )
@@ -192,7 +192,12 @@ pub(super) fn render_slider(ui: Ui, kind: SliderKind) -> impl IntoElement {
                         .justify_center()
                         .cursor_pointer()
                 })
-                .indicator_style(|s| s.w_full().h(px(4.)).rounded_full().bg(rgba(0xffffff0a)))
+                .indicator_style(|s| {
+                    s.w_full()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(color(super::theme::BORDER))
+                })
                 .range_style(|s| s.h_full().rounded_full().bg(color(ACCENT)))
                 .thumb_style(move |s| {
                     s.size(px(12.))
@@ -201,11 +206,11 @@ pub(super) fn render_slider(ui: Ui, kind: SliderKind) -> impl IntoElement {
                         .border_1()
                         .border_color(color(ACCENT))
                         .bg(color(0xffffff))
-                        .group_hover(|s| s.ring(px(3.)).ring_color(rgba(0x43a57580)))
-                        .group_active(|s| s.ring(px(3.)).ring_color(rgba(0x43a57580)))
+                        .group_hover(|s| s.ring(px(3.)).ring_color(color(ACCENT).opacity(0.5)))
+                        .group_active(|s| s.ring(px(3.)).ring_color(color(ACCENT).opacity(0.5)))
                         .style_when(
                             move || ui.is_focus_visible(kind.id()),
-                            |s| s.ring(px(3.)).ring_color(rgba(0x43a57580)),
+                            |s| s.ring(px(3.)).ring_color(color(ACCENT).opacity(0.5)),
                         )
                 }),
         )

@@ -6,28 +6,29 @@ use reversi_core::square::Square;
 use super::analysis::activity_icon;
 use super::assets::icon;
 use super::format::{ScorePrecision, display_score, whole_score};
+use super::theme;
 use super::widgets::{control, flat_stone, focusable};
-use super::{ACCENT, Action, BACKGROUND, BLUE, MONO_FONT, PANEL, RED, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, BACKGROUND, BLUE, PANEL, RED, SECONDARY, Ui, color, rgba};
 use crate::session::Activity;
 
 pub(super) fn render_solver(ui: Ui) -> impl IntoElement {
     let searching =
         computed(move || ui.read(|app| app.session.activity() == Some(Activity::Solver)));
     view().flex_col().w_full().h_full().min_h_0().bg(color(PANEL)).text_size(px(12.)).line_height(nsh_core::LineHeight::Multiple(1.4285714))
-        .child(view().flex_row().items_center().gap_3().px_4().py(px(10.)).border_b_1().border_color(rgba(0xffffff1a))
+        .child(view().flex_row().items_center().gap_3().px_4().py(px(10.)).border_b_1().border_color(color(theme::DIVIDER))
             .child(activity_icon(ui,Activity::Solver))
             .child(text(move||tr!("solver")).font_weight(FontWeight::MEDIUM))
             .child(when(move||searching.get(),move||text(move||ui.read(|app| {
                 let seconds=app.session.search_elapsed().unwrap_or_default().as_secs();
                 format!("{} {}:{:02}",tr!("solving"),seconds/60,seconds%60)
-            })).rounded_full().px_2().py(px(2.)).text_size(px(12.)).line_height(nsh_core::LineHeight::Multiple(1.5)).text_color(color(BLUE)).bg(rgba(0x7ba0c833))))
+            })).rounded_full().px_2().py(px(2.)).text_size(px(12.)).line_height(nsh_core::LineHeight::Multiple(1.5)).text_color(color(BLUE)).bg(color(BLUE).opacity(0.16))))
             .child(when(move||ui.read(|app|app.session.is_solver_stopped()),||text(move||tr!("solver_stopped")).text_size(px(12.))))
             .child(view().flex_1())
             .child(control(ui,"solver-exit","x.svg",move||tr!("exit_solver"),Action::ExitSolver,move||ui.read(|app|!app.session.is_initializing()))))
-        .child(view().flex_col().gap_3().px_4().py_3().border_b_1().border_color(rgba(0xffffff1a))
+        .child(view().flex_col().gap_3().px_4().py_3().border_b_1().border_color(color(theme::DIVIDER))
             .child(view().flex_row().items_center().gap_2()
                 .child(control(ui,"solver-back","arrow-left.svg",move||tr!("undo"),Action::Previous,
-                    move||ui.read(|app|!app.session.is_initializing()&&app.session.game().cursor>0)).border_1().border_color(rgba(0xffffff0f)).bg(color(BACKGROUND)))
+                    move||ui.read(|app|!app.session.is_initializing()&&app.session.game().cursor>0)).border_1().border_color(color(theme::BORDER)).bg(color(BACKGROUND)))
                 .child(view().flex_1())
                 .child(when(move||searching.get()||ui.read(|app|app.session.is_solver_stopped()),move||
                     pause_button(ui,searching))))
@@ -72,7 +73,7 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             })
         })
     });
-    nsh_base::button()
+    let button = nsh_base::button()
         .element_ref(&focus)
         .cursor_pointer()
         .accessibility_label(move || {
@@ -91,11 +92,11 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
         .gap_3()
         .px_3()
         .py_2()
-        .rounded(px(8.))
+        .rounded(theme::ITEM_RADIUS)
         .text_size(px(15.))
         .bg(move || {
             if best.get() {
-                rgba(0x43a5751a)
+                theme::selected_bg()
             } else {
                 rgba(0)
             }
@@ -104,7 +105,7 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             move || ui.is_focus_visible(&focus_id),
             |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
         )
-        .hover(|s| s.bg(rgba(0xffffff0d)))
+        .hover(|s| s.bg(theme::hover_bg()))
         .on_press(move || {
             ui.focus(&format!("candidate-{index}"));
             ui.action(Action::Cell(square));
@@ -113,13 +114,13 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             text(square.to_string())
                 .w_12()
                 .flex_shrink_0()
-                .font_family(MONO_FONT)
+                .font_family(super::MONO_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || {
                     if best.get() {
                         color(ACCENT)
                     } else {
-                        rgba(0xffffffeb)
+                        color(theme::TEXT)
                     }
                 }),
         )
@@ -137,13 +138,13 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             })
             .w(px(56.))
             .flex_shrink_0()
-            .font_family(MONO_FONT)
+            .font_family(super::MONO_FONT)
             .text_right()
             .text_color(move || {
                 if best.get() {
                     color(ACCENT)
                 } else {
-                    rgba(0xffffff99)
+                    color(SECONDARY)
                 }
             }),
         )
@@ -172,11 +173,11 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
                         .iter()
                         .find(|p| p.square == Some(square))
                         .map_or_else(String::new, |p| {
-                            let end =
-                                p.pv.match_indices(' ')
-                                    .nth(7)
-                                    .map_or(p.pv.len(), |(offset, _)| offset);
-                            p.pv[..end].to_owned()
+                            p.pv.iter()
+                                .take(8)
+                                .map(crate::engine::format_pv_step)
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         })
                 })
             })
@@ -185,9 +186,21 @@ fn candidate_row(ui: Ui, square: Square) -> impl IntoElement {
             .truncate()
             .text_size(px(13.))
             .line_height(nsh_core::LineHeight::Multiple(1.5))
-            .font_family(MONO_FONT)
+            .font_family(super::MONO_FONT)
             .text_color(color(SECONDARY)),
-        )
+        );
+    view()
+        .on_mouse_enter(move |_: &MouseEvent| {
+            ui.update(|app| app.solver_hover = Some(square));
+        })
+        .on_mouse_leave(move |_: &MouseEvent| {
+            ui.update(|app| {
+                if app.solver_hover == Some(square) {
+                    app.solver_hover = None;
+                }
+            });
+        })
+        .child(button)
 }
 
 fn solver_settings(app: &super::ReversiApp, draft: bool) -> &crate::settings::Settings {
@@ -256,7 +269,7 @@ pub(super) fn solver_options(ui: Ui, draft: bool) -> impl IntoElement {
                                     .gap(px(6.))
                                     .text_size(px(12.))
                                     .line_height(nsh_core::LineHeight::Multiple(1.4285714))
-                                    .text_color(rgba(0xffffffeb))
+                                    .text_color(color(theme::TEXT))
                                     .child(radio_dot(selected))
                                     .child(text(format!("{}%", selectivity.probability())))
                             },
@@ -314,7 +327,7 @@ pub(super) fn solver_options(ui: Ui, draft: bool) -> impl IntoElement {
                                 .gap(px(6.))
                                 .text_size(px(12.))
                                 .line_height(nsh_core::LineHeight::Multiple(1.4285714))
-                                .text_color(rgba(0xffffffeb))
+                                .text_color(color(theme::TEXT))
                                 .child(radio_dot(selected))
                                 .child(text(move || {
                                     if multi {
@@ -338,10 +351,16 @@ fn radio_dot(selected: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
             if selected() {
                 color(ACCENT)
             } else {
-                rgba(0xffffff33)
+                color(theme::BORDER)
             }
         })
-        .bg(move || if selected() { color(ACCENT) } else { rgba(0) })
+        .bg(move || {
+            if selected() {
+                color(theme::PRIMARY)
+            } else {
+                rgba(0)
+            }
+        })
         .items_center()
         .justify_center()
         .child(when(selected, || {
@@ -372,18 +391,18 @@ fn pause_button(ui: Ui, searching: Memo<bool>) -> impl IntoElement {
         .items_center()
         .justify_center()
         .gap_1()
-        .rounded(px(8.))
+        .rounded(theme::CONTROL_RADIUS)
         .border_1()
         .border_color(move || {
             if searching.get() {
                 rgba(0)
             } else {
-                rgba(0xffffff0f)
+                color(theme::BORDER)
             }
         })
         .bg(move || {
             if searching.get() {
-                rgba(0xc45c5c33)
+                color(RED).opacity(0.16)
             } else {
                 color(BACKGROUND)
             }
@@ -394,7 +413,7 @@ fn pause_button(ui: Ui, searching: Memo<bool>) -> impl IntoElement {
             if searching.get() {
                 color(RED)
             } else {
-                rgba(0xffffff99)
+                color(SECONDARY)
             }
         })
         .style_when(
@@ -404,9 +423,9 @@ fn pause_button(ui: Ui, searching: Memo<bool>) -> impl IntoElement {
         .hover(move |s| {
             s.bg(move || {
                 if searching.get() {
-                    rgba(0xc45c5c4d)
+                    color(RED).opacity(0.24)
                 } else {
-                    rgba(0xffffff1a)
+                    theme::hover_bg()
                 }
             })
         })

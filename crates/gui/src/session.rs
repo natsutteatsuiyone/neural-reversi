@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use reversi_core::{
     analysis::GameAnalysisProgress, player_color::PlayerColor, probcut::Selectivity, score::Score,
-    square::Square,
+    search::result::PvStep, square::Square,
 };
 
 use crate::engine::{Engine, EngineError, EventKind, Progress, Request};
@@ -113,6 +113,7 @@ pub struct Session {
     started: Option<Instant>,
     displayed_second: Option<u64>,
     automatic_after: Option<Instant>,
+    log_root: Position,
     log: Vec<Progress>,
     analyses: HashMap<usize, GameAnalysisProgress>,
     search_error: Option<SessionError>,
@@ -136,6 +137,7 @@ impl Session {
             started: None,
             displayed_second: None,
             automatic_after: None,
+            log_root: Position::initial(),
             log: Vec::new(),
             analyses: HashMap::new(),
             search_error: None,
@@ -210,6 +212,28 @@ impl Session {
 
     pub fn log(&self) -> &[Progress] {
         &self.log
+    }
+
+    /// The move searched, independent of the history cursor. Passes leave the empty count unchanged.
+    pub fn log_move_number(&self) -> Option<u32> {
+        (!self.log.is_empty())
+            .then(|| self.game.initial.board.empty_count() - self.log_root.board.empty_count() + 1)
+    }
+
+    /// The AI may already have played, or the user may be browsing earlier moves.
+    pub fn preview_line(&self, row: usize, ply: usize) -> Option<(Position, Square)> {
+        let line = &self.log.iter().rev().nth(row)?.pv;
+        let PvStep::Move(last) = *line.get(ply)? else {
+            return None;
+        };
+        let mut preview = Game::new(self.log_root);
+        // Game::play already inserts forced passes.
+        for &step in &line[..=ply] {
+            if let PvStep::Move(square) = step {
+                preview.play(square, None, None).ok()?;
+            }
+        }
+        Some((preview.position(), last))
     }
 
     pub fn analyses(&self) -> &HashMap<usize, GameAnalysisProgress> {
@@ -625,6 +649,7 @@ impl Session {
             self.mode.candidates_mut().clear();
         }
         if activity == Activity::Move {
+            self.log_root = self.game.position();
             self.log.clear();
         }
     }
@@ -836,7 +861,7 @@ mod tests {
                 selectivity,
                 nodes: 123,
                 nps: 456.0,
-                pv: square.to_string(),
+                pv: vec![PvStep::Move(square)],
                 is_endgame: true,
             };
             session
@@ -1259,7 +1284,7 @@ mod tests {
             selectivity: Selectivity::None,
             nodes: 100,
             nps: 1000.0,
-            pv: "d3".into(),
+            pv: vec![PvStep::Move(Square::D3), PvStep::Move(Square::C3)],
             is_endgame: false,
         };
         session
@@ -1268,5 +1293,34 @@ mod tests {
         session.tick(&settings, Instant::now());
         assert!(session.candidates().is_empty());
         assert_eq!(session.log(), &[progress]);
+        assert_eq!(session.log_move_number(), Some(1));
+        assert_eq!(
+            session.preview_line(0, 1),
+            Some((Position::from_transcript("d3c3").unwrap(), Square::C3))
+        );
+        assert_eq!(session.preview_line(0, 2), None);
+        assert_eq!(session.preview_line(1, 0), None);
+
+        session.log_root = Position::from_board_string(
+            "XO------\n--------\n--------\n--------\n--------\n--------\n--------\nXO------",
+            PlayerColor::Black,
+        )
+        .unwrap();
+        assert_eq!(session.preview_line(0, 0), None);
+        session.log[0].pv = vec![
+            PvStep::Move(Square::C1),
+            PvStep::Pass,
+            PvStep::Move(Square::C8),
+        ];
+        assert_eq!(session.preview_line(0, 1), None);
+        assert_eq!(session.preview_line(0, 2).unwrap().0.scores(), (6, 0));
+        assert!(session.game().history.is_empty());
+
+        session.game = Game::new(session.log_root);
+        session.game.play(Square::C1, None, None).unwrap();
+        assert_eq!(session.game.cursor, 2); // C1 and a forced pass
+        session.log_root = session.game.position();
+        session.game.navigate(0);
+        assert_eq!(session.log_move_number(), Some(2));
     }
 }

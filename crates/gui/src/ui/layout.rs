@@ -4,9 +4,8 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::prelude::*;
 
 use super::assets::icon;
-use super::{
-    BACKGROUND, PANEL, PanelDrag, SANS_FONT, SECONDARY, Ui, color, current_viewport, rgba,
-};
+use super::theme;
+use super::{BACKGROUND, PANEL, PanelDrag, SECONDARY, Ui, color, current_viewport, rgba};
 use super::{analysis, board, dialogs, header, notification, sidebar, solver};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,13 +19,14 @@ struct LayoutInputs {
 #[derive(Clone, Copy, PartialEq)]
 struct Geometry {
     desktop: bool,
+    stacked: bool,
     solver: bool,
     board_side: f32,
     top_height: f32,
     analysis_height: f32,
     sidebar_width: f32,
     sidebar_height: f32,
-    padding: f32,
+    board_stage_height: f32,
 }
 
 const HEADER_HEIGHT: f32 = 48.;
@@ -39,50 +39,59 @@ fn compute_geometry(viewport: Size<Points>, inputs: LayoutInputs) -> Geometry {
     let solver = inputs.solver;
     let body_height =
         (height - HEADER_HEIGHT - if solver { 0. } else { ANALYSIS_BAR_HEIGHT }).max(0.);
-    let analysis_height = if inputs.analysis_open && !solver {
-        if desktop {
-            ((body_height - 1.).max(0.) * inputs.bottom_panel_size / 100.).max(260.)
-        } else {
-            280.
-        }
+    // Choose the arrangement before opening analysis so the board stays on the same side.
+    let stacked = !desktop && (solver || width < 640. || width < body_height);
+    let sidebar_width = if desktop {
+        (width - 1.) * inputs.right_panel_size / 100.
+    } else {
+        (width * 0.28).clamp(228., 272.)
+    };
+    let analysis_height = if !inputs.analysis_open || solver {
+        0.
+    } else if desktop {
+        ((body_height - 1.).max(0.) * inputs.bottom_panel_size / 100.).max(260.)
+    } else {
+        (body_height / 3.).clamp(176., 260.)
+    };
+    let padding = if desktop { 48. } else { 12. };
+    let separator = if desktop && analysis_height > 0. {
+        1.
     } else {
         0.
     };
-    let sidebar_width = (width - 1.) * inputs.right_panel_size / 100.;
-    let sidebar_height = if width >= 640. { 320. } else { 288. };
-    let padding = if desktop {
-        48.
-    } else if width >= 640. {
-        32.
+    let mut top_height = body_height - analysis_height - separator;
+    let (board_side, board_stage_height) = if stacked {
+        let panel = if solver {
+            252.
+        } else if analysis_height > 0. {
+            104.
+        } else {
+            204.
+        };
+        let side = (width.min(top_height - panel) - padding).max(0.);
+        (side, side + padding)
     } else {
-        24.
-    };
-    let available_width = if desktop {
-        width - sidebar_width - padding - 1.
-    } else {
-        width - padding
-    };
-    let available_height = if desktop {
-        body_height - analysis_height - if analysis_height > 0. { 1. } else { 0. } - padding
-    } else {
-        body_height - sidebar_height - padding
-    };
-    let board_side = available_width.min(available_height).max(304.);
-    let top_height = if desktop {
-        (body_height - analysis_height - if analysis_height > 0. { 1. } else { 0. })
-            .max(board_side + padding)
-    } else {
-        board_side + padding + sidebar_height
+        let stage_width = width - sidebar_width - 1.;
+        top_height = top_height.max(304. + padding);
+        (
+            (stage_width.min(top_height) - padding).max(304.),
+            top_height,
+        )
     };
     Geometry {
         desktop,
+        stacked,
         solver,
         board_side,
+        board_stage_height,
         top_height,
         analysis_height,
         sidebar_width,
-        sidebar_height,
-        padding,
+        sidebar_height: if stacked {
+            top_height - board_stage_height
+        } else {
+            top_height
+        },
     }
 }
 
@@ -93,7 +102,7 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
     let inputs = computed(move || {
         ui.read(|app| LayoutInputs {
             solver: app.session.is_solving(),
-            analysis_open: app.analysis_open(),
+            analysis_open: app.settings.analysis_open,
             right_panel_size: app.settings.right_panel_size,
             bottom_panel_size: app.settings.bottom_panel_size,
         })
@@ -105,23 +114,10 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
     let top_height = computed(move || geometry.get().top_height);
     let analysis_height = computed(move || geometry.get().analysis_height);
     let analysis_visible = computed(move || analysis_height.get() > 0.);
-    let board_stage_height = computed(move || {
-        let g = geometry.get();
-        if g.desktop {
-            g.top_height
-        } else {
-            g.board_side + g.padding
-        }
-    });
+    let stacked = computed(move || geometry.get().stacked);
+    let board_stage_height = computed(move || geometry.get().board_stage_height);
     let sidebar_w = computed(move || geometry.get().sidebar_width);
-    let sidebar_h = computed(move || {
-        let g = geometry.get();
-        if g.desktop {
-            g.top_height
-        } else {
-            g.sidebar_height
-        }
-    });
+    let sidebar_h = computed(move || geometry.get().sidebar_height);
     view()
         .relative()
         .flex_1()
@@ -130,10 +126,10 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
         .overflow_hidden()
         .on_touch(move |_: &nsh_core::TouchEvent| ui.keyboard_focus.set(false))
         .on_mouse_move(move |event: &MouseEvent| ui.mouse_position.set(event.page_position))
-        .font_family(SANS_FONT)
+        .font_family(super::SANS_FONT)
         .text_size(px(13.))
         .line_height(nsh_core::LineHeight::Multiple(1.5))
-        .text_color(rgba(0xffffffeb))
+        .text_color(color(theme::TEXT))
         .bg(color(BACKGROUND))
         .child(
             when(
@@ -153,12 +149,12 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
                                             .h(move || px(top_height.get()))
                                             .flex_shrink_0()
                                             .flex_row()
-                                            .style_when(move || !desktop.get(), |s| s.flex_col())
+                                            .style_when(stacked, |s| s.flex_col())
                                             .child(
                                                 view()
                                                     .flex_1()
                                                     .basis(move || {
-                                                        if desktop.get() {
+                                                        if !stacked.get() {
                                                             px(0.).into()
                                                         } else {
                                                             Length::Auto
@@ -167,23 +163,24 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
                                                     .min_w_0()
                                                     .items_center()
                                                     .justify_center()
-                                                    .style_when(
-                                                        move || !desktop.get(),
-                                                        |s| s.flex_none(),
-                                                    )
+                                                    .style_when(stacked, |s| s.flex_none())
                                                     .h(move || px(board_stage_height.get()))
                                                     .child(board::render_board(ui, board_side)),
                                             )
                                             .child(when(desktop, move || {
                                                 splitter(ui, PanelDrag::Right)
                                             }))
+                                            .child(when(
+                                                move || !desktop.get() && !stacked.get(),
+                                                || view().w(px(1.)).bg(color(theme::DIVIDER)),
+                                            ))
                                             .child(
                                                 view()
                                                     .flex_shrink_0()
                                                     .min_h_0()
                                                     .overflow_hidden()
                                                     .w(move || -> Length {
-                                                        if desktop.get() {
+                                                        if !stacked.get() {
                                                             px(sidebar_w.get()).into()
                                                         } else {
                                                             relative(1.).into()
@@ -195,7 +192,9 @@ pub(super) fn render(ui: Ui) -> impl IntoElement {
                                                             solver::render_solver(ui)
                                                         })
                                                         .otherwise(move || {
-                                                            sidebar::render_sidebar(ui)
+                                                            sidebar::render_sidebar(
+                                                                ui, stacked, sidebar_h,
+                                                            )
                                                         }),
                                                     ),
                                             ),
@@ -235,9 +234,9 @@ fn initialization(ui: Ui) -> impl IntoElement {
                     view()
                         .max_w(px(448.))
                         .p_6()
-                        .rounded(px(14.))
+                        .rounded(theme::DIALOG_RADIUS)
                         .border_1()
-                        .border_color(rgba(0xffffff1a))
+                        .border_color(color(theme::DIVIDER))
                         .bg(color(PANEL))
                         .gap_2()
                         .child(
@@ -279,14 +278,28 @@ fn initialization(ui: Ui) -> impl IntoElement {
 
 fn splitter(ui: Ui, axis: PanelDrag) -> View {
     let horizontal = axis == PanelDrag::Bottom;
-    let pressed = move |event: &ResponderEvent| {
-        resize(ui, axis, event.page);
+    let hovered = signal(false);
+    let dragging = signal(false);
+    let finish = move |_: &ResponderEvent| {
+        dragging.set(false);
+        ui.update(super::ReversiApp::save);
     };
     view()
+        .test_id(if horizontal {
+            "bottom-splitter"
+        } else {
+            "right-splitter"
+        })
         .relative()
         .z_index(1)
         .flex_shrink_0()
-        .bg(rgba(0xffffff1a))
+        .bg(move || {
+            color(if dragging.get() {
+                theme::ACCENT
+            } else {
+                theme::DIVIDER
+            })
+        })
         .w(move || -> Length {
             if horizontal {
                 relative(1.).into()
@@ -303,6 +316,7 @@ fn splitter(ui: Ui, axis: PanelDrag) -> View {
         })
         .child(
             view()
+                .test_id("resize-handle")
                 .absolute()
                 .left(px(if horizontal { 0. } else { -4. }))
                 .right(px(if horizontal { 0. } else { -4. }))
@@ -313,18 +327,26 @@ fn splitter(ui: Ui, axis: PanelDrag) -> View {
                 } else {
                     Cursor::ColResize
                 })
+                .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
                 .claim_touches(TouchClaim::on_start())
-                .on_responder_grant(pressed)
-                .on_responder_move(pressed)
-                .on_responder_release(move |_: &ResponderEvent| ui.update(super::ReversiApp::save))
-                .on_responder_terminate(move |_: &ResponderEvent| {
-                    ui.update(super::ReversiApp::save)
-                }),
+                .on_responder_grant(move |event: &ResponderEvent| {
+                    dragging.set(true);
+                    resize(ui, axis, event.page);
+                })
+                .on_responder_move(move |event: &ResponderEvent| resize(ui, axis, event.page))
+                .on_responder_release(finish)
+                .on_responder_terminate(finish),
         )
         .child(when(
-            move || ui.read(|app| app.modal.is_none()),
+            move || (hovered.get() || dragging.get()) && ui.read(|app| app.modal.is_none()),
             move || {
                 view()
+                    .test_id(if horizontal {
+                        "bottom-grip"
+                    } else {
+                        "right-grip"
+                    })
                     .absolute()
                     .pointer_events(PointerEvents::None)
                     .left(relative(0.5))
@@ -333,7 +355,7 @@ fn splitter(ui: Ui, axis: PanelDrag) -> View {
                     .h(px(if horizontal { 12. } else { 20. }))
                     .ml(px(if horizontal { -10. } else { -6. }))
                     .mt(px(if horizontal { -6. } else { -10. }))
-                    .rounded(px(6.))
+                    .rounded(theme::ITEM_RADIUS)
                     .border_1()
                     .border_color(rgba(0xffffff26))
                     .bg(rgba(0xffffff33))

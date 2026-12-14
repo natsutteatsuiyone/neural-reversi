@@ -89,7 +89,7 @@ pub struct Progress {
     pub selectivity: Selectivity,
     pub nodes: u64,
     pub nps: f64,
-    pub pv: String,
+    pub pv: Vec<PvStep>,
     pub is_endgame: bool,
 }
 
@@ -385,12 +385,16 @@ fn execute(
     Ok((id, EventKind::Finished(outcome(&result, start))))
 }
 
+pub fn format_pv_step(step: &PvStep) -> String {
+    match step {
+        PvStep::Move(sq) => sq.to_string(),
+        PvStep::Pass => "pass".to_string(),
+    }
+}
+
 pub fn format_pv(board: &Board, squares: &[Square]) -> String {
     replay_pv(board, PlayerColor::Black, squares)
-        .map(|(_, step)| match step {
-            PvStep::Move(sq) => sq.to_string(),
-            PvStep::Pass => "pass".to_string(),
-        })
+        .map(|(_, step)| format_pv_step(&step))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -409,7 +413,9 @@ fn progress_payload(board: &Board, progress: SearchProgress, elapsed: Duration) 
         } else {
             0.
         },
-        pv: format_pv(board, &progress.pv_line),
+        pv: replay_pv(board, PlayerColor::Black, &progress.pv_line)
+            .map(|(_, step)| step)
+            .collect(),
         is_endgame: progress.is_endgame,
     }
 }

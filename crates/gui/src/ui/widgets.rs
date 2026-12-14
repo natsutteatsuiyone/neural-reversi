@@ -4,7 +4,7 @@ use nsh_base::{ButtonElement, OpenChangeReason, TooltipEvent, button, tooltip};
 use nsh_core::prelude::*;
 
 use super::assets::{self, icon};
-use super::theme::layout_px;
+use super::theme::{self, layout_px};
 use super::{ACCENT, Action, FocusEntry, RED, SECONDARY, Ui, color, rgba};
 
 pub(super) fn single_line_text(value: impl IntoReactive<SharedString>, line_height: f32) -> Text {
@@ -67,6 +67,8 @@ pub(super) fn control(
             Action::Solver => tr!("solver"),
             Action::Settings => tr!("settings"),
             Action::Copy => tr!("copy_transcript"),
+            Action::PreviousMistake => tr!("previous_mistake"),
+            Action::NextMistake => tr!("next_mistake"),
             Action::Previous => tr!("previous_move"),
             Action::Next => tr!("next_move"),
             Action::Latest => tr!("return_latest"),
@@ -91,13 +93,26 @@ pub(super) fn control(
     );
     let id = id.to_owned();
     let press_id = id.clone();
-    let primary = matches!(action, Action::NewGame | Action::Start);
+    let new_game = matches!(action, Action::NewGame);
+    let start = matches!(action, Action::Start);
+    let primary = computed(move || {
+        start
+            || (new_game
+                && ui.read(|app| {
+                    app.session.game().history.is_empty()
+                        || app.session.game().position().game_over()
+                }))
+    });
     let stop = matches!(action, Action::Pause) && name == "stop-circle.svg";
     let resume = matches!(action, Action::Pause) && name == "play.svg";
     button()
         .element_ref(&element)
         .accessibility_label(move || Some(title.get()))
         .disabled(move || !enabled())
+        .style_when(
+            || !reduce_motion(),
+            |s| s.transition_colors().duration(90.).ease_out(),
+        )
         .style_when(move || is_enabled(), |s| s.cursor_pointer())
         .h(px(28.))
         .flex_shrink_0()
@@ -113,42 +128,52 @@ pub(super) fn control(
         .flex_row()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(theme::CONTROL_RADIUS)
         .border_1()
         .border_color(rgba(0x00000000))
+        .style_when(
+            move || new_game && !primary.get(),
+            |s| s.border_color(color(theme::BORDER)),
+        )
         .text_size(px(12.8))
         .line_height(nsh_core::LineHeight::Multiple(1.4285714))
         .font_weight(FontWeight::MEDIUM)
         .text_color(move || {
-            if primary {
+            if primary.get() {
                 color(0xffffff)
             } else {
-                rgba(0xffffff99)
+                color(SECONDARY)
             }
         })
         .bg(move || {
-            if primary {
-                color(ACCENT)
+            if primary.get() {
+                color(theme::PRIMARY)
             } else {
                 rgba(0x00000000)
             }
         })
         .hover(move |s| {
-            s.bg(if primary {
-                color(0x52b885)
-            } else if stop {
-                rgba(0xc45c5c1a)
-            } else if resume {
-                rgba(0x43a5753d)
-            } else {
-                rgba(0xffffff1a)
+            s.bg(move || {
+                if primary.get() {
+                    color(theme::PRIMARY_HOVER)
+                } else if stop {
+                    color(RED).opacity(0.16)
+                } else if resume {
+                    color(ACCENT).opacity(0.22)
+                } else {
+                    theme::hover_bg()
+                }
             })
-            .text_color(if stop {
-                color(RED)
-            } else if resume {
-                color(ACCENT)
-            } else {
-                rgba(0xffffffeb)
+            .text_color(move || {
+                if primary.get() {
+                    color(0xffffff)
+                } else if stop {
+                    color(RED)
+                } else if resume {
+                    color(ACCENT)
+                } else {
+                    color(theme::TEXT)
+                }
             })
         })
         .disabled_style(|s| s.opacity(0.5))
@@ -165,21 +190,21 @@ pub(super) fn control(
                 .size(move || {
                     px(if stop && !ui.read(|app| app.session.is_solving()) {
                         14.
-                    } else if label.get().is_empty() && !primary && !solver_action {
+                    } else if label.get().is_empty() && !primary.get() && !solver_action {
                         16.
                     } else {
                         14.
                     })
                 })
                 .text_color(move || {
-                    if primary {
+                    if primary.get() {
                         color(0xffffff)
                     } else if stop {
                         color(RED)
                     } else if resume {
                         color(ACCENT)
                     } else {
-                        rgba(0xffffff99)
+                        color(SECONDARY)
                     }
                 }),
         )
@@ -245,12 +270,10 @@ fn control_tooltip(ui: Ui, title: Memo<SharedString>) -> impl IntoElement {
                 .child(
                     view()
                         .m(px(12.))
-                        .bg(color(0x0a0a0a))
-                        .text_color(rgba(0xffffffeb))
-                        .border_1()
-                        .border_color(rgba(0xffffff0f))
-                        .shadow_md()
-                        .rounded(px(8.))
+                        .bg(color(theme::POPOVER))
+                        .text_color(color(theme::TEXT))
+                        .shadow(theme::popover_shadow())
+                        .rounded(theme::CONTROL_RADIUS)
                         .py(px(2.))
                         .px_2()
                         .text_size(px(14.))

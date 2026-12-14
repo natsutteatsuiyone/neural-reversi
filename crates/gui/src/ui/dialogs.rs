@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::assets::icon;
 use super::setup::SetupTab;
-use super::theme::stroke_px;
+use super::theme::{self, stroke_px};
 use super::widgets::{control, focusable, single_line_text};
 use super::{ACCENT, Action, BACKGROUND, BLUE, Modal, PANEL, RED, Ui, color, rgba};
 use crate::settings::GameMode;
@@ -59,13 +59,13 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
         .child((modal == Modal::About).then(|| {
             single_line_text(format!("v{}", env!("CARGO_PKG_VERSION")), 19.5)
                 .text_size(px(13.))
-                .text_color(rgba(0xffffff99))
+                .text_color(color(theme::SECONDARY))
         }));
     let mut card = view()
         .relative()
         .flex_shrink_0()
         .overflow_hidden()
-        .rounded(px(14.))
+        .rounded(theme::DIALOG_RADIUS)
         .w(move || {
             let width = super::current_viewport().width.0;
             px(if width < 640. {
@@ -76,15 +76,8 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
         })
         .max_h(move || px((super::current_viewport().height.0 - 32.).max(0.)))
         .bg(color(PANEL))
-        .shadow([BoxShadow {
-            offset_x: px(0.),
-            offset_y: px(0.),
-            blur: px(0.),
-            spread: px(1.),
-            color: rgba(0xffffff17).into(),
-            inset: false,
-        }])
-        .text_color(rgba(0xffffffeb))
+        .shadow(theme::dialog_shadow())
+        .text_color(color(theme::TEXT))
         .text_size(px(12.))
         .line_height(px(DIALOG_LINE_HEIGHT))
         .child(view().px_4().pt_4().flex_shrink_0().child(header))
@@ -119,8 +112,8 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
             .p_4()
             .flex_shrink_0()
             .border_t(|| stroke_px(1.))
-            .border_color(rgba(0xffffff0f))
-            .bg(rgba(0xffffff05))
+            .border_color(color(theme::DIVIDER))
+            .bg(color(PANEL))
             .child(dialog_button(
                 ui,
                 "modal-cancel",
@@ -140,8 +133,9 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
                     Some(Action::Setup),
                     1,
                 )
+                .h_9()
                 .gap_1()
-                .child(icon("chevron-right.svg", 16., 0xffffff)),
+                .child(icon("chevron-right.svg", 16., theme::SECONDARY)),
             );
         } else if modal == Modal::Setup {
             footer = footer.child(
@@ -156,7 +150,7 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
                 .gap_1(),
             );
         }
-        footer = footer.child(dialog_button(
+        let start = dialog_button(
             ui,
             "modal-start",
             move || {
@@ -169,12 +163,23 @@ fn modal_card(ui: Ui, modal: Modal) -> impl IntoElement {
             Some("play.svg"),
             Some(Action::Start),
             2,
-        ));
+        );
+        footer = footer.child(if modal == Modal::NewGame {
+            start.h_9().min_w(px(112.)).text_size(px(13.))
+        } else {
+            start
+        });
         card = card.child(footer);
     }
     dialog()
         .label(move || modal_title(modal))
-        .animation(ModalAnimation::None)
+        .animation(|| {
+            if reduce_motion() {
+                ModalAnimation::None
+            } else {
+                ModalAnimation::Fade
+            }
+        })
         .on_cancel(move || ui.action(Action::Close))
         .child(
             view()
@@ -228,6 +233,10 @@ pub(super) fn dialog_tab(
         .accessibility_label(move || Some(label.get()))
         .selected(selected)
         .cursor_pointer()
+        .style_when(
+            || !reduce_motion(),
+            |s| s.transition_colors().duration(90.).ease_out(),
+        )
         .group()
         .on_press(move || {
             ui.focus(id);
@@ -244,17 +253,17 @@ pub(super) fn dialog_tab(
         .justify_center()
         .gap_2()
         .px(px(6.))
-        .rounded(px(8.))
+        .rounded(theme::ITEM_RADIUS)
         .border_1()
         .border_color(rgba(0))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .line_height(px(DIALOG_LINE_HEIGHT))
         .text_color(move || {
-            rgba(if selected.get() {
-                0xffffffeb
+            color(if selected.get() {
+                theme::TEXT
             } else {
-                0xffffff8d
+                theme::SECONDARY
             })
         })
         .bg(move || {
@@ -264,7 +273,7 @@ pub(super) fn dialog_tab(
                 rgba(0)
             }
         })
-        .hover(|s| s.text_color(rgba(0xffffffeb)))
+        .hover(|s| s.text_color(color(theme::TEXT)))
         .style_when(
             move || ui.is_focus_visible(id),
             |s| {
@@ -276,13 +285,13 @@ pub(super) fn dialog_tab(
         .child(image.map(move |name| {
             icon(name, 16., 0xffffff)
                 .text_color(move || {
-                    rgba(if selected.get() {
-                        0xffffffeb
+                    color(if selected.get() {
+                        ACCENT
                     } else {
-                        0xffffff8d
+                        theme::SECONDARY
                     })
                 })
-                .group_hover(|s| s.text_color(rgba(0xffffffeb)))
+                .group_hover(|s| s.text_color(color(theme::TEXT)))
         }))
         .child(single_line_text(label, DIALOG_LINE_HEIGHT))
 }
@@ -315,10 +324,20 @@ pub(super) fn dialog_button(
         }
     };
     let reference = focusable(ui, id, move || enabled.get(), activate);
+    let foreground = if variant == 2 {
+        0xffffff
+    } else {
+        theme::SECONDARY
+    };
+    let hovered = if variant == 2 { 0xffffff } else { theme::TEXT };
     button()
         .element_ref(&reference)
         .accessibility_label(move || Some(label.get()))
         .disabled(move || !enabled.get())
+        .style_when(
+            || !reduce_motion(),
+            |s| s.transition_colors().duration(90.).ease_out(),
+        )
         .style_when(move || enabled.get(), |s| s.cursor_pointer())
         .group()
         .on_press(activate)
@@ -328,10 +347,10 @@ pub(super) fn dialog_button(
         .items_center()
         .justify_center()
         .gap_2()
-        .rounded(px(10.))
+        .rounded(theme::CONTROL_RADIUS)
         .border_1()
         .border_color(if variant == 1 {
-            rgba(0xffffff33)
+            color(theme::BORDER)
         } else {
             rgba(0)
         })
@@ -339,9 +358,9 @@ pub(super) fn dialog_button(
         .line_height(px(DIALOG_LINE_HEIGHT))
         .font_weight(FontWeight::MEDIUM)
         .flex_shrink_0()
-        .text_color(rgba(if variant == 2 { 0xffffffff } else { 0xffffff99 }))
+        .text_color(color(foreground))
         .bg(if variant == 2 {
-            color(ACCENT)
+            color(theme::PRIMARY)
         } else if variant == 1 {
             color(BACKGROUND)
         } else {
@@ -349,18 +368,12 @@ pub(super) fn dialog_button(
         })
         .opacity(move || if enabled.get() { 1_f32 } else { 0.5_f32 })
         .hover(move |s| {
-            let s = s
-                .bg(if variant == 2 {
-                    color(0x52b885)
-                } else {
-                    rgba(0xffffff1a)
-                })
-                .text_color(rgba(if variant == 2 { 0xffffffff } else { 0xffffffeb }));
-            if variant == 0 {
-                s.shadow(dialog_small_shadow())
+            s.bg(if variant == 2 {
+                color(theme::PRIMARY_HOVER)
             } else {
-                s
-            }
+                theme::hover_bg()
+            })
+            .text_color(color(hovered))
         })
         .style_when(
             move || ui.is_focus_visible(id),
@@ -371,11 +384,7 @@ pub(super) fn dialog_button(
             },
         )
         .child(image.map(move |name| {
-            icon(name, 16., 0xffffff)
-                .text_color(rgba(if variant == 2 { 0xffffffff } else { 0xffffff99 }))
-                .group_hover(move |s| {
-                    s.text_color(rgba(if variant == 2 { 0xffffffff } else { 0xffffffeb }))
-                })
+            icon(name, 16., foreground).group_hover(move |s| s.text_color(color(hovered)))
         }))
         .child(text(label))
 }
@@ -389,15 +398,15 @@ pub(super) fn dialog_tabs() -> TabsElement {
         .p_1()
         .flex_row()
         .items_center()
-        .rounded(px(10.))
-        .bg(rgba(0xffffff0a))
+        .rounded(theme::CARD_RADIUS)
+        .bg(color(theme::SURFACE))
 }
 
 pub(super) fn dialog_label(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     single_line_text(label, DIALOG_LINE_HEIGHT)
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgba(0xffffff99))
+        .text_color(color(theme::SECONDARY))
 }
 
 pub(super) fn dialog_error(error: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -417,7 +426,7 @@ pub(super) fn focused_key(ui: Ui, key: &str, _shift: bool) -> bool {
     };
     let groups: &[&[(&str, Action)]] = &[
         &[
-            ("mode-ai", Action::Mode(GameMode::AiWhite)),
+            ("mode-ai", Action::VsAi),
             ("mode-human", Action::Mode(GameMode::Human)),
         ],
         &[
@@ -466,25 +475,4 @@ pub(super) fn focused_key(ui: Ui, key: &str, _shift: bool) -> bool {
         }
     }
     false
-}
-
-pub(super) fn dialog_small_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            offset_x: px(0.),
-            offset_y: px(1.),
-            blur: px(3.),
-            spread: px(-1.),
-            color: rgba(0x00000080).into(),
-            inset: false,
-        },
-        BoxShadow {
-            offset_x: px(0.),
-            offset_y: px(0.),
-            blur: px(0.),
-            spread: px(1.),
-            color: rgba(0xffffff0a).into(),
-            inset: false,
-        },
-    ]
 }

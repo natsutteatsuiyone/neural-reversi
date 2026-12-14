@@ -7,8 +7,9 @@ use reversi_core::player_color::PlayerColor;
 use reversi_core::square::Square;
 
 use super::dialogs::{dialog_button, dialog_error, dialog_label, dialog_tab, dialog_tabs};
+use super::theme;
 use super::widgets::{flat_stone, focusable, move_board_cursor};
-use super::{ACCENT, Action, MONO_FONT, Modal, PANEL, SECONDARY, Ui, color, rgba};
+use super::{ACCENT, Action, Modal, SECONDARY, Ui, color, rgba};
 use crate::game::{Position, SetupError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +207,6 @@ fn render_setup_controls(ui: Ui) -> View {
                             1,
                         )
                         .h(px(28.))
-                        .rounded(px(8.))
                         .text_size(px(12.8))
                         .line_height(px(12.8 * 20. / 14.)),
                     )
@@ -220,7 +220,6 @@ fn render_setup_controls(ui: Ui) -> View {
                             1,
                         )
                         .h(px(28.))
-                        .rounded(px(8.))
                         .text_size(px(12.8))
                         .line_height(px(12.8 * 20. / 14.)),
                     )
@@ -301,8 +300,8 @@ fn setup_input(ui: Ui, tab: SetupTab) -> View {
                 .h(px(if transcript { 36. } else { 80. }))
                 .px_3()
                 .py(px(4.))
-                .rounded(px(8.))
-                .font_family(MONO_FONT)
+                .rounded(theme::CONTROL_RADIUS)
+                .font_family(super::MONO_FONT)
                 .text_size(move || {
                     px(if transcript && super::current_viewport().width.0 < 768. {
                         13.
@@ -317,10 +316,10 @@ fn setup_input(ui: Ui, tab: SetupTab) -> View {
                         12. * 20. / 14.
                     })
                 })
-                .text_color(rgba(0xffffffeb))
-                .bg(color(PANEL).blend(rgba(0xffffff0d)))
+                .text_color(color(theme::TEXT))
+                .bg(color(theme::SURFACE))
                 .border_1()
-                .border_color(rgba(0xffffff33))
+                .border_color(color(theme::BORDER))
                 .style_when(
                     move || ui.is_focused(id),
                     |s| s.ring(px(1.)).ring_color(color(ACCENT)),
@@ -355,33 +354,31 @@ fn turn_control(ui: Ui, disc: PlayerColor, id: &'static str) -> impl IntoElement
         .gap_2()
         .px_3()
         .py_2()
-        .rounded(px(10.))
+        .rounded(theme::CONTROL_RADIUS)
         .border_1()
         .border_color(move || {
             if selected.get() && !read_only.get() {
                 color(ACCENT)
             } else if read_only.get() && !selected.get() {
-                rgba(0xffffff1a)
+                color(theme::DIVIDER)
             } else {
-                rgba(0xffffff26)
+                color(theme::BORDER)
             }
         })
         .font_weight(FontWeight::MEDIUM)
         .text_color(move || {
-            rgba(if selected.get() {
-                0xffffffeb
-            } else if read_only.get() {
-                0xffffff4d
+            color(if selected.get() {
+                theme::TEXT
             } else {
-                0xffffff99
+                SECONDARY
             })
         })
         .bg(move || {
             if selected.get() {
                 if read_only.get() {
-                    rgba(0xffffff0d)
+                    color(theme::SURFACE)
                 } else {
-                    rgba(0x43a57526)
+                    theme::selected_bg()
                 }
             } else {
                 rgba(0)
@@ -399,14 +396,14 @@ fn turn_control(ui: Ui, disc: PlayerColor, id: &'static str) -> impl IntoElement
                 if selected.get() {
                     color(ACCENT)
                 } else {
-                    rgba(0xffffff40)
+                    color(theme::BORDER_HOVER)
                 }
             })
             .bg(move || {
                 if selected.get() {
-                    rgba(0x43a57526)
+                    theme::selected_bg()
                 } else {
-                    rgba(0xffffff0d)
+                    theme::hover_bg()
                 }
             })
         })
@@ -444,7 +441,7 @@ fn render_setup_board(ui: Ui) -> View {
         .left(px(20.))
         .top(px(16.))
         .size(move || px(side.get()))
-        .rounded(px(8.))
+        .rounded(theme::CARD_RADIUS)
         .border(move || px(border.get()))
         .border_color(color(0x143d2e))
         .bg(color(0x1a4d3a));

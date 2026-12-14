@@ -7,12 +7,12 @@ use super::setup::SetupTab;
 use super::{Action, Modal, ReversiApp, Ui};
 use crate::game::Position;
 use crate::session::Update;
-use crate::settings::Settings;
+use crate::settings::{GameMode, Settings};
 
 enum ScrollUpdate {
     HistoryEnd,
     HistoryAt(usize),
-    LogEnd,
+    LogStart,
 }
 
 impl Ui {
@@ -52,7 +52,7 @@ impl Ui {
         self.changed
             .update(|revision| *revision = revision.wrapping_add(1));
         if let Some(copy) = copy {
-            let write = set_clipboard(copy);
+            let write = set_clipboard_text(copy);
             spawn(async move {
                 let outcome = write.await;
                 self.update(|app| app.finish_copy(outcome));
@@ -76,6 +76,32 @@ impl Ui {
         }
     }
 
+    pub(super) fn reveal_history_cursor(self) {
+        let current = self
+            .app
+            .with(|app| (app.session.game().cursor > 0).then(|| app.session.previous_cursor()));
+        if let Some(index) = current {
+            self.scroll_updates(vec![ScrollUpdate::HistoryAt(index)]);
+        }
+    }
+
+    pub(super) fn reveal_history_move(self, index: usize, alignment: nsh_core::ScrollAlignment) {
+        let id = format!("history-{index}");
+        if let Some(element) = self.focus_registry.with(|registry| {
+            registry
+                .entries
+                .iter()
+                .find(|entry| entry.id == id && entry.scope.is_none())
+                .map(|entry| entry.element)
+        }) {
+            element.reveal(
+                nsh_core::RevealOptions::default()
+                    .vertical(alignment)
+                    .animated(false),
+            );
+        }
+    }
+
     fn scroll_updates(self, updates: Vec<ScrollUpdate>) {
         if updates.is_empty() {
             return;
@@ -86,23 +112,9 @@ impl Ui {
                 match *update {
                     ScrollUpdate::HistoryEnd => history.scroll_to_end(false),
                     ScrollUpdate::HistoryAt(index) => {
-                        if let Some(row) = self.focus_registry.with(|registry| {
-                            registry
-                                .entries
-                                .iter()
-                                .find(|entry| {
-                                    entry.id == format!("history-{index}") && entry.scope.is_none()
-                                })
-                                .cloned()
-                        }) {
-                            row.element.reveal(
-                                nsh_core::RevealOptions::default()
-                                    .vertical(nsh_core::ScrollAlignment::Center)
-                                    .animated(false),
-                            );
-                        }
+                        self.reveal_history_move(index, nsh_core::ScrollAlignment::Center);
                     }
-                    ScrollUpdate::LogEnd => log.scroll_to_end(false),
+                    ScrollUpdate::LogStart => log.scroll_to_offset(px(0.), false),
                 }
             }
         });
@@ -115,6 +127,7 @@ impl ReversiApp {
         for update in self.session.take_updates() {
             match update {
                 Update::Played => {
+                    self.analysis_view.pv_hover = None;
                     self.notification.clear_transient();
                     self.analysis_view.hover = None;
                     self.analysis_view.pointer = None;
@@ -137,11 +150,9 @@ impl ReversiApp {
                 ),
                 Update::Navigated => {
                     self.notification.clear_transient();
-                    effects.push(ScrollUpdate::HistoryAt(
-                        self.session.game().cursor.saturating_sub(1),
-                    ));
+                    effects.push(ScrollUpdate::HistoryAt(self.session.previous_cursor()));
                 }
-                Update::Logged => effects.push(ScrollUpdate::LogEnd),
+                Update::Logged => effects.push(ScrollUpdate::LogStart),
                 Update::NoMove => self
                     .notification
                     .show_error(tr!("engine_no_move").to_string(), String::new()),
@@ -155,6 +166,8 @@ impl ReversiApp {
     }
 
     fn apply_action(&mut self, action: Action) -> Option<String> {
+        self.analysis_view.pv_hover = None;
+        self.solver_hover = None;
         if self.modal.is_some()
             && matches!(
                 action,
@@ -164,6 +177,8 @@ impl ReversiApp {
                     | Action::Hint
                     | Action::Copy
                     | Action::Navigate(_)
+                    | Action::PreviousMistake
+                    | Action::NextMistake
                     | Action::Previous
                     | Action::Next
                     | Action::Latest
@@ -181,6 +196,7 @@ impl ReversiApp {
                 let solver = matches!(action, Action::Solver);
                 self.analysis_view.level_menu = false;
                 self.draft = self.settings.clone();
+                self.last_ai_mode = GameMode::AiWhite;
                 self.setup.reset();
                 if solver {
                     self.setup.set_position(self.session.game().position());
@@ -218,6 +234,7 @@ impl ReversiApp {
                             self.save();
                             self.analysis_view.hover = None;
                             self.analysis_view.pointer = None;
+                            self.analysis_view.pv_hover = None;
                             self.session.new_game(position, &self.settings);
                         }
                     }
@@ -243,7 +260,17 @@ impl ReversiApp {
                 self.license.load(false);
             }
             Action::License(third_party) => self.license.load(third_party),
-            Action::Mode(mode) => self.draft.game_mode = mode,
+            Action::VsAi => {
+                if self.draft.game_mode == GameMode::Human {
+                    self.draft.game_mode = self.last_ai_mode;
+                }
+            }
+            Action::Mode(mode) => {
+                if mode == GameMode::Human && self.draft.game_mode != GameMode::Human {
+                    self.last_ai_mode = self.draft.game_mode;
+                }
+                self.draft.game_mode = mode;
+            }
             Action::Timed(timed) => self.draft.timed = timed,
             Action::Hint => {
                 self.settings.hints = !self.settings.hints;
@@ -258,15 +285,11 @@ impl ReversiApp {
                 self.session.toggle_analysis(&self.settings);
             }
             Action::AnalysisPanel => {
-                if self.compact_layout {
-                    self.compact_analysis_open = !self.compact_analysis_open;
-                } else {
-                    self.settings.analysis_open = !self.settings.analysis_open;
-                    self.save();
-                }
-                if !self.analysis_open() {
+                self.settings.analysis_open = !self.settings.analysis_open;
+                if !self.settings.analysis_open {
                     self.analysis_view.close();
                 }
+                self.save();
             }
             Action::Chart(chart) => {
                 self.analysis_view.chart = chart;
@@ -288,6 +311,11 @@ impl ReversiApp {
                 self.save();
             }
             Action::Navigate(cursor) => self.session.navigate(cursor, &self.settings),
+            Action::PreviousMistake | Action::NextMistake => {
+                if let Some(cursor) = self.mistake_target(matches!(action, Action::NextMistake)) {
+                    self.session.navigate(cursor, &self.settings);
+                }
+            }
             Action::Previous => self
                 .session
                 .navigate(self.session.previous_cursor(), &self.settings),

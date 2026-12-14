@@ -3,9 +3,10 @@ use nsh_core::prelude::*;
 use reversi_core::player_color::PlayerColor;
 use reversi_core::score::Score;
 
-use super::analysis::shadow;
 use super::format::{ScorePrecision, display_score, tenth_score};
-use super::{ACCENT, Action, CHART_FONT, SECONDARY, Ui, color, rgba};
+use super::theme;
+use super::widgets::single_line_text;
+use super::{ACCENT, Action, ReversiApp, SECONDARY, Ui, color, rgba};
 use crate::engine::format_pv;
 use crate::session::Activity;
 
@@ -14,7 +15,38 @@ struct ChartPoint {
     number: usize,
     index: usize,
     score: Option<Score>,
-    loss: f32,
+    marker: Option<u32>,
+}
+
+impl ReversiApp {
+    fn score_perspective(&self) -> PlayerColor {
+        self.settings.ai_color().unwrap_or(PlayerColor::Black)
+    }
+
+    // Search and analysis scores belong to the player who made the move.
+    fn review_score_for(&self, player: PlayerColor, score: Score) -> Score {
+        if player == self.score_perspective() {
+            score
+        } else {
+            -score
+        }
+    }
+
+    pub(super) fn review_score(&self, index: usize) -> Option<Score> {
+        let record = self.session.game().history.get(index)?;
+        let score = self
+            .session
+            .analyses()
+            .get(&index)
+            .map(|a| a.played_score)
+            .or(record.score)?;
+        Some(self.review_score_for(record.player, score))
+    }
+
+    pub(super) fn mistake_color(&self, index: usize) -> Option<u32> {
+        let analysis = self.session.analyses().get(&index)?;
+        loss_color(tenth_score(analysis.score_loss))
+    }
 }
 
 fn scores(ui: Ui) -> Vec<ChartPoint> {
@@ -26,52 +58,110 @@ fn scores(ui: Ui) -> Vec<ChartPoint> {
             .enumerate()
             .filter(|(_, record)| record.square.is_some())
             .enumerate()
-            .map(|(move_index, (index, record))| {
-                let score = app
-                    .session
-                    .analyses()
-                    .get(&index)
-                    .map(|a| a.played_score)
-                    .or(record.score)
-                    .map(|score| {
-                        if record.player == PlayerColor::White {
-                            -score
-                        } else {
-                            score
-                        }
-                    });
-                let loss = app
-                    .session
-                    .analyses()
-                    .get(&index)
-                    .map_or(0., |a| tenth_score(a.score_loss));
-                ChartPoint {
-                    number: move_index + 1,
-                    index,
-                    score,
-                    loss,
-                }
+            .map(|(move_index, (index, _))| ChartPoint {
+                number: move_index + 1,
+                index,
+                score: app.review_score(index),
+                marker: app.mistake_color(index),
             })
             .collect()
     })
 }
 
+pub(super) fn legend(ui: Ui) -> View {
+    view()
+        .min_w_0()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .text_color(color(SECONDARY))
+        .text_size(px(12.))
+        .child(single_line_text(
+            move || ui.read(ReversiApp::perspective_label),
+            18.,
+        ))
+        .child(
+            single_line_text(
+                move || {
+                    let (cursor, hover) =
+                        ui.read(|app| (app.session.game().cursor, app.analysis_view.hover));
+                    let points = scores(ui);
+                    points
+                        .iter()
+                        .find(|p| Some(p.index) == hover)
+                        .or_else(|| points.iter().rev().find(|p| p.index < cursor))
+                        .map_or_else(String::new, |p| {
+                            let value = p.score.map_or_else(
+                                || "—".to_owned(),
+                                |s| display_score(s, ScorePrecision::Tenth),
+                            );
+                            format!("#{}   {value}", p.number)
+                        })
+                },
+                18.,
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(theme::TEXT)),
+        )
+        .child(when(
+            move || {
+                ui.read(|app| !app.session.analyses().is_empty())
+                    && super::current_viewport().width.0 >= 640.
+            },
+            || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(move || tr!("loss")))
+                    .children(
+                        [(theme::GOLD, "> 2"), (theme::RED, "> 6")].map(|(tint, label)| {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(view().size(px(7.)).rounded_full().bg(color(tint)))
+                                .child(text(label))
+                        }),
+                    )
+            },
+        ))
+}
+
 pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
     let chart_size = signal(size(px(0.), px(0.)));
     let hovered = move || ui.read(|app| app.analysis_view.hover);
+    let move_at = move |x: f32| {
+        let width = (chart_size.get_untracked().width.0 - 70.).max(1.);
+        if x < 44. || x > 52. + width + 8. {
+            return None;
+        }
+        ui.app.with(|app| {
+            let history = &app.session.game().history;
+            let moves = history
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.square.is_some());
+            let limit = move_limit(moves.clone().count());
+            let offset = ((x - 52.) / width * (limit - 1) as f32).round() as usize;
+            moves.into_iter().nth(offset).map(|(index, _)| index)
+        })
+    };
     view()
+        .test_id("evaluation-chart")
+        .label(move || tr!("evaluation_chart"))
         .flex_1()
         .min_h_0()
         .w_full()
         .relative()
-        .rounded(px(10.))
+        .rounded(theme::CARD_RADIUS)
         .border_1()
-        .border_color(rgba(0xffffff1a))
-        .bg(rgba(0xffffff0d))
+        .border_color(color(theme::DIVIDER))
+        .bg(color(theme::SURFACE))
         .style_when(
             move || {
                 ui.read(|app| {
-                    app.analysis_view.hover.is_some()
+                    app.analysis_view.pointer.is_some()
                         && !matches!(
                             app.session.activity(),
                             Some(Activity::Initializing | Activity::Move | Activity::Analysis)
@@ -82,23 +172,13 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
         )
         .on_layout(move |bounds: &Bounds<Points>| chart_size.set(bounds.size))
         .on_mouse_move(move |event: &MouseEvent| {
-            let plot_width = (chart_size.get_untracked().width.0 - 70.).max(1.);
-            let raw = ((event.position.x.0 - 52.) / plot_width * MOVE_SPAN).round();
-            let next_hover = if event.position.x.0 < 44. || raw < 0. {
-                None
-            } else {
-                ui.app.with(|app| {
-                    app.session
-                        .game()
-                        .history
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| r.square.is_some())
-                        .nth(raw as usize)
-                        .map(|(index, _)| index)
-                })
-            };
+            let next_hover = move_at(event.position.x.0);
             let next_pointer = next_hover.map(|_| event.page_position);
+            if let Some(index) = next_hover
+                && ui.app.with(|app| app.analysis_view.hover != next_hover)
+            {
+                ui.reveal_history_move(index, nsh_core::ScrollAlignment::Nearest);
+            }
             if ui.app.with(|app| {
                 app.analysis_view.hover != next_hover || app.analysis_view.pointer != next_pointer
             }) {
@@ -109,33 +189,29 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
             }
         })
         .on_mouse_leave(move |_: &MouseEvent| {
-            if ui.app.with(|app| {
-                app.analysis_view.hover.is_some() || app.analysis_view.pointer.is_some()
-            }) {
+            if ui.app.with(|app| app.analysis_view.pointer.is_some()) {
                 ui.update(|app| {
                     app.analysis_view.hover = None;
                     app.analysis_view.pointer = None;
                 });
             }
         })
-        .on_press(move || {
-            let index = ui.read(|app| {
-                if matches!(
+        .on_press(move |event: &nsh_core::PressEvent| {
+            if !ui.read(|app| {
+                matches!(
                     app.session.activity(),
                     Some(Activity::Initializing | Activity::Move | Activity::Analysis)
-                ) {
-                    None
-                } else {
-                    app.analysis_view.hover
-                }
-            });
-            if let Some(index) = index {
+                )
+            }) && let Some(index) = move_at(event.position.x.0)
+            {
                 ui.action(Action::Navigate(index + 1));
             }
         })
         .child(
             canvas(move || {
                 let scores = scores(ui);
+                let limit = move_limit(scores.len());
+                let move_x = |number: usize| (number - 1) as f32 / (limit - 1) as f32;
                 let bounds = chart_size.get();
                 let plot_width = (bounds.width.0 - 70.).max(0.);
                 let (low, high) = y_domain(
@@ -148,27 +224,24 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                 let plot_height = (bounds.height.0 - 44.).max(40.);
                 let at =
                     |x: f32, y: f32| point(px(52. + plot_width * x), px(13. + plot_height * y));
-                let mut painter = Painter::new()
-                    .fill_color(rgba(0x00000017))
-                    .fill_rect(52., 13., plot_width, plot_height * zero)
-                    .fill_color(rgba(0xffffff0a))
-                    .fill_rect(
-                        52.,
-                        13. + plot_height * zero,
-                        plot_width,
-                        plot_height * (1. - zero),
-                    );
+                let mut painter = Painter::new();
+                let positive = ui.read(ReversiApp::score_perspective);
                 let border = super::theme::stroke_px(0.5).0;
-                for (top, height, fill, edge) in [
-                    (13., plot_height * zero, 0x1f1f22, 0xffffff4d),
+                for (top, height, player) in [
+                    (13., plot_height * zero, positive),
                     (
                         13. + plot_height * zero,
                         plot_height * (1. - zero),
-                        0xd4d4d4,
-                        0xffffff26,
+                        positive.opposite(),
                     ),
                 ] {
+                    let (shade, fill, edge) = match player {
+                        PlayerColor::Black => (0x00000017, 0x1f1f22, 0xffffff4d),
+                        PlayerColor::White => (0xffffff0a, 0xd4d4d4, 0xffffff26),
+                    };
                     painter = painter
+                        .fill_color(rgba(shade))
+                        .fill_rect(52., top, plot_width, height)
                         .fill_color(color(fill))
                         .begin_path()
                         .round_rect(
@@ -202,25 +275,20 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                         .move_to(52., 13. + plot_height * y(tick))
                         .line_to(52. + plot_width, 13. + plot_height * y(tick))
                         .stroke()
-                        .font(CHART_FONT)
+                        .font(super::CHART_FONT)
                         .text_align(CanvasTextAlign::Right)
                         .text_baseline(CanvasTextBaseline::Middle)
-                        .fill_color(rgba(0xffffff80))
+                        .fill_color(color(SECONDARY))
                         .fill_text(&format!("{tick:.0}"), 48., 13. + plot_height * y(tick));
                 }
-                let cursor = ui.read(|app| {
-                    if app.session.game().cursor < app.session.game().history.len() {
-                        scores
-                            .iter()
-                            .rev()
-                            .find(|p| p.index < app.session.game().cursor)
-                            .map(|p| move_x(p.number))
-                    } else {
-                        None
-                    }
-                });
+                let cursor = ui.read(|app| app.session.game().cursor);
+                let selected = scores.iter().rev().find(|p| p.index < cursor);
                 for (guide, dash, tint) in [
-                    (cursor, 4., rgba(0xffffff80)),
+                    (
+                        selected.map(|p| move_x(p.number)),
+                        4.,
+                        color(ACCENT).opacity(0.6),
+                    ),
                     (
                         scores
                             .iter()
@@ -267,8 +335,9 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                 }
                 for p in &scores {
                     if let Some(score) = p.score {
-                        let active = Some(p.index) == hovered();
-                        let flagged = loss_color(p.loss);
+                        let active = Some(p.index) == hovered()
+                            || selected.is_some_and(|s| s.index == p.index);
+                        let flagged = p.marker;
                         let radius = if active || flagged.is_some() { 5. } else { 3. };
                         let stroke = if active {
                             2.
@@ -281,13 +350,9 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                         painter = painter
                             .line_dash(&[])
                             .line_width(stroke)
-                            .fill_color(color(if active {
-                                ACCENT
-                            } else {
-                                flagged.unwrap_or(ACCENT)
-                            }))
+                            .fill_color(color(flagged.unwrap_or(ACCENT)))
                             .stroke_color(if active {
-                                rgba(0xffffff80)
+                                color(SECONDARY)
                             } else if flagged.is_some() {
                                 rgba(0xffffff66)
                             } else {
@@ -300,11 +365,18 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                     }
                 }
                 painter = painter
-                    .font(CHART_FONT)
+                    .font(super::CHART_FONT)
                     .text_align(CanvasTextAlign::Center)
                     .text_baseline(CanvasTextBaseline::Top)
-                    .fill_color(rgba(0xffffff80));
-                for number in [1, 10, 20, 30, 40, 50, 60] {
+                    .fill_color(color(SECONDARY));
+                let step = if limit == 10 {
+                    2
+                } else if limit <= 30 {
+                    5
+                } else {
+                    10
+                };
+                for number in std::iter::once(1).chain((step..=limit).step_by(step)) {
                     painter = painter.fill_text(
                         &number.to_string(),
                         52. + plot_width * move_x(number),
@@ -341,17 +413,12 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                         view()
                             .px_3()
                             .py_2()
-                            .rounded(px(10.))
-                            .bg(color(0x2a2a2f))
-                            .shadow([
-                                shadow(rgba(0x0000008c), 8., 16., -4.),
-                                shadow(rgba(0xffffff14), 0., 0., 1.),
-                            ])
-                            .border_1()
-                            .border_color(rgba(0xffffff33))
+                            .rounded(theme::CARD_RADIUS)
+                            .bg(color(theme::POPOVER))
+                            .shadow(theme::popover_shadow())
                             .text_size(px(12.))
                             .line_height(nsh_core::LineHeight::Multiple(1.4285714))
-                            .text_color(rgba(0xffffffeb))
+                            .text_color(color(theme::TEXT))
                             .child(
                                 text(move || {
                                     scores(ui)
@@ -374,19 +441,7 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                                         else {
                                             return String::new();
                                         };
-                                        let score = app
-                                            .session
-                                            .analyses()
-                                            .get(&index)
-                                            .map(|a| a.played_score)
-                                            .or(record.score)
-                                            .map(|s| {
-                                                if record.player == PlayerColor::White {
-                                                    -s
-                                                } else {
-                                                    s
-                                                }
-                                            });
+                                        let score = app.review_score(index);
                                         score.map_or_else(String::new, |score| {
                                             let Some(square) = record.square else {
                                                 return String::new();
@@ -444,13 +499,10 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
                                                         ) else {
                                                             return String::new();
                                                         };
-                                                        let score = if record.player
-                                                            == PlayerColor::White
-                                                        {
-                                                            -analysis.best_score
-                                                        } else {
-                                                            analysis.best_score
-                                                        };
+                                                        let score = app.review_score_for(
+                                                            record.player,
+                                                            analysis.best_score,
+                                                        );
                                                         format!(
                                                             "{} {} ({})",
                                                             tr!("best"),
@@ -561,10 +613,9 @@ pub(super) fn render_chart(ui: Ui) -> impl IntoElement {
             },
         ))
 }
-const MOVE_SPAN: f32 = (60 - 1) as f32;
 
-fn move_x(number: usize) -> f32 {
-    (number - 1) as f32 / MOVE_SPAN
+fn move_limit(moves: usize) -> usize {
+    moves.max(1).div_ceil(10) * 10
 }
 
 fn y_domain(scores: impl Iterator<Item = f32>) -> (f32, f32) {
@@ -588,9 +639,9 @@ fn y_domain(scores: impl Iterator<Item = f32>) -> (f32, f32) {
 
 fn loss_color(loss: f32) -> Option<u32> {
     if loss > 6. {
-        Some(0xef4444)
+        Some(theme::RED)
     } else if loss > 2. {
-        Some(0xeab308)
+        Some(theme::GOLD)
     } else {
         None
     }
@@ -634,7 +685,23 @@ fn monotone_slope(points: &[(f32, f32)], index: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{y_domain, y_ticks};
+    use super::{loss_color, move_limit, theme, y_domain, y_ticks};
+
+    #[test]
+    fn loss_markers_use_strict_thresholds() {
+        assert_eq!(loss_color(2.), None);
+        assert_eq!(loss_color(2.1), Some(theme::GOLD));
+        assert_eq!(loss_color(6.), Some(theme::GOLD));
+        assert_eq!(loss_color(6.1), Some(theme::RED));
+    }
+
+    #[test]
+    fn move_axis_expands_in_ten_move_intervals() {
+        assert_eq!(move_limit(1), 10);
+        assert_eq!(move_limit(10), 10);
+        assert_eq!(move_limit(11), 20);
+        assert_eq!(move_limit(60), 60);
+    }
     #[test]
     fn y_domain_pads_includes_zero_and_reserves_the_losing_side() {
         assert_eq!(y_domain([].into_iter()), (-8., 8.));

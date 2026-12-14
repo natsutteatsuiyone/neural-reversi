@@ -1,7 +1,8 @@
 use nsh_core::prelude::*;
 
 use super::dialogs::{dialog_tab, dialog_tabs};
-use super::{Action, MONO_FONT, PANEL, Ui, color, rgba};
+use super::theme;
+use super::{Action, PANEL, Ui, color};
 
 pub(super) struct LicenseViewer {
     pub(super) third_party: bool,
@@ -169,15 +170,15 @@ pub(super) fn render_about_dialog(ui: Ui) -> View {
                 .h(move || px(super::current_viewport().height.0 * 0.6))
                 .flex_shrink_0()
                 .border_1()
-                .border_color(rgba(0xffffff1a))
-                .rounded(px(8.))
+                .border_color(color(theme::DIVIDER))
+                .rounded(theme::CARD_RADIUS)
                 .bg(color(PANEL))
                 .py_3()
                 .pl_3()
                 .pr(px(27.))
                 .overflow_hidden()
                 .child(
-                    virtual_list(
+                    list(
                         move || license_tab.get().1,
                         move |at| {
                             text(move || {
@@ -190,8 +191,8 @@ pub(super) fn render_about_dialog(ui: Ui) -> View {
                             .min_w_0()
                             .min_h(px(18.))
                             .text_size(px(12.))
-                            .text_color(rgba(0xffffff99))
-                            .font_family(MONO_FONT)
+                            .text_color(color(theme::SECONDARY))
+                            .font_family(super::MONO_FONT)
                             .line_height(px(18.))
                         },
                     )

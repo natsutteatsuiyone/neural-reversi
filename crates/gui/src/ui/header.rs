@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 use super::assets::icon;
 use super::dialogs::DIALOG_LINE_HEIGHT;
 use super::slider::{self, SliderKind};
-use super::theme::{layout_px, stroke_px};
+use super::theme::{self, layout_px, stroke_px};
 use super::widgets::{control, focusable, single_line_text};
 use super::{ACCENT, Action, BACKGROUND, GOLD, Modal, PANEL, SECONDARY, Ui, color, rgba};
 use crate::settings::Language;
@@ -25,7 +25,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
         .px(move || px(if wide_pad.get() { 16. } else { 12. }))
         .bg(color(PANEL))
         .border_b_1()
-        .border_color(rgba(0xffffff1a))
+        .border_color(color(theme::DIVIDER))
         .child(
             view()
                 .flex_row()
@@ -65,7 +65,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                     )
                     .gap_2()
                     .bg(color(BACKGROUND))
-                    .border_color(rgba(0xffffff1a)),
+                    .border_color(color(theme::BORDER)),
                 ),
         )
         .child({
@@ -86,20 +86,20 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                         .gap_2()
                         .px_2()
                         .py_1()
-                        .rounded(px(10.))
+                        .rounded(theme::CONTROL_RADIUS)
                         .border(|| stroke_px(1.))
                         .border_color(move || {
                             if ui.read(|app| app.settings.hints) {
-                                rgba(0xb8956c4d)
+                                color(GOLD).opacity(0.45)
                             } else {
-                                rgba(0xffffff1a)
+                                color(theme::DIVIDER)
                             }
                         })
                         .bg(move || {
                             if ui.read(|app| app.settings.hints) {
-                                rgba(0xb8956c1a)
+                                color(GOLD).opacity(0.12)
                             } else {
-                                rgba(0xffffff0d)
+                                color(theme::SURFACE)
                             }
                         })
                         .child(icon("lightbulb.svg", 16., GOLD).text_color(move || {
@@ -137,7 +137,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                                         .rounded_full()
                                         .border(|| stroke_px(1.))
                                         .border_color(rgba(0))
-                                        .bg(rgba(0xffffff0f))
+                                        .bg(color(theme::BORDER))
                                         .checked(|s| s.bg(color(ACCENT)))
                                         .style_when(
                                             move || ui.is_focus_visible("hint-control"),
@@ -156,7 +156,7 @@ pub(super) fn render_header(ui: Ui) -> impl IntoElement {
                                     single_line_text(move || tr!("hint"), DIALOG_LINE_HEIGHT)
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgba(0xffffff99))
+                                        .text_color(color(SECONDARY))
                                 })),
                         ),
                 )
@@ -172,12 +172,12 @@ fn settings_menu(ui: Ui) -> impl IntoElement {
         .popup_style(|s| {
             s.w(px(192.))
                 .p_1()
-                .rounded(px(10.))
-                .bg(color(0x2a2a2f))
+                .rounded(theme::CARD_RADIUS)
+                .bg(color(theme::POPOVER))
                 .text_size(px(12.))
                 .line_height(px(DIALOG_LINE_HEIGHT))
-                .text_color(rgba(0xffffffeb))
-                .shadow_lg()
+                .text_color(color(theme::TEXT))
+                .shadow(theme::popover_shadow())
         })
         .on_open_change(move |event: &MenuEvent| {
             if let MenuEvent::OpenChange(open, _) = event {
@@ -190,8 +190,10 @@ fn settings_menu(ui: Ui) -> impl IntoElement {
             }
         })
         .trigger(
-            control(ui, "settings", "menu.svg", "", Action::Settings, || true)
-                .accessibility_label(move || Some(tr!("settings"))),
+            control(ui, "settings", "settings.svg", "", Action::Settings, || {
+                true
+            })
+            .accessibility_label(move || Some(tr!("settings"))),
         )
         .child(when(
             move || ui.read(|app| app.modal == Some(Modal::Settings)),
@@ -211,7 +213,7 @@ fn settings_contents(ui: Ui) -> impl IntoElement {
         .child(section(ui, "menu-hint", "lightbulb.svg", 0, rows[0]))
         .child(section(ui, "menu-hash", "hard-drive.svg", 1, rows[1]))
         .child(section(ui, "menu-language", "globe.svg", 2, rows[2]))
-        .child(view().h(px(1.)).my_1().bg(rgba(0xffffff0f)))
+        .child(view().h(px(1.)).my_1().bg(color(theme::BORDER)))
         .child({
             let reference = focusable(ui, "menu-about", || true, move || ui.action(Action::About));
             menu_item()
@@ -220,13 +222,13 @@ fn settings_contents(ui: Ui) -> impl IntoElement {
                 .cursor_pointer()
                 .h(px(DIALOG_LINE_HEIGHT + 8.))
                 .px_1p5()
-                .rounded(px(8.))
+                .rounded(theme::ITEM_RADIUS)
                 .on_select(move || ui.action(Action::About))
                 .style_when(
                     move || ui.is_focus_visible("menu-about"),
                     |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
                 )
-                .hover(|s| s.bg(rgba(0x43a5751f)).text_color(color(0x52b885)))
+                .hover(|s| s.bg(theme::selected_bg()).text_color(color(ACCENT)))
                 .child(
                     view()
                         .on_mouse_enter(move |_: &MouseEvent| hover_section(ui, None))
@@ -251,12 +253,12 @@ fn settings_contents(ui: Ui) -> impl IntoElement {
                     .child(
                         view()
                             .p_1()
-                            .rounded(px(10.))
-                            .bg(color(0x2a2a2f))
-                            .shadow_lg()
+                            .rounded(theme::CARD_RADIUS)
+                            .bg(color(theme::POPOVER))
+                            .shadow(theme::popover_shadow())
                             .text_size(px(12.))
                             .line_height(px(DIALOG_LINE_HEIGHT))
-                            .text_color(rgba(0xffffffeb))
+                            .text_color(color(theme::TEXT))
                             .on_touch(move |_: &nsh_core::TouchEvent| ui.keyboard_focus.set(false))
                             .on_mouse_enter(move |_: &MouseEvent| {
                                 ui.app.with(|app| app.menu_hover_generation += 1)
@@ -349,7 +351,7 @@ fn section(
         .cursor_pointer()
         .h(px(DIALOG_LINE_HEIGHT + 8.))
         .px_1p5()
-        .rounded(px(8.))
+        .rounded(theme::ITEM_RADIUS)
         .on_select(move || {
             ui.focus(&press_id);
             ui.action(Action::MenuSection(Some(section)));
@@ -360,9 +362,9 @@ fn section(
         )
         .style_when(
             move || ui.read(|app| app.menu_section == Some(section)),
-            |s| s.bg(rgba(0x43a5751f)).text_color(color(0x52b885)),
+            |s| s.bg(theme::selected_bg()).text_color(color(ACCENT)),
         )
-        .hover(|s| s.bg(rgba(0x43a5751f)).text_color(color(0x52b885)))
+        .hover(|s| s.bg(theme::selected_bg()).text_color(color(ACCENT)))
         .child(
             view()
                 .element_ref(&row)
@@ -410,7 +412,7 @@ fn choice(
         .items_center()
         .pl(px(6.))
         .pr(px(32.))
-        .rounded(px(8.))
+        .rounded(theme::ITEM_RADIUS)
         .checked(move || Some(selected()))
         .indicator(icon("check.svg", 16., SECONDARY))
         .indicator_style(|s| {
@@ -425,7 +427,7 @@ fn choice(
             ui.action(Action::Close);
             ui.action(action.clone());
         })
-        .hover(|s| s.bg(rgba(0x43a5751f)).text_color(color(0x52b885)))
+        .hover(|s| s.bg(theme::selected_bg()).text_color(color(ACCENT)))
         .style_when(
             move || ui.is_focus_visible(&ring_id),
             |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),

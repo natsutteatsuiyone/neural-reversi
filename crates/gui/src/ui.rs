@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use nsh_core::element::desktop;
-use nsh_core::keymap::When;
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 use reversi_core::player_color::PlayerColor;
 use reversi_core::square::Square;
@@ -76,6 +76,7 @@ enum Action {
     About,
     MenuSection(Option<usize>),
     License(bool),
+    VsAi,
     Mode(GameMode),
     Timed(bool),
     Hint,
@@ -84,6 +85,8 @@ enum Action {
     Hash(usize),
     Language(Language),
     Navigate(usize),
+    PreviousMistake,
+    NextMistake,
     Previous,
     Next,
     Latest,
@@ -111,10 +114,12 @@ struct ReversiApp {
     save_settings: fn(&Settings) -> Result<(), String>,
     unwritable_notified: bool,
     draft: Settings,
+    last_ai_mode: GameMode,
     session: Session,
     history_scroll: ElementRef,
     log_scroll: ElementRef,
     analysis_view: AnalysisView,
+    solver_hover: Option<Square>,
     copied_until: Option<Instant>,
     modal: Option<Modal>,
     menu_section: Option<usize>,
@@ -125,7 +130,6 @@ struct ReversiApp {
     board_cursor: usize,
     setup_cursor: usize,
     compact_layout: bool,
-    compact_analysis_open: bool,
 }
 
 #[derive(Clone)]
@@ -188,6 +192,7 @@ impl Ui {
         Self {
             app: stored(ReversiApp {
                 draft: settings.clone(),
+                last_ai_mode: GameMode::AiWhite,
                 settings,
                 settings_writable,
                 save_settings,
@@ -196,6 +201,7 @@ impl Ui {
                 history_scroll: element_ref(),
                 log_scroll: element_ref(),
                 analysis_view: AnalysisView::default(),
+                solver_hover: None,
                 copied_until: None,
                 modal: None,
                 menu_section: None,
@@ -206,7 +212,6 @@ impl Ui {
                 board_cursor: 19,
                 setup_cursor: 0,
                 compact_layout: viewport.width.0 < 1024.,
-                compact_analysis_open: false,
             }),
             changed: signal(0),
             locale_revision,
@@ -381,7 +386,7 @@ impl Ui {
                 KeyOptions {
                     when: When::NotEditing,
                     repeat: true,
-                    over_focused: true,
+                    over_focused: OverFocused::Always,
                     ..Default::default()
                 },
                 move |key| {
@@ -454,16 +459,7 @@ impl Ui {
         effect(move || {
             let is_compact = compact.get();
             if ui.app.with(|app| app.compact_layout != is_compact) {
-                ui.update(|app| {
-                    let was_open = app.analysis_open();
-                    app.compact_layout = is_compact;
-                    if !is_compact {
-                        app.compact_analysis_open = false;
-                    }
-                    if was_open && !app.analysis_open() {
-                        app.analysis_view.close();
-                    }
-                });
+                ui.update(|app| app.compact_layout = is_compact);
             }
         });
         layout::render(ui)
@@ -481,11 +477,7 @@ pub fn run() -> impl std::process::Termination {
     let root = platform::Root::of::<App>()
         .appearance(nsh_core::platform::Appearance::Dark)
         .font(include_bytes!("../assets/fonts/NotoSans-Regular.ttf").as_slice())
-        .tokens(
-            nsh_base::Theme::from_json(theme::TOKENS)
-                .expect("valid GUI theme")
-                .into_tokens(),
-        );
+        .tokens(theme::tokens());
     platform::run_app(
         platform::AppSource::Rust(root),
         platform::AppOptions {
@@ -510,11 +502,13 @@ fn focus_order(id: &str, app: &ReversiApp) -> (u16, usize) {
         "ai-control-black" => (30, 0),
         "ai-control-white" => (31, 0),
         "copy" => (32, 0),
-        "history-first" => (33, 0),
-        "undo" => (34, 0),
-        "redo" => (35, 0),
-        "history-last" => (36, 0),
         "ai-resume" => (41, 0),
+        "previous-mistake" => (41, 1),
+        "next-mistake" => (41, 2),
+        "history-first" => (42, 0),
+        "undo" => (43, 0),
+        "redo" => (44, 0),
+        "history-last" => (45, 0),
         "solver-exit" => (50, 0),
         "solver-back" => (51, 0),
         "solver-pause" => (52, 0),
@@ -548,12 +542,7 @@ fn focus_order(id: &str, app: &ReversiApp) -> (u16, usize) {
         "modal-start" => (92, 0),
         _ => {
             if let Some(index) = id.strip_prefix("history-").and_then(|s| s.parse().ok()) {
-                let group = if index < app.session.game().cursor {
-                    40
-                } else {
-                    42
-                };
-                return (group, index);
+                return (40, index);
             }
             if let Some(index) = id
                 .strip_prefix("solver-selectivity-")
@@ -598,7 +587,7 @@ impl ReversiApp {
     fn analysis_level_menu_open(&self) -> bool {
         self.analysis_view.level_menu
             && self.modal.is_none()
-            && self.analysis_open()
+            && self.settings.analysis_open
             && self.session.activity() != Some(Activity::Analysis)
     }
 

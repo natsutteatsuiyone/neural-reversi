@@ -3,20 +3,22 @@ use std::time::Duration;
 use nsh_base::{PopoverEvent, button, popover};
 use nsh_core::prelude::*;
 use reversi_core::score::Score;
+use reversi_core::search::result::PvStep;
 
 use super::assets::icon;
 use super::chart::render_chart;
 use super::format::{ScorePrecision, compact_number, display_depth, display_score, tenth_score};
 use super::slider::{SliderKind, render_level_slider};
+use super::theme;
 use super::widgets::{focusable, single_line_text};
-use super::{
-    ACCENT, Action, BACKGROUND, BLUE, MONO_FONT, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba,
-};
+use super::{ACCENT, Action, BACKGROUND, BLUE, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba};
+use crate::engine::Progress;
 use crate::session::Activity;
 
 #[derive(Default)]
 pub(super) struct AnalysisView {
     pub(super) chart: bool,
+    pub(super) pv_hover: Option<(usize, usize)>,
     pub(super) level_menu: bool,
     pub(super) hover: Option<usize>,
     pub(super) pointer: Option<Point<Points>>,
@@ -24,10 +26,7 @@ pub(super) struct AnalysisView {
 
 impl AnalysisView {
     pub(super) fn close(&mut self) {
-        self.chart = false;
-        self.level_menu = false;
-        self.hover = None;
-        self.pointer = None;
+        *self = Self::default();
     }
 }
 
@@ -105,7 +104,7 @@ pub(super) fn render_analysis_header(ui: Ui) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(move || tr!("ai_analysis"))
         .accessibility_state(move || AccessibilityState {
-            expanded: Some(ui.read(|app| app.analysis_open())),
+            expanded: Some(ui.read(|app| app.settings.analysis_open)),
             ..AccessibilityState::default()
         })
         .cursor_pointer()
@@ -117,9 +116,9 @@ pub(super) fn render_analysis_header(ui: Ui) -> impl IntoElement {
         .px_4()
         .overflow_hidden()
         .border_t_1()
-        .border_color(rgba(0xffffff1a))
+        .border_color(color(theme::DIVIDER))
         .bg(color(PANEL))
-        .hover(|s| s.bg(rgba(0xffffff0d)))
+        .hover(|s| s.bg(theme::hover_bg()))
         .style_when(
             move || ui.is_focus_visible("analysis-panel"),
             |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
@@ -135,116 +134,131 @@ pub(super) fn render_analysis_header(ui: Ui) -> impl IntoElement {
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM),
         )
-        .child(when(
-            move || ui.read(|app| app.session.activity() == Some(Activity::Analysis)),
-            move || {
-                text(move || {
-                    ui.read(|app| {
-                        format!(
-                            "{}... ({}/{})",
-                            tr!("analyzing"),
-                            app.session.analyses().len(),
-                            app.session
-                                .game()
-                                .history
-                                .iter()
-                                .filter(|record| record.square.is_some())
-                                .count()
-                        )
-                    })
-                })
-                .flex_shrink_0()
-                .rounded_full()
-                .px_2()
-                .py(px(2.))
-                .text_size(px(12.))
-                .line_height(nsh_core::LineHeight::Multiple(1.5))
-                .text_color(color(0xc8924d))
-                .bg(rgba(0xc8924d33))
-            },
-        ))
-        .child(when(
-            move || {
-                ui.read(|app| {
-                    !matches!(
-                        app.session.activity(),
-                        Some(Activity::Move | Activity::Analysis)
-                    ) && !app.session.log().is_empty()
-                })
-            },
-            move || {
-                view()
-                    .flex_row()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .line_height(nsh_core::LineHeight::Multiple(1.5))
-                    .font_family(MONO_FONT)
-                    .text_color(color(SECONDARY))
-                    .child(text(move || tr!("best")))
-                    .child(
-                        text(move || {
-                            ui.read(|app| {
-                                app.session
-                                    .log()
-                                    .last()
-                                    .and_then(|p| p.square)
-                                    .map_or_else(|| "—".to_owned(), |s| s.to_string())
-                            })
-                        })
-                        .flex_shrink_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(ACCENT)),
-                    )
-                    .child(separator())
-                    .child(
-                        text(move || {
-                            ui.read(|app| {
-                                app.session.log().last().map_or_else(String::new, |p| {
-                                    display_score(p.score, ScorePrecision::Raw)
-                                })
-                            })
-                        })
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || {
-                            ui.read(|app| {
-                                app.session
-                                    .log()
-                                    .last()
-                                    .map_or(rgba(0xffffffeb), |p| score_color(p.score))
-                            })
-                        }),
-                    )
-                    .child(separator())
-                    .child(
-                        text(move || {
-                            ui.read(|app| {
-                                app.session.log().last().map_or_else(String::new, |p| {
-                                    display_depth(p.depth, p.selectivity)
-                                })
-                            })
-                        })
-                        .truncate(),
-                    )
-            },
-        ))
+        .child(
+            when(
+                move || ui.read(|app| app.session.activity() == Some(Activity::Analysis)),
+                move || analysis_progress(ui),
+            )
+            .otherwise(move || {
+                when(
+                    move || ui.read(|app| app.settings.analysis_open && app.analysis_view.chart),
+                    move || super::chart::legend(ui),
+                )
+                .otherwise(move || search_status(ui))
+            }),
+        )
         .child(view().flex_1())
         .child(
             when(
-                move || ui.read(|app| app.analysis_open()),
+                move || ui.read(|app| app.settings.analysis_open),
                 || icon("chevron-down.svg", 16., SECONDARY),
             )
             .otherwise(|| icon("chevron-up.svg", 16., SECONDARY)),
         )
 }
 
-fn separator() -> impl IntoElement {
+impl ReversiApp {
+    pub(super) fn perspective_label(&self) -> SharedString {
+        match self.settings.ai_color() {
+            Some(ai) => tr!("ai_perspective", color = self.color(ai)),
+            None => tr!("black_perspective"),
+        }
+    }
+}
+
+fn search_status(ui: Ui) -> View {
+    let label = computed(move || {
+        ui.read(|app| {
+            let game = app.session.game();
+            if game.cursor == game.history.len() || app.session.activity() == Some(Activity::Move) {
+                return None;
+            }
+            let number = app.session.log_move_number()?;
+            Some(tr!("search_for_move", number = number))
+        })
+    });
     view()
-        .h_3()
-        .mx_1()
-        .border_l_1()
-        .border_color(rgba(0xffffff1a))
+        .flex_row()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .text_size(px(12.))
+        .text_color(color(SECONDARY))
+        .child(when(
+            move || ui.read(|app| !app.session.log().is_empty()),
+            move || single_line_text(move || ui.read(ReversiApp::perspective_label), 18.),
+        ))
+        .child(when(
+            move || label.with(Option::is_some),
+            move || text(move || label.get().unwrap_or_default()),
+        ))
+        .child(when(
+            move || ui.read(|app| !app.settings.analysis_open && !app.session.log().is_empty()),
+            move || {
+                view()
+                    .min_w_0()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        text(move || log_value(ui, 0, best_move))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color(ACCENT)),
+                    )
+                    .child(
+                        text(move || {
+                            log_value(ui, 0, |p| display_score(p.score, ScorePrecision::Raw))
+                        })
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || log_color(ui, 0)),
+                    )
+                    .child(
+                        text(move || {
+                            let depth = log_value(ui, 0, |p| display_depth(p.depth, p.selectivity));
+                            format!("{} {depth}", tr!("depth"))
+                        })
+                        .truncate(),
+                    )
+            },
+        ))
+}
+
+fn analysis_progress(ui: Ui) -> View {
+    let progress = computed(move || {
+        ui.read(|app| {
+            let total = app
+                .session
+                .game()
+                .history
+                .iter()
+                .filter(|r| r.square.is_some())
+                .count();
+            (app.session.analyses().len(), total)
+        })
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            text(move || {
+                let (done, total) = progress.get();
+                format!("{}  {done} / {total}", tr!("analyzing"))
+            })
+            .text_color(color(BLUE))
+            .text_size(px(12.)),
+        )
+        .child(
+            view()
+                .w(px(96.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(color(theme::BORDER))
+                .child(view().h_full().rounded_full().bg(color(BLUE)).w(move || {
+                    let (done, total) = progress.get();
+                    percentage(done as f32 / total.max(1) as f32)
+                })),
+        )
 }
 
 pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
@@ -264,8 +278,18 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
         .flex_shrink_0()
         .min_h_0()
         .flex_col()
-        .p_4()
-        .gap_4()
+        .px_4()
+        .py_3()
+        .gap_3()
+        .style_when(
+            move || ui.read(|app| app.compact_layout),
+            |s| {
+                s.p_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(color(theme::DIVIDER))
+            },
+        )
         .bg(color(PANEL))
         .child(
             view()
@@ -279,8 +303,8 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                         .flex_row()
                         .h_9()
                         .p_1()
-                        .rounded(px(10.))
-                        .bg(rgba(0xffffff0a))
+                        .rounded(theme::CARD_RADIUS)
+                        .bg(color(theme::SURFACE))
                         .children(
                             [(false, "activity.svg"), (true, "chart.svg")]
                                 .into_iter()
@@ -305,16 +329,16 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                         .flex_row()
                                         .items_center()
                                         .gap(px(6.))
-                                        .rounded(px(8.))
+                                        .rounded(theme::ITEM_RADIUS)
                                         .text_size(px(12.))
                                         .line_height(nsh_core::LineHeight::Multiple(1.4285714))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || {
                                             ui.read(|app| {
                                                 if app.analysis_view.chart == chart {
-                                                    rgba(0xffffffeb)
+                                                    color(theme::TEXT)
                                                 } else {
-                                                    rgba(0xffffff99)
+                                                    color(SECONDARY)
                                                 }
                                             })
                                         })
@@ -327,7 +351,7 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                                 }
                                             })
                                         })
-                                        .hover(|s| s.text_color(rgba(0xffffffeb)))
+                                        .hover(|s| s.text_color(color(theme::TEXT)))
                                         .on_press(move || {
                                             ui.focus(if chart { "chart-tab" } else { "log-tab" });
                                             ui.action(Action::Chart(chart));
@@ -344,7 +368,15 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                                 s.inset_ring(px(2.)).inset_ring_color(color(ACCENT))
                                             },
                                         )
-                                        .child(icon(image, 16., SECONDARY))
+                                        .child(icon(image, 16., SECONDARY).text_color(move || {
+                                            color(
+                                                if ui.read(|app| app.analysis_view.chart == chart) {
+                                                    ACCENT
+                                                } else {
+                                                    SECONDARY
+                                                },
+                                            )
+                                        }))
                                         .child(single_line_text(
                                             move || {
                                                 if chart {
@@ -370,7 +402,10 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                 .gap(px(6.))
                                 .text_size(px(12.))
                                 .text_color(color(SECONDARY))
-                                .child(text(move || tr!("analysis_level")))
+                                .child(when(
+                                    || super::current_viewport().width.0 >= 560.,
+                                    || text(move || tr!("analysis_level")),
+                                ))
                                 .child({
                                     let level_focus = focusable(
                                         ui,
@@ -399,14 +434,9 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                         .offset(px(4.))
                                         .popup_style(|s| {
                                             s.p_1()
-                                                .rounded(px(10.))
-                                                .border_1()
-                                                .border_color(rgba(0xffffff1a))
-                                                .bg(color(0x2a2a2f))
-                                                .shadow([
-                                                    shadow(rgba(0x00000080), 4., 8., -2.),
-                                                    shadow(rgba(0xffffff0f), 0., 0., 1.),
-                                                ])
+                                                .rounded(theme::CARD_RADIUS)
+                                                .bg(color(theme::POPOVER))
+                                                .shadow(theme::popover_shadow())
                                                 .text_size(px(12.))
                                         })
                                         .trigger(
@@ -434,13 +464,13 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(px(6.))
-                                                .rounded(px(10.))
+                                                .rounded(theme::CONTROL_RADIUS)
                                                 .border_1()
-                                                .border_color(rgba(0xffffff1a))
-                                                .bg(rgba(0xffffff0d))
+                                                .border_color(color(theme::DIVIDER))
+                                                .bg(color(theme::SURFACE))
                                                 .text_size(px(12.))
                                                 .line_height(nsh_core::LineHeight::Multiple(1.5))
-                                                .text_color(rgba(0xffffff99))
+                                                .text_color(color(SECONDARY))
                                                 .child(text(move || {
                                                     ui.read(|app| {
                                                         app.settings.analysis_level.to_string()
@@ -462,235 +492,344 @@ pub(super) fn render_analysis(ui: Ui, height: Memo<f32>) -> impl IntoElement {
         .child(
             when(
                 move || ui.read(|app| app.analysis_view.chart),
-                move || render_chart(ui),
+                move || {
+                    when(
+                        move || {
+                            ui.read(|app| {
+                                !app.session.analyses().is_empty()
+                                    || app.session.game().history.iter().any(|r| r.score.is_some())
+                            })
+                        },
+                        move || render_chart(ui),
+                    )
+                    .otherwise(move || empty_panel(ui, true))
+                },
             )
-            .otherwise(move || render_thinking_log(ui)),
+            .otherwise(move || {
+                when(
+                    move || ui.read(|app| !app.session.log().is_empty()),
+                    move || render_thinking_log(ui, height),
+                )
+                .otherwise(move || empty_panel(ui, false))
+            }),
         )
 }
 
-fn render_thinking_log(ui: Ui) -> impl IntoElement {
+fn empty_panel(ui: Ui, chart: bool) -> View {
+    view()
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .rounded(theme::CARD_RADIUS)
+        .bg(color(theme::SURFACE))
+        .text_size(px(13.))
+        .text_color(color(SECONDARY))
+        .child(icon(
+            if chart { "chart.svg" } else { "activity.svg" },
+            22.,
+            SECONDARY,
+        ))
+        .child(text(move || {
+            ui.read(|app| match app.session.activity() {
+                Some(Activity::Analysis) => tr!("analyzing"),
+                Some(Activity::Move) => SharedString::default(),
+                _ if !chart && app.settings.ai_color().is_some() => tr!("thinking_log_empty"),
+                _ if !app.session.analyses().is_empty() => tr!("analysis_results"),
+                _ if app.session.game().history.is_empty() => tr!("analysis_first_move"),
+                _ => tr!("analysis_prompt"),
+            })
+        }))
+        .child(when(
+            move || !chart && ui.read(|app| app.settings.ai_color().is_none()),
+            || text(move || tr!("human_log")).text_size(px(12.)),
+        ))
+}
+
+// Rows are numbered from the newest search iteration, even after reopening the panel.
+fn log_value(ui: Ui, row: usize, format: fn(&Progress) -> String) -> String {
+    ui.read(|app| {
+        app.session
+            .log()
+            .iter()
+            .rev()
+            .nth(row)
+            .map_or_else(String::new, format)
+    })
+}
+
+fn log_color(ui: Ui, row: usize) -> Hsla {
+    ui.read(|app| {
+        app.session
+            .log()
+            .iter()
+            .rev()
+            .nth(row)
+            .map_or(color(theme::TEXT), |p| score_color(p.score))
+    })
+}
+
+fn best_move(p: &Progress) -> String {
+    p.square.map_or_else(|| "—".to_owned(), |s| s.to_string())
+}
+
+fn metric(
+    label: impl IntoReactive<SharedString>,
+    value: impl Fn() -> String + 'static,
+    inline: Memo<bool>,
+) -> View {
+    view()
+        .flex_col()
+        .min_w_0()
+        .style_when(inline, |s| s.flex_row().items_center().justify_between())
+        .child(
+            single_line_text(label, 16.)
+                .text_size(px(12.))
+                .text_color(color(SECONDARY)),
+        )
+        .child(
+            single_line_text(value, 20.)
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+fn search_summary(ui: Ui, wide: Memo<bool>) -> View {
+    let best = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .style_when(wide, |s| {
+            s.pb_2().border_b_1().border_color(color(theme::DIVIDER))
+        })
+        .style_when(move || !wide.get(), |s| s.gap(px(44.)))
+        .child(
+            view()
+                .child(
+                    single_line_text(move || tr!("best_move"), 16.)
+                        .text_size(px(12.))
+                        .text_color(color(SECONDARY)),
+                )
+                .child(text(move || log_value(ui, 0, best_move)).text_color(color(ACCENT))),
+        )
+        .child(
+            view()
+                .style_when(wide, |s| s.items_end())
+                .child(
+                    single_line_text(move || tr!("score"), 16.)
+                        .text_size(px(12.))
+                        .text_color(color(SECONDARY)),
+                )
+                .child(
+                    text(move || {
+                        log_value(ui, 0, |p| display_score(p.score, ScorePrecision::Tenth))
+                    })
+                    .text_color(move || log_color(ui, 0)),
+                ),
+        );
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .justify_between()
+        .rounded(theme::CARD_RADIUS)
+        .bg(color(theme::SURFACE))
+        .px_3()
+        .py_1()
+        .style_when(wide, |s| {
+            s.flex_col().w(px(210.)).py_3().justify_center().gap_2()
+        })
+        .child(
+            best.text_size(move || px(if wide.get() { 24. } else { 15. }))
+                .line_height(nsh_core::LineHeight::Multiple(1.25))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(metric(
+            move || tr!("depth"),
+            move || log_value(ui, 0, |p| display_depth(p.depth, p.selectivity)),
+            wide,
+        ))
+        .child(metric(
+            move || tr!("nodes"),
+            move || log_value(ui, 0, |p| compact_number(p.nodes as f64, 2)),
+            wide,
+        ))
+        .child(metric(
+            "NPS",
+            move || {
+                log_value(ui, 0, |p| {
+                    if p.nps > 0. {
+                        compact_number(p.nps, 1)
+                    } else {
+                        "—".into()
+                    }
+                })
+            },
+            wide,
+        ))
+}
+
+fn render_thinking_log(ui: Ui, height: Memo<f32>) -> View {
+    let wide = computed(move || super::current_viewport().width.0 >= 760. && height.get() >= 244.);
     view()
         .flex_1()
         .min_h_0()
         .flex_col()
-        .rounded(px(10.))
+        .gap(px(6.))
+        .style_when(wide, |s| s.flex_row().gap_3())
+        .child(search_summary(ui, wide))
+        .child(log_table(ui, height))
+}
+
+fn log_table(ui: Ui, height: Memo<f32>) -> View {
+    let row_height = move || px(if height.get() < 200. { 21. } else { 26. });
+    let depth_width = px(94.);
+    let score_width = px(72.);
+    view()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex_col()
+        .rounded(theme::CARD_RADIUS)
         .overflow_hidden()
         .border_1()
-        .border_color(rgba(0xffffff1a))
-        .bg(rgba(0xffffff0d))
-        .text_size(px(13.))
-        .line_height(nsh_core::LineHeight::Multiple(1.5))
-        .child(when(
-            move || ui.read(|app| !app.session.log().is_empty()),
-            move || {
-                view()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap_4()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff1a))
-                    .bg(rgba(0xffffff0d))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                single_line_text(move || tr!("nodes"), 13. * 1.5)
-                                    .text_color(color(SECONDARY)),
-                            )
-                            .child(
-                                single_line_text(
-                                    move || {
-                                        ui.read(|app| {
-                                            app.session.log().last().map_or_else(String::new, |p| {
-                                                compact_number(p.nodes as f64, 2)
-                                            })
-                                        })
-                                    },
-                                    13. * 1.5,
-                                )
-                                .font_family(MONO_FONT),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(single_line_text("NPS:", 13. * 1.5).text_color(color(SECONDARY)))
-                            .child(
-                                single_line_text(
-                                    move || {
-                                        ui.read(|app| {
-                                            app.session.log().last().map_or_else(String::new, |p| {
-                                                if p.nps <= 0. {
-                                                    "-".into()
-                                                } else {
-                                                    compact_number(p.nps, 1)
-                                                }
-                                            })
-                                        })
-                                    },
-                                    13. * 1.5,
-                                )
-                                .font_family(MONO_FONT),
-                            ),
-                    )
-            },
-        ))
+        .border_color(color(theme::DIVIDER))
+        .bg(color(BACKGROUND))
+        .text_size(px(12.))
         .child(
             view()
                 .flex_row()
                 .flex_shrink_0()
-                .py_2()
+                .items_center()
+                .h(row_height)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color(SECONDARY))
-                .bg(color(PANEL))
-                .border_b_1()
-                .border_color(rgba(0xffffff1a))
+                .bg(color(theme::SURFACE))
                 .child(
-                    single_line_text(move || tr!("depth"), 13. * 1.5)
-                        .w(px(108.))
-                        .flex_shrink_0()
-                        .px_3(),
+                    single_line_text(move || tr!("depth"), 18.)
+                        .w(depth_width)
+                        .pl_3(),
                 )
                 .child(
-                    single_line_text(move || tr!("score"), 13. * 1.5)
-                        .w(px(96.))
-                        .flex_shrink_0()
-                        .px_3(),
+                    single_line_text(move || tr!("score"), 18.)
+                        .w(score_width)
+                        .pl_2(),
                 )
+                .child(single_line_text(move || tr!("pv_line"), 18.).pl_2())
                 .child(
-                    single_line_text(move || tr!("pv_line"), 13. * 1.5)
-                        .flex_1()
-                        .px_3(),
+                    single_line_text(move || tr!("pv_hint"), 18.)
+                        .pl_2()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(color(BLUE)),
                 ),
         )
         .child(
             scroll()
+                .test_id("search-iterations")
+                .label(move || tr!("thinking_log"))
                 .element_ref(&ui.app.with(|app| app.log_scroll))
                 .flex_1()
                 .min_h_0()
-                .child(
-                    view()
-                        .flex_col()
-                        .child(when(
-                            move || ui.read(|app| app.session.log().is_empty()),
-                            move || {
-                                text(move || {
-                                    ui.read(|app| {
-                                        if app.session.activity() == Some(Activity::Move) {
-                                            tr!("thinking")
-                                        } else {
-                                            tr!("thinking_log_empty")
-                                        }
-                                    })
-                                })
-                                .w_full()
-                                .py_8()
-                                .text_center()
-                                .text_color(color(SECONDARY))
-                            },
-                        ))
-                        .child(each(
-                            move || ui.read(|app| (0..app.session.log().len()).collect::<Vec<_>>()),
-                            |index| *index,
-                            move |index, _| {
-                                let index = index.get_untracked();
-                                view()
-                                    .flex_row()
-                                    .py(px(6.))
-                                    .font_family(MONO_FONT)
-                                    .border_b_1()
-                                    .border_color(rgba(0xffffff0d))
-                                    .bg(move || {
-                                        ui.read(|app| {
-                                            if index + 1 == app.session.log().len() {
-                                                rgba(0x43a5751a)
-                                            } else {
-                                                rgba(0)
-                                            }
+                .child(view().flex_col().child(each(
+                    move || ui.read(|app| (0..app.session.log().len()).collect::<Vec<_>>()),
+                    |index| *index,
+                    move |index, _| {
+                        let row = index.get_untracked();
+                        view()
+                            .flex_row()
+                            .h(row_height)
+                            .items_center()
+                            .font_family(super::MONO_FONT)
+                            .when(row == 0, |s| {
+                                s.test_id("latest-iteration")
+                                    .bg(theme::selected_bg())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .child(
+                                single_line_text(
+                                    move || {
+                                        log_value(ui, row, |p| {
+                                            display_depth(p.depth, p.selectivity)
                                         })
-                                    })
-                                    .child(
-                                        single_line_text(
-                                            move || {
-                                                ui.read(|app| {
-                                                    app.session
-                                                        .log()
-                                                        .get(index)
-                                                        .map_or_else(String::new, |p| {
-                                                            display_depth(p.depth, p.selectivity)
-                                                        })
-                                                })
-                                            },
-                                            13. * 1.5,
-                                        )
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .app_class(Some("whitespace-nowrap".into()))
-                                        .px_3(),
-                                    )
-                                    .child(
-                                        single_line_text(
-                                            move || {
-                                                ui.read(|app| {
-                                                    app.session.log().get(index).map_or_else(
-                                                        String::new,
-                                                        |p| {
-                                                            display_score(
-                                                                p.score,
-                                                                ScorePrecision::Raw,
-                                                            )
-                                                        },
-                                                    )
-                                                })
-                                            },
-                                            13. * 1.5,
-                                        )
-                                        .w(px(96.))
-                                        .flex_shrink_0()
-                                        .px_3()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(
-                                            move || {
-                                                ui.read(|app| {
-                                                    app.session
-                                                        .log()
-                                                        .get(index)
-                                                        .map_or(rgba(0xffffffeb), |p| {
-                                                            score_color(p.score)
-                                                        })
-                                                })
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        single_line_text(
-                                            move || {
-                                                ui.read(|app| {
-                                                    app.session
-                                                        .log()
-                                                        .get(index)
-                                                        .map_or_else(String::new, |p| p.pv.clone())
-                                                })
-                                            },
-                                            13. * 1.5,
-                                        )
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px_3()
-                                        .truncate()
-                                        .text_color(color(SECONDARY)),
-                                    )
-                            },
-                        )),
-                ),
+                                    },
+                                    18.,
+                                )
+                                .w(depth_width)
+                                .pl_3(),
+                            )
+                            .child(
+                                single_line_text(
+                                    move || {
+                                        log_value(ui, row, |p| {
+                                            display_score(p.score, ScorePrecision::Raw)
+                                        })
+                                    },
+                                    18.,
+                                )
+                                .w(score_width)
+                                .pl_2()
+                                .text_color(move || log_color(ui, row)),
+                            )
+                            .child(pv_line(ui, row))
+                    },
+                ))),
         )
+}
+
+fn pv_line(ui: Ui, row: usize) -> impl IntoElement {
+    let line = computed(move || {
+        ui.read(|app| {
+            app.session
+                .log()
+                .iter()
+                .rev()
+                .nth(row)
+                .map(|p| p.pv.clone())
+                .unwrap_or_default()
+        })
+    });
+    pv_cells(ui, row, line)
+}
+
+pub(super) fn pv_cells(ui: Ui, row: usize, line: Memo<Vec<PvStep>>) -> impl IntoElement {
+    scroll().horizontal().flex_1().min_w_0().h_full().child(
+        view().flex_row().items_center().px_1().child(each(
+            move || line.with(|pv| pv.iter().copied().enumerate().collect::<Vec<_>>()),
+            |(ply, _)| *ply,
+            move |item, _| {
+                let ply = item.get_untracked().0;
+                let clear_hover = move || {
+                    if ui
+                        .app
+                        .try_with(|app| app.analysis_view.pv_hover == Some((row, ply)))
+                        == Some(true)
+                    {
+                        ui.update(|app| app.analysis_view.pv_hover = None);
+                    }
+                };
+                // Removing a cell from a shorter line does not send MouseLeave.
+                cleanup(clear_hover);
+                view()
+                    .test_id(&format!("pv-{row}-{ply}"))
+                    .h_full()
+                    .justify_center()
+                    .px_1()
+                    .rounded(theme::ITEM_RADIUS)
+                    .text_color(color(if row == 0 { theme::TEXT } else { SECONDARY }))
+                    .on_mouse_enter(move |_: &MouseEvent| {
+                        ui.update(|app| app.analysis_view.pv_hover = Some((row, ply)));
+                    })
+                    .on_mouse_leave(move |_: &MouseEvent| clear_hover())
+                    .hover(|s| s.bg(color(BLUE).opacity(0.2)).text_color(color(BLUE)))
+                    .child(single_line_text(
+                        move || crate::engine::format_pv_step(&item.get().1),
+                        18.,
+                    ))
+            },
+        )),
+    )
 }
 
 pub(super) fn score_color(score: Score) -> Hsla {
@@ -700,17 +839,7 @@ pub(super) fn score_color(score: Score) -> Hsla {
     } else if tenth < 0. {
         color(RED)
     } else {
-        rgba(0xffffffeb)
-    }
-}
-
-impl ReversiApp {
-    pub(super) fn analysis_open(&self) -> bool {
-        if self.compact_layout {
-            self.compact_analysis_open
-        } else {
-            self.settings.analysis_open
-        }
+        color(theme::TEXT)
     }
 }
 
@@ -738,7 +867,7 @@ fn analysis_button(
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(theme::CONTROL_RADIUS)
         .border_1()
         .border_color(rgba(0))
         .text_size(px(12.))
@@ -746,9 +875,9 @@ fn analysis_button(
         .font_weight(FontWeight::MEDIUM)
         .bg(move || {
             if analyzing.get() {
-                rgba(0xc45c5c33)
+                color(RED).opacity(0.16)
             } else {
-                rgba(0x7ba0c833)
+                color(BLUE).opacity(0.16)
             }
         })
         .text_color(move || {
@@ -761,9 +890,9 @@ fn analysis_button(
         .hover(move |s| {
             s.bg(move || {
                 if analyzing.get() {
-                    rgba(0xc45c5c4d)
+                    color(RED).opacity(0.24)
                 } else {
-                    rgba(0x7ba0c84d)
+                    color(BLUE).opacity(0.24)
                 }
             })
         })
@@ -787,16 +916,6 @@ fn analysis_button(
                 tr!("analyze")
             }
         }))
-}
-
-pub(super) fn shadow(tint: Hsla, y: f32, blur: f32, spread: f32) -> BoxShadow {
-    BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: tint.into(),
-        ..BoxShadow::default()
-    }
 }
 
 pub(super) fn focused_key(ui: Ui, key: &str) -> bool {

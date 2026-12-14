@@ -4,224 +4,359 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 use reversi_core::player_color::PlayerColor;
 
-use super::analysis::{animated_icon, shadow};
+use super::analysis::animated_icon;
 use super::assets::icon;
-use super::format::{ScorePrecision, display_score};
+use super::board::disc_view;
+use super::format::{ScorePrecision, display_score, tenth_score};
+use super::theme;
 use super::widgets::{control, flat_stone, focusable, single_line_text};
 use super::{
-    ACCENT, Action, BACKGROUND, BLUE, GOLD, MONO_FONT, PANEL, RED, ReversiApp, SECONDARY, Ui,
-    color, rgba,
+    ACCENT, Action, BACKGROUND, BLUE, GOLD, PANEL, RED, ReversiApp, SECONDARY, Ui, color, rgba,
 };
+use crate::game::{Game, MoveRecord};
 use crate::session::Activity;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum HistoryRow {
-    Move(usize),
-    Resume,
-    Result,
-}
-
-pub(super) fn render_sidebar(ui: Ui) -> impl IntoElement {
-    let desktop = computed(|| super::current_viewport().width.0 >= 1024.);
-    let players = view()
-        .flex_col()
-        .flex_shrink_0()
-        .gap(move || px(if desktop.get() { 12. } else { 10. }))
-        .p(move || px(if desktop.get() { 16. } else { 12. }))
-        .border_b_1()
-        .border_color(rgba(0xffffff1a))
-        .children(
-            [PlayerColor::Black, PlayerColor::White]
-                .into_iter()
-                .map(move |player| player_card(ui, player)),
-        );
+pub(super) fn render_sidebar(ui: Ui, stacked: Memo<bool>, height: Memo<f32>) -> impl IntoElement {
+    let compact = computed(move || ui.read(|app| app.compact_layout));
+    let show_rows = computed(move || !stacked.get() || height.get() >= 168.);
     view()
         .flex_col()
-        .w_full()
-        .h_full()
+        .size_full()
         .min_h_0()
         .bg(color(PANEL))
         .text_size(px(12.))
         .line_height(nsh_core::LineHeight::Multiple(1.4285714))
-        .child(players)
         .child(
             view()
+                .flex_col()
+                .style_when(stacked, |s| s.flex_row())
+                .flex_shrink_0()
+                .p_3()
+                .style_when(compact, |s| s.p_2())
+                .gap_2()
+                .border_b_1()
+                .border_color(color(theme::DIVIDER))
+                .children([PlayerColor::Black, PlayerColor::White].map(move |player| {
+                    player_card(ui, player)
+                        .style_when(compact, |s| s.h(px(48.)))
+                        .style_when(stacked, |s| s.flex_1())
+                })),
+        )
+        .child(history_header(ui, stacked, show_rows))
+        .child(when(show_rows, move || {
+            ui.reveal_history_cursor();
+            scroll()
+                .element_ref(&ui.app.with(|app| app.history_scroll))
                 .flex_1()
                 .min_h_0()
-                .flex_col()
+                .w_full()
                 .child(
                     view()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_end()
-                        .gap_1()
                         .px_2()
-                        .pt_2()
-                        .child(
-                            view()
-                                .relative()
-                                .child(control(
-                                    ui,
-                                    "copy",
-                                    "copy.svg",
-                                    "",
-                                    Action::Copy,
-                                    move || ui.read(|app| app.session.game().cursor > 0),
-                                ))
-                                .child(when(
-                                    move || ui.read(|app| app.copied_until.is_some()),
-                                    move || {
-                                        view()
-                                            .absolute()
-                                            .inset_0()
-                                            .pointer_events(PointerEvents::None)
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(color(PANEL))
-                                            .child(icon("check.svg", 14., ACCENT))
-                                    },
-                                )),
-                        )
-                        .child(control(
-                            ui,
-                            "history-first",
-                            "chevron-first.svg",
-                            "",
-                            Action::Navigate(0),
-                            move || ui.read(|app| navigation(app) && app.session.game().cursor > 0),
-                        ))
-                        .child(control(
-                            ui,
-                            "undo",
-                            "chevron-left.svg",
-                            "",
-                            Action::Previous,
-                            move || ui.read(|app| navigation(app) && app.session.game().cursor > 0),
-                        ))
-                        .child(control(
-                            ui,
-                            "redo",
-                            "chevron-right.svg",
-                            "",
-                            Action::Next,
+                        .py_1()
+                        .min_h(percentage(1_f32))
+                        .child(when(
                             move || {
                                 ui.read(|app| {
-                                    navigation(app)
-                                        && app.session.game().cursor
-                                            < app.session.game().history.len()
+                                    app.session.game().history.is_empty()
+                                        && app.ai_resume_label().is_none()
                                 })
+                            },
+                            move || {
+                                view()
+                                    .flex_1()
+                                    .min_h(percentage(1_f32))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .text_color(color(SECONDARY))
+                                    .child(icon("list.svg", 20., SECONDARY))
+                                    .child(text(move || tr!("no_moves_yet")))
                             },
                         ))
-                        .child(control(
-                            ui,
-                            "history-last",
-                            "chevron-last.svg",
-                            "",
-                            Action::Latest,
-                            move || {
-                                ui.read(|app| {
-                                    navigation(app)
-                                        && app.session.game().cursor
-                                            < app.session.game().history.len()
-                                })
-                            },
-                        )),
-                )
-                .child(
-                    scroll()
-                        .element_ref(&ui.app.with(|app| app.history_scroll))
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(
-                            view()
-                                .p_2()
-                                .min_h(percentage(1_f32))
-                                .child(when(
-                                    move || {
-                                        ui.read(|app| {
-                                            app.session.game().history.is_empty()
-                                                && app.ai_resume_label().is_none()
-                                        })
-                                    },
-                                    move || {
+                        .child(each(
+                            move || ui.read(|app| history_rows(app.session.game())),
+                            |row| *row,
+                            move |row, number| {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .mb(px(2.))
+                                    .child(
+                                        text(move || (number.get() + 1).to_string())
+                                            .w_6()
+                                            .text_center()
+                                            .text_color(color(SECONDARY)),
+                                    )
+                                    .children(row.get_untracked().map(|index| {
                                         view()
                                             .flex_1()
-                                            .min_h(percentage(1_f32))
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_2()
-                                            .text_color(color(SECONDARY))
-                                            .child(icon("list.svg", 20., SECONDARY))
-                                            .child(text(move || tr!("no_moves_yet")))
-                                    },
-                                ))
-                                .child(each(
-                                    move || {
-                                        ui.read(|app| {
-                                            let game = app.session.game();
-                                            let mut rows =
-                                                Vec::with_capacity(game.history.len() + 2);
-                                            rows.extend((0..game.cursor).map(HistoryRow::Move));
-                                            if app.ai_resume_label().is_some() {
-                                                rows.push(HistoryRow::Resume);
-                                            }
-                                            rows.extend(
-                                                (game.cursor..game.history.len())
-                                                    .map(HistoryRow::Move),
-                                            );
-                                            let last = game
-                                                .history
-                                                .last()
-                                                .map_or(game.initial, |record| record.position);
-                                            if last.game_over() {
-                                                rows.push(HistoryRow::Result);
-                                            }
-                                            rows
-                                        })
-                                    },
-                                    |row| *row,
-                                    move |row, _| match row.get_untracked() {
-                                        HistoryRow::Move(index) => {
-                                            history_row(ui, index).into_element()
-                                        }
-                                        HistoryRow::Resume => view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .mb(px(2.))
-                                            .child(view().w_8())
-                                            .child(
-                                                view().flex_1().min_w_0().px_2().child(
-                                                    control(
-                                                        ui,
-                                                        "ai-resume",
-                                                        "play.svg",
-                                                        move || {
-                                                            ui.read(|app| {
-                                                                app.ai_resume_label()
-                                                                    .unwrap_or_default()
-                                                            })
-                                                        },
-                                                        Action::Pause,
-                                                        || true,
-                                                    )
-                                                    .px_3()
-                                                    .gap(px(6.))
-                                                    .border_1()
-                                                    .border_color(rgba(0x43a57599))
-                                                    .bg(rgba(0x43a57526))
-                                                    .text_color(color(ACCENT)),
-                                                ),
-                                            )
-                                            .into_element(),
-                                        HistoryRow::Result => result_row(ui).into_element(),
-                                    },
-                                )),
-                        ),
+                                            .min_w_0()
+                                            .child(index.map(|i| history_cell(ui, i)))
+                                    }))
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                ui.read(|app| {
+                                    let game = app.session.game();
+                                    game.history
+                                        .last()
+                                        .map_or(game.initial, |r| r.position)
+                                        .game_over()
+                                })
+                            },
+                            move || result_row(ui),
+                        )),
+                )
+        }))
+        .child(when(
+            move || !stacked.get(),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .child(resume_button(ui))
+                    .child(mistake_controls(ui, false))
+                    .child(history_controls(ui, false))
+            },
+        ))
+}
+
+fn resume_button(ui: Ui) -> impl IntoElement {
+    when(
+        move || ui.read(|app| app.ai_resume_label().is_some()),
+        move || {
+            view().items_center().py_1().child(
+                control(
+                    ui,
+                    "ai-resume",
+                    "play.svg",
+                    move || ui.read(|app| app.ai_resume_label().unwrap_or_default()),
+                    Action::Pause,
+                    || true,
+                )
+                .gap(px(6.))
+                .border_color(color(ACCENT).opacity(0.6))
+                .bg(theme::selected_bg())
+                .text_color(color(ACCENT)),
+            )
+        },
+    )
+}
+
+fn move_count(game: &Game) -> SharedString {
+    let moves = |records: &[MoveRecord]| records.iter().filter(|r| r.square.is_some()).count();
+    let total = moves(&game.history);
+    if game.cursor < game.history.len() {
+        let current = moves(&game.history[..game.cursor]);
+        tr!("move_progress", current = current, total = total)
+    } else if total == 1 {
+        tr!("one_move")
+    } else {
+        tr!("move_count", count = total)
+    }
+}
+
+fn history_header(ui: Ui, stacked: Memo<bool>, show_rows: Memo<bool>) -> View {
+    view()
+        .flex_col()
+        .flex_shrink_0()
+        .px_2()
+        .pt_2()
+        .style_when(stacked, |s| s.pt_0())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .pl_2()
+                .style_when(stacked, |s| s.h_9())
+                .gap_2()
+                .child(
+                    text(move || tr!("move_history"))
+                        .style_when(
+                            move || stacked.get() && ui.read(|app| app.ai_resume_label().is_some()),
+                            |s| s.hidden(),
+                        )
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text(move || ui.read(|app| move_count(app.session.game())))
+                        .flex_1()
+                        .text_color(color(SECONDARY)),
+                )
+                .child(when(stacked, move || resume_button(ui)))
+                .child(when(stacked, move || mistake_controls(ui, true)))
+                .child(when(stacked, move || history_controls(ui, true)))
+                .child(
+                    view()
+                        .relative()
+                        .child(control(
+                            ui,
+                            "copy",
+                            "copy.svg",
+                            "",
+                            Action::Copy,
+                            move || ui.read(|app| app.session.game().cursor > 0),
+                        ))
+                        .child(when(
+                            move || ui.read(|app| app.copied_until.is_some()),
+                            move || {
+                                view()
+                                    .absolute()
+                                    .inset_0()
+                                    .pointer_events(PointerEvents::None)
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(color(PANEL))
+                                    .child(icon("check.svg", 14., ACCENT))
+                            },
+                        )),
                 ),
         )
+        .child(when(
+            move || show_rows.get() && ui.read(|app| !app.session.game().history.is_empty()),
+            move || {
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .py_1()
+                    .text_color(color(SECONDARY))
+                    .child(view().w_6())
+                    .children([PlayerColor::Black, PlayerColor::White].map(move |player| {
+                        view()
+                            .flex_1()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .pl(px(6.))
+                            .child(flat_stone(player == PlayerColor::Black, 16.))
+                            .child(text(move || ui.read(|app| app.color(player))))
+                    }))
+            },
+        ))
+}
+
+fn mistake_controls(ui: Ui, inline: bool) -> impl IntoElement {
+    when(
+        move || {
+            ui.read(|app| {
+                app.session
+                    .analyses()
+                    .keys()
+                    .any(|&i| app.mistake_color(i).is_some())
+            })
+        },
+        move || {
+            let width = signal(0.);
+            let icons_only = move || {
+                inline || (width.get() < 272. && ui.read(|app| app.settings.locale() == "en"))
+            };
+            let row = view().flex_row().items_center().gap_1().justify_center();
+            let row = if inline {
+                row
+            } else {
+                row.border_t_1()
+                    .border_color(color(theme::DIVIDER))
+                    .py_1()
+                    .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
+            };
+            let jump = move |id: &'static str, icon, action| {
+                let forward = matches!(action, Action::NextMistake);
+                control(
+                    ui,
+                    id,
+                    icon,
+                    move || {
+                        if icons_only() {
+                            SharedString::default()
+                        } else if forward {
+                            tr!("next_mistake")
+                        } else {
+                            tr!("previous_mistake")
+                        }
+                    },
+                    action,
+                    move || ui.read(|app| navigation(app) && app.mistake_target(forward).is_some()),
+                )
+                .px(px(2.))
+                .text_size(px(12.))
+                .when(forward, |s| s.flex_row_reverse())
+            };
+            row.child(jump(
+                "previous-mistake",
+                "chevron-left.svg",
+                Action::PreviousMistake,
+            ))
+            .child(when(icons_only, || {
+                view()
+                    .size(px(6.))
+                    .bg(color(GOLD))
+                    .rotate(radians(std::f32::consts::FRAC_PI_4))
+            }))
+            .child(jump(
+                "next-mistake",
+                "chevron-right.svg",
+                Action::NextMistake,
+            ))
+        },
+    )
+}
+
+fn history_controls(ui: Ui, inline: bool) -> View {
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .when(!inline, |s| {
+            s.gap_3()
+                .py_2()
+                .border_t_1()
+                .border_color(color(theme::DIVIDER))
+        })
+        .child(control(
+            ui,
+            "history-first",
+            "chevron-first.svg",
+            "",
+            Action::Navigate(0),
+            move || ui.read(|app| navigation(app) && app.session.game().cursor > 0),
+        ))
+        .child(control(
+            ui,
+            "undo",
+            "chevron-left.svg",
+            "",
+            Action::Previous,
+            move || ui.read(|app| navigation(app) && app.session.game().cursor > 0),
+        ))
+        .child(control(
+            ui,
+            "redo",
+            "chevron-right.svg",
+            "",
+            Action::Next,
+            move || {
+                ui.read(|app| {
+                    navigation(app) && app.session.game().cursor < app.session.game().history.len()
+                })
+            },
+        ))
+        .child(control(
+            ui,
+            "history-last",
+            "chevron-last.svg",
+            "",
+            Action::Latest,
+            move || {
+                ui.read(|app| {
+                    navigation(app) && app.session.game().cursor < app.session.game().history.len()
+                })
+            },
+        ))
 }
 
 fn navigation(app: &ReversiApp) -> bool {
@@ -231,7 +366,7 @@ fn navigation(app: &ReversiApp) -> bool {
     )
 }
 
-fn player_card(ui: Ui, player: PlayerColor) -> impl IntoElement {
+fn player_card(ui: Ui, player: PlayerColor) -> View {
     let ai = computed(move || ui.read(|app| app.settings.ai_color() == Some(player)));
     let active = computed(move || {
         ui.read(|app| {
@@ -242,40 +377,136 @@ fn player_card(ui: Ui, player: PlayerColor) -> impl IntoElement {
     let thinking = computed(move || {
         ai.get() && active.get() && ui.read(|app| app.session.activity() == Some(Activity::Move))
     });
-    view()
-        .min_w_0()
-        .overflow_hidden()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded(px(14.))
-        .border_2()
-        .border_color(move || {
-            if active.get() {
-                color(ACCENT)
+    let narrow = signal(false);
+    let timed = computed(move || ai.get() && ui.read(|app| app.settings.timed));
+    let name = move || {
+        ui.read(|app| match app.settings.ai_color() {
+            None => app.color(player),
+            Some(color) if color == player => "AI".into(),
+            Some(_) => tr!("you"),
+        })
+    };
+    let detail = move || {
+        ui.read(|app| {
+            if app.settings.ai_color() == Some(player) {
+                return format!("Lv.{}", app.settings.ai_level);
+            }
+            let order = if player == app.session.game().initial.turn {
+                tr!("plays_first")
             } else {
-                rgba(0xffffff1a)
+                tr!("plays_second")
+            };
+            if app.settings.ai_color().is_none() {
+                order.to_string()
+            } else {
+                format!("{} · {order}", app.color(player))
             }
         })
-        .bg(move || {
-            color(PANEL).blend(if active.get() {
-                rgba(0x43a57526)
-            } else {
-                rgba(0xffffff0d)
-            })
+    };
+    view()
+        .min_w_0()
+        .flex_row()
+        .items_center()
+        .h(px(60.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            narrow.set(bounds.size.width.0 < 204.);
         })
-        .shadow([shadow(rgba(0x00000066), 1., 2., 0.)])
+        .gap(move || px(if narrow.get() { 4. } else { 8. }))
+        .pr_2()
+        .rounded(theme::CARD_RADIUS)
         .style_when(
-            move || active.get(),
-            |s| {
-                s.shadow([
-                    shadow(rgba(0x43a57533), 4., 8., -2.),
-                    shadow(rgba(0x43a57533), 0., 0., 1.),
-                ])
-            },
+            || !reduce_motion(),
+            |s| s.transition_colors().duration(140.).ease_out(),
         )
-        .child(flat_stone(player == PlayerColor::Black, 40.))
+        .bg(move || {
+            if active.get() {
+                theme::selected_bg()
+            } else {
+                color(theme::SURFACE)
+            }
+        })
+        .child(
+            view()
+                .w(px(3.))
+                .h(px(32.))
+                .rounded(px(2.))
+                .style_when(
+                    || !reduce_motion(),
+                    |s| s.transition_colors().duration(140.).ease_out(),
+                )
+                .bg(move || if active.get() { color(ACCENT) } else { rgba(0) }),
+        )
+        .child(
+            disc_view(move || player.into()).size(move || px(if narrow.get() { 22. } else { 40. })),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            single_line_text(name, 19.)
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(when(
+                            move || active.get(),
+                            move || {
+                                when(thinking, move || {
+                                    animated_icon(
+                                        "loader-circle.svg",
+                                        14.,
+                                        BLUE,
+                                        Duration::from_secs(1),
+                                        true,
+                                    )
+                                })
+                                .otherwise(move || {
+                                    single_line_text(move || tr!("to_move"), 17.)
+                                        .px(px(5.))
+                                        .rounded(theme::ITEM_RADIUS)
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(color(ACCENT))
+                                        .bg(color(ACCENT).opacity(0.12))
+                                })
+                            },
+                        )),
+                )
+                .child(when(timed, move || player_clock(ui)).otherwise(move || {
+                    single_line_text(detail, 17.)
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(color(SECONDARY))
+                })),
+        )
+        .child(when(
+            move || thinking.get(),
+            move || {
+                control(
+                    ui,
+                    if player == PlayerColor::Black {
+                        "ai-control-black"
+                    } else {
+                        "ai-control-white"
+                    },
+                    "stop-circle.svg",
+                    "",
+                    Action::Pause,
+                    || true,
+                )
+                .border_color(color(RED).opacity(0.4))
+                .bg(color(BACKGROUND))
+                .text_color(color(RED))
+            },
+        ))
         .child(
             text(move || {
                 ui.read(|app| {
@@ -288,133 +519,115 @@ fn player_card(ui: Ui, player: PlayerColor) -> impl IntoElement {
                     .to_string()
                 })
             })
-            .flex_shrink_0()
+            .w(px(32.))
+            .text_right()
+            .tabular_nums()
             .text_size(px(24.))
-            .line_height(nsh_core::LineHeight::Multiple(1_f32))
+            .line_height(nsh_core::LineHeight::Multiple(1.2))
             .font_weight(FontWeight::BOLD),
-        )
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .line_height(nsh_core::LineHeight::Multiple(1.4285714))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if thinking.get() {
-                        color(BLUE)
-                    } else {
-                        rgba(0xffffff99)
-                    }
-                })
-                .child(
-                    when(
-                        move || thinking.get(),
-                        move || {
-                            animated_icon(
-                                "loader-circle.svg",
-                                16.,
-                                BLUE,
-                                Duration::from_secs(1),
-                                true,
-                            )
-                        },
-                    )
-                    .otherwise(move || {
-                        when(move || ai.get(), move || icon("bot.svg", 16., BLUE))
-                            .otherwise(move || icon("user.svg", 16., SECONDARY))
-                    }),
-                )
-                .child(
-                    single_line_text(
-                        move || {
-                            let is_thinking = thinking.get();
-                            let is_ai = ai.get();
-                            ui.read(|app| {
-                                if is_thinking {
-                                    tr!("thinking")
-                                } else if is_ai {
-                                    if app.settings.timed {
-                                        "AI".into()
-                                    } else {
-                                        format!("AI Lv.{}", app.settings.ai_level).into()
-                                    }
-                                } else if app.settings.ai_color().is_none() {
-                                    app.color(player)
-                                } else {
-                                    tr!("you")
-                                }
-                            })
-                        },
-                        12. * 20. / 14.,
-                    )
-                    .truncate(),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .min_w_0()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(6.))
-                .child(when(
-                    move || thinking.get(),
-                    move || {
-                        control(
-                            ui,
-                            if player == PlayerColor::Black {
-                                "ai-control-black"
-                            } else {
-                                "ai-control-white"
-                            },
-                            "stop-circle.svg",
-                            "",
-                            Action::Pause,
-                            || true,
-                        )
-                        .h_7()
-                        .gap(px(6.))
-                        .border_1()
-                        .border_color(rgba(0xc45c5c66))
-                        .bg(color(BACKGROUND))
-                        .text_color(color(RED))
-                    },
-                ))
-                .child(when(
-                    move || ai.get() && ui.read(|app| app.settings.timed),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .px_2()
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgba(0xffffff1a))
-                            .bg(rgba(0xffffff0d))
-                            .text_size(px(12.))
-                            .line_height(nsh_core::LineHeight::Multiple(1.5))
-                            .font_family(MONO_FONT)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color(SECONDARY))
-                            .child(icon("clock.svg", 14., SECONDARY))
-                            .child(text(move || {
-                                ui.read(|app| {
-                                    let seconds = app.session.clock_ms() / 1000;
-                                    format!("{}:{:02}", seconds / 60, seconds % 60)
-                                })
-                            }))
-                    },
-                )),
         )
 }
 
-fn history_row(ui: Ui, index: usize) -> impl IntoElement {
+fn player_clock(ui: Ui) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .text_color(color(SECONDARY))
+        .child(icon("clock.svg", 14., SECONDARY))
+        .child(
+            text(move || {
+                ui.read(|app| {
+                    let seconds = app.session.clock_ms() / 1000;
+                    format!("{}:{:02}", seconds / 60, seconds % 60)
+                })
+            })
+            .tabular_nums(),
+        )
+}
+
+// Passes have their own cells. A game starting with White leaves the first black cell empty.
+fn history_rows(game: &Game) -> Vec<[Option<usize>; 2]> {
+    let mut rows: Vec<[Option<usize>; 2]> = Vec::new();
+    for (index, record) in game.history.iter().enumerate() {
+        match (record.player, rows.last_mut()) {
+            (PlayerColor::Black, _) => rows.push([Some(index), None]),
+            (PlayerColor::White, Some([_, white])) => *white = Some(index),
+            (PlayerColor::White, None) => rows.push([None, Some(index)]),
+        }
+    }
+    rows
+}
+
+fn history_cell(ui: Ui, index: usize) -> impl IntoElement {
+    let marker = computed(move || ui.read(|app| app.mistake_color(index)));
+    view()
+        .on_mouse_enter(move |_: &MouseEvent| {
+            ui.update(|app| {
+                app.analysis_view.hover = Some(index);
+                app.analysis_view.pointer = None;
+            });
+        })
+        .on_mouse_leave(move |_: &MouseEvent| {
+            ui.update(|app| {
+                if app.analysis_view.hover == Some(index) && app.analysis_view.pointer.is_none() {
+                    app.analysis_view.hover = None;
+                }
+            });
+        })
+        .child(history_button(ui, index, marker))
+        .child(when(
+            move || {
+                marker.get().is_some()
+                    && ui.read(|app| {
+                        app.analysis_view.hover == Some(index)
+                            && app.analysis_view.pointer.is_none()
+                    })
+            },
+            move || {
+                let details = computed(move || {
+                    ui.read(|app| {
+                        app.session
+                            .analyses()
+                            .get(&index)
+                            .map(|a| {
+                                (
+                                    format!("{} {}", tr!("best"), a.best_move),
+                                    format!("{} {:.1}", tr!("loss"), tenth_score(a.score_loss)),
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                });
+                overlay()
+                    .placement(Placement::Left)
+                    .offset(px(6.))
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        view()
+                            .px_3()
+                            .py_2()
+                            .gap_1()
+                            .rounded(theme::CONTROL_RADIUS)
+                            .bg(color(theme::POPOVER))
+                            .shadow(theme::popover_shadow())
+                            .text_color(color(theme::TEXT))
+                            .child(text(move || details.get().0).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                text(move || details.get().1)
+                                    .text_color(move || color(marker.get().unwrap_or(SECONDARY))),
+                            ),
+                    )
+            },
+        ))
+}
+
+fn history_button(ui: Ui, index: usize, marker: Memo<Option<u32>>) -> impl IntoElement {
+    let current_move = move || {
+        ui.read(|app| app.session.game().cursor > 0 && app.session.previous_cursor() == index)
+    };
+    let hovered = move || ui.read(|app| app.analysis_view.hover == Some(index));
+    let selected = move || current_move() || ui.read(|app| app.session.game().cursor == index + 1);
     let id = format!("history-{index}");
     let enabled = move || ui.read(navigation);
     let activate = move || {
@@ -441,123 +654,99 @@ fn history_row(ui: Ui, index: usize) -> impl IntoElement {
                     })
             })
         })
-        .selected(move || ui.read(|app| app.session.game().cursor == index + 1))
+        .selected(selected)
+        .relative()
+        .w_full()
         .flex_row()
         .items_center()
-        .gap_1()
-        .mb(px(2.))
-        .rounded(px(8.))
+        .justify_between()
+        .pl(px(14.))
+        .pr_1()
+        .h(px(28.))
+        .rounded(theme::ITEM_RADIUS)
         .bg(move || {
-            ui.read(|app| {
-                if app.session.game().cursor == index + 1 {
-                    rgba(0x43a5751a)
-                } else {
-                    rgba(0)
-                }
-            })
+            if hovered() {
+                theme::hover_bg()
+            } else if selected() {
+                theme::selected_bg()
+            } else {
+                rgba(0)
+            }
         })
         .opacity(move || {
-            ui.read(|app| {
-                if index >= app.session.game().cursor {
-                    0.4_f32
-                } else {
-                    1_f32
-                }
-            })
+            if !hovered()
+                && ui.read(|app| {
+                    index >= app.session.game().cursor
+                        && !app.session.analyses().contains_key(&index)
+                })
+            {
+                0.45_f32
+            } else {
+                1_f32
+            }
         })
         .style_when(
             move || ui.is_focus_visible(&focus_id),
             |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),
         )
-        .hover(|s| s.bg(rgba(0xffffff14)))
         .on_press(activate)
+        .child(when(current_move, || {
+            view()
+                .test_id("history-selection")
+                .absolute()
+                .left_0()
+                .top_1()
+                .w(px(3.))
+                .h(px(20.))
+                .rounded_full()
+                .bg(color(ACCENT))
+        }))
+        .child(when(
+            move || marker.get().is_some(),
+            move || {
+                view()
+                    .test_id(&format!("mistake-{index}"))
+                    .absolute()
+                    .left(px(6.))
+                    .top(px(11.))
+                    .size(px(6.))
+                    .bg(move || color(marker.get().unwrap_or(SECONDARY)))
+                    .style_when(move || marker.get() == Some(GOLD), |s| s.rounded_full())
+                    .style_when(
+                        move || marker.get() == Some(RED),
+                        |s| s.rotate(radians(std::f32::consts::FRAC_PI_4)),
+                    )
+            },
+        ))
         .child(
-            text(format!("{}.", index + 1))
-                .w_8()
-                .text_center()
-                .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .line_height(nsh_core::LineHeight::Multiple(1.5))
-                .text_color(color(SECONDARY)),
+            single_line_text(
+                move || {
+                    ui.read(|app| {
+                        app.session.game().history.get(index).map_or_else(
+                            SharedString::default,
+                            |r| {
+                                r.square
+                                    .map_or_else(|| tr!("pass"), |s| s.to_string().into())
+                            },
+                        )
+                    })
+                },
+                18.,
+            )
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD),
         )
         .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .px_2()
-                .py_1()
-                .child(
-                    when(
-                        move || {
-                            ui.read(|app| {
-                                app.session
-                                    .game()
-                                    .history
-                                    .get(index)
-                                    .is_some_and(|r| r.player == PlayerColor::Black)
-                            })
-                        },
-                        || flat_stone(true, 16.),
-                    )
-                    .otherwise(|| flat_stone(false, 16.)),
-                )
-                .child(
-                    single_line_text(
-                        move || {
-                            ui.read(|app| {
-                                app.session.game().history.get(index).map_or_else(
-                                    SharedString::default,
-                                    |r| {
-                                        r.square
-                                            .map_or_else(|| tr!("pass"), |s| s.to_string().into())
-                                    },
-                                )
-                            })
-                        },
-                        12. * 20. / 14.,
-                    )
-                    .font_weight(FontWeight::MEDIUM),
-                )
-                .child(when(
-                    move || {
-                        ui.read(|app| {
-                            app.session
-                                .game()
-                                .history
-                                .get(index)
-                                .is_some_and(|r| r.score.is_some())
-                        })
-                    },
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .ml_2()
-                            .child(icon("bot.svg", 12., BLUE))
-                            .child(
-                                text(move || {
-                                    ui.read(|app| {
-                                        app.session
-                                            .game()
-                                            .history
-                                            .get(index)
-                                            .and_then(|r| r.score)
-                                            .map_or_else(String::new, |score| {
-                                                display_score(score, ScorePrecision::Tenth)
-                                            })
-                                    })
-                                })
-                                .text_size(px(12.))
-                                .line_height(nsh_core::LineHeight::Multiple(1.5))
-                                .font_family(MONO_FONT)
-                                .text_color(color(SECONDARY)),
-                            )
-                    },
-                )),
+            text(move || {
+                ui.read(|app| {
+                    app.review_score(index).map_or_else(String::new, |score| {
+                        display_score(score, ScorePrecision::Tenth)
+                    })
+                })
+            })
+            .font_family(super::MONO_FONT)
+            .text_size(px(12.))
+            .text_color(color(SECONDARY)),
         )
 }
 
@@ -576,7 +765,6 @@ fn result_row(ui: Ui) -> impl IntoElement {
                 }
             })
         })
-        .child(view().w_8())
         .child(
             view()
                 .flex_1()
@@ -604,6 +792,18 @@ fn result_row(ui: Ui) -> impl IntoElement {
 }
 
 impl ReversiApp {
+    pub(super) fn mistake_target(&self, forward: bool) -> Option<usize> {
+        let game = self.session.game();
+        let flagged = |&i: &usize| self.mistake_color(i).is_some();
+        // The cursor includes an automatic pass immediately after the selected move.
+        let index = if forward {
+            (game.cursor..game.history.len()).find(flagged)
+        } else {
+            (0..self.session.previous_cursor()).rfind(flagged)
+        };
+        index.map(|i| i + 1)
+    }
+
     pub(super) fn ai_resume_label(&self) -> Option<SharedString> {
         let position = self.session.game().position();
         let waiting = !self.session.is_solving()

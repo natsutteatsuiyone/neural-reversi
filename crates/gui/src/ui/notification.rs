@@ -4,8 +4,11 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use super::assets::icon;
+use super::theme;
 use super::widgets::focusable;
 use super::{ACCENT, BLUE, GOLD, SECONDARY, Ui, color, rgba};
+
+const TRANSITION_MS: u64 = 200;
 
 pub(super) struct Notification {
     message: String,
@@ -13,7 +16,6 @@ pub(super) struct Notification {
     icon: &'static str,
     until: Option<Instant>,
     hover_remaining: Option<Duration>,
-    height: Points,
     remove_at: Option<Instant>,
     generation: u64,
 }
@@ -26,7 +28,6 @@ impl Default for Notification {
             icon: "info.svg",
             until: None,
             hover_remaining: None,
-            height: px(0.),
             remove_at: None,
             generation: 0,
         }
@@ -60,15 +61,9 @@ impl Notification {
     }
 
     pub(super) fn show_error(&mut self, message: String, description: String) {
-        let height = if self.is_visible() {
-            self.height
-        } else {
-            px(0.)
-        };
         *self = Self {
             message,
             description,
-            height,
             generation: self.generation.wrapping_add(1),
             ..Self::default()
         };
@@ -81,17 +76,11 @@ impl Notification {
         icon: &'static str,
         until: Instant,
     ) {
-        let height = if self.is_visible() {
-            self.height
-        } else {
-            px(0.)
-        };
         *self = Self {
             message,
             description,
             icon,
             until: Some(until),
-            height,
             generation: self.generation.wrapping_add(1),
             ..Self::default()
         };
@@ -101,7 +90,7 @@ impl Notification {
         let mut changed = false;
         if self.until.is_some_and(|until| now >= until) {
             self.until = None;
-            self.remove_at = Some(now + Duration::from_millis(200));
+            self.remove_at = Some(now + Duration::from_millis(TRANSITION_MS));
             changed = true;
         }
         if self.remove_at.is_some_and(|remove_at| now >= remove_at) {
@@ -131,7 +120,6 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
         move || ui.read(|app| app.notification.is_visible()),
         move || {
             let visible = animated_value(0.);
-            let offset = animated_value(0.);
             let generation = stored(None::<u64>);
             let width = computed(|| {
                 let width = super::current_viewport().width.0;
@@ -145,30 +133,27 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                 ui.read(|app| {
                     (
                         app.notification.generation,
-                        app.notification.height.0,
                         app.notification.remove_at.is_some(),
                     )
                 })
             });
             effect(move || {
-                let (next, height, exiting) = transition.get();
-                if height <= 0. {
-                    return;
-                }
+                let (next, exiting) = transition.get();
                 let first = generation.get() != Some(next);
                 if first {
                     generation.replace(Some(next));
                     visible.set(0.);
-                    offset.set(-height);
                 }
                 let to = if exiting { 0. } else { 1. };
                 if reduce_motion() {
                     visible.set(to);
-                    offset.set(0.);
                 } else {
-                    let duration = if exiting { 200. } else { 400. };
-                    drop(visible.timing(to, duration, Easing::EASE));
-                    drop(offset.timing(if exiting { -height } else { 0. }, duration, Easing::EASE));
+                    let easing = if exiting {
+                        Easing::Bezier(0.4, 0., 1., 1.)
+                    } else {
+                        Easing::Bezier(0., 0., 0.2, 1.)
+                    };
+                    drop(visible.timing(to, TRANSITION_MS as f32, easing));
                 }
             });
             view()
@@ -184,31 +169,19 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                     })
                 })
                 .bind_opacity(&visible)
-                .bind_translate_y(&offset)
+                .bind_translate_y(&visible.mul(10.).add(-10.))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .gap(px(6.))
                         .p_4()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(move || color(if dark() { 0x333333 } else { 0xededed }))
-                        .bg(move || color(if dark() { 0x000000 } else { 0xffffff }))
-                        .text_color(move || color(if dark() { 0xfcfcfc } else { 0x171717 }))
+                        .rounded(theme::CARD_RADIUS)
+                        .bg(color(theme::POPOVER))
+                        .text_color(color(theme::TEXT))
                         .text_size(px(13.))
                         .line_height(nsh_core::LineHeight::Multiple(1.5))
-                        .shadow([BoxShadow {
-                            offset_y: px(4.),
-                            blur: px(12.),
-                            color: rgba(0x0000001a).into(),
-                            ..BoxShadow::default()
-                        }])
-                        .on_layout(move |bounds: &Bounds<Points>| {
-                            if ui.read(|app| app.notification.height) != bounds.size.height {
-                                ui.update(|app| app.notification.height = bounds.size.height);
-                            }
-                        })
+                        .shadow(theme::popover_shadow())
                         .on_mouse_enter(move |_: &MouseEvent| {
                             ui.update(|app| app.notification.hover(true))
                         })
@@ -259,9 +232,7 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                                         })
                                         .font_weight(FontWeight::NORMAL)
                                         .line_height(nsh_core::LineHeight::Multiple(1.4))
-                                        .text_color(
-                                            move || color(if dark() { 0xe8e8e8 } else { 0x3f3f3f }),
-                                        )
+                                        .text_color(color(SECONDARY))
                                     },
                                 )),
                         )
@@ -282,17 +253,9 @@ pub(super) fn render_notification(ui: Ui) -> impl IntoElement {
                                     .flex_shrink_0()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(6.))
+                                    .rounded(theme::ITEM_RADIUS)
                                     .bg(rgba(0))
-                                    .hover(|s| {
-                                        s.bg(move || {
-                                            if dark() {
-                                                rgba(0xffffff1a)
-                                            } else {
-                                                rgba(0x00000014)
-                                            }
-                                        })
-                                    })
+                                    .hover(|s| s.bg(theme::hover_bg()))
                                     .style_when(
                                         move || ui.is_focus_visible("notification-close"),
                                         |s| s.inset_ring(px(2.)).inset_ring_color(color(ACCENT)),

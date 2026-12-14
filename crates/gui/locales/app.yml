@@ -9,12 +9,12 @@ white:
 you:
   en: "You"
   ja: "あなた"
+to_move:
+  en: "To move"
+  ja: "手番"
 pass:
   en: "Pass"
   ja: "パス"
-thinking:
-  en: "Thinking..."
-  ja: "思考中..."
 settings_load_failed:
   en: "Settings could not be loaded. Starting with the defaults."
   ja: "設定を読み込めませんでした。既定の設定で起動します。"
@@ -85,6 +85,18 @@ start:
 resume:
   en: "Resume"
   ja: "再開"
+move_history:
+  en: "History"
+  ja: "棋譜"
+move_count:
+  en: "%{count} moves"
+  ja: "%{count}手"
+one_move:
+  en: "1 move"
+  ja: "1手"
+move_progress:
+  en: "%{current} / %{total}"
+  ja: "%{current} / %{total}手"
 no_moves_yet:
   en: "No moves yet"
   ja: "まだ着手がありません"
@@ -113,15 +125,48 @@ abort:
 analyze:
   en: "Analyze"
   ja: "解析"
+best_move:
+  en: "Best move"
+  ja: "最善手"
 nodes:
-  en: "Nodes:"
-  ja: "ノード:"
+  en: "Nodes"
+  ja: "ノード数"
+search_for_move:
+  en: "Move %{number} search"
+  ja: "第%{number}手の探索"
+black_perspective:
+  en: "Black’s perspective"
+  ja: "黒視点"
+ai_perspective:
+  en: "AI view (%{color})"
+  ja: "AI視点（%{color}）"
+evaluation_chart:
+  en: "Evaluation by move"
+  ja: "手ごとの評価値"
+analysis_first_move:
+  en: "Play a move to begin analysis."
+  ja: "着手すると棋譜を解析できます"
+analysis_prompt:
+  en: "Select Analyze to evaluate the moves in this game."
+  ja: "「解析」で各手の評価値を確認できます"
+analysis_results:
+  en: "Open Evaluation to review the analyzed moves."
+  ja: "「評価値」で各手の解析結果を確認できます"
+human_log:
+  en: "The thinking log is available in games against AI."
+  ja: "思考ログはAI対戦で表示されます"
 depth:
   en: "Depth"
   ja: "深さ"
 score:
   en: "Score"
   ja: "評価"
+pv_hint:
+  en: "Hover a move to preview"
+  ja: "手にカーソルを合わせてプレビュー"
+pv_preview:
+  en: "PV preview · #%{ply}  %{square}"
+  ja: "読み筋プレビュー · %{ply}手目  %{square}"
 pv_line:
   en: "PV Line"
   ja: "読み筋"
@@ -160,12 +205,24 @@ vs_ai:
 vs_human:
   en: "vs Human"
   ja: "対人戦"
+local_game:
+  en: "Two players"
+  ja: "2人で対戦"
+local_game_hint:
+  en: "Take turns on this device. Black moves first."
+  ja: "同じ端末で、黒から交互に打ちます。"
 you_play:
   en: "You play"
   ja: "あなたの色"
+plays_first:
+  en: "Moves first"
+  ja: "先手"
+plays_second:
+  en: "Moves second"
+  ja: "後手"
 ai_mode:
-  en: "AI Mode"
-  ja: "AIモード"
+  en: "AI settings"
+  ja: "AIの設定"
 timed:
   en: "Timed"
   ja: "持ち時間"
@@ -173,14 +230,23 @@ ai_level:
   en: "AI Level"
   ja: "AIレベル"
 time_per_game:
-  en: "Time per game"
-  ja: "持ち時間"
+  en: "AI time per game"
+  ja: "AIの持ち時間（1局）"
+time_seconds:
+  en: "%{seconds}s"
+  ja: "%{seconds}秒"
+time_minutes:
+  en: "%{minutes}m"
+  ja: "%{minutes}分"
+time_minutes_seconds:
+  en: "%{minutes}m %{seconds}s"
+  ja: "%{minutes}分%{seconds}秒"
 easy:
-  en: "Easy"
-  ja: "易しい"
+  en: "1 · Easy"
+  ja: "1 · 易しい"
 hard:
-  en: "Hard"
-  ja: "難しい"
+  en: "%{max} · Hard"
+  ja: "%{max} · 難しい"
 
 manual:
   en: "Manual"
@@ -278,6 +344,13 @@ copy_transcript:
 copy_failed:
   en: "Failed to copy transcript to clipboard."
   ja: "棋譜をクリップボードにコピーできませんでした。"
+
+previous_mistake:
+  en: "Previous mistake"
+  ja: "前の悪手"
+next_mistake:
+  en: "Next mistake"
+  ja: "次の悪手"
 
 previous_move:
   en: "Previous move"
