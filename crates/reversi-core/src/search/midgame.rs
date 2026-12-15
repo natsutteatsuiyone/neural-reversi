@@ -559,9 +559,7 @@ pub fn evaluate_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, bet
             }
             let next = board.make_move_with_flipped(flipped, sq);
 
-            ctx.update(sq, flipped);
-            let score = -evaluate(ctx, &next);
-            ctx.undo();
+            let score = -evaluate_child(ctx, &next, sq, flipped);
 
             if score >= beta {
                 return score;
@@ -571,6 +569,23 @@ pub fn evaluate_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, bet
     }
 
     best_score
+}
+
+/// Evaluates the child position `next` after `(sq, flipped)` without mutating
+/// `ctx.pattern_features` or board-side state.
+#[inline(always)]
+fn evaluate_child(ctx: &mut SearchContext, next: &Board, sq: Square, flipped: Bitboard) -> Score {
+    let child_ply = ctx.ply() + 1;
+    if child_ply == INITIAL_EMPTY_COUNT {
+        ctx.increment_nodes();
+        return next.full_board_score();
+    }
+
+    if ctx.eval_mode.uses_main_network(child_ply) {
+        ctx.evaluate_child_main(next, sq, flipped)
+    } else {
+        ctx.evaluate_child_small(sq, flipped)
+    }
 }
 
 /// Evaluates a leaf node position using the neural network.

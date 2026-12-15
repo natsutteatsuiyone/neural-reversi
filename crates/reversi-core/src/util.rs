@@ -14,3 +14,24 @@ pub mod large_pages;
 pub fn mul_hi64(a: u64, b: u64) -> u64 {
     (((a as u128) * (b as u128)) >> 64) as u64
 }
+
+/// Uses the SysV64 ABI on Windows x86-64 for hot internal functions to avoid
+/// Win64's 4-register argument limit and callee-saved `XMM6..XMM15` spills.
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+macro_rules! win_sysv64_fn {
+    ($(#[$meta:meta])* fn $($rest:tt)*) => {
+        $(#[$meta])*
+        #[allow(improper_ctypes_definitions)]
+        extern "sysv64" fn $($rest)*
+    };
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
+macro_rules! win_sysv64_fn {
+    ($(#[$meta:meta])* fn $($rest:tt)*) => {
+        $(#[$meta])*
+        fn $($rest)*
+    };
+}
+
+pub(crate) use win_sysv64_fn;

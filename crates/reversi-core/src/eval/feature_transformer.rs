@@ -165,7 +165,11 @@ mod pair_layout {
     /// Every element of `pattern_feature` must be strictly less than its pattern's
     /// base-3 domain size.
     #[cfg(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            not(target_feature = "avx512bw")
+        ),
         all(target_arch = "aarch64", target_feature = "neon")
     ))]
     #[inline(always)]
@@ -586,9 +590,71 @@ impl CompactD4PairTable {
         use std::arch::x86_64::*;
 
         unsafe {
-            let base_off = pair_layout::compute_base_offsets_unchecked(canon, pattern_feature);
-
             let w_ptr = self.weights.as_ptr();
+            let mut base_off = [0u32; 32];
+
+            // Compute base offsets in scalar GPRs (avoiding LLVM's serial vpinsrw/vpextrd chain)
+            // and prefetch the 20 largest orbit blocks (G0..G3) in consumption order.
+            for p in 0..4 {
+                let e = u32::from(
+                    *canon
+                        .rev_10_edge2x()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                let off = pair_layout::G0_BYTE + (e << 8);
+                *base_off.get_unchecked_mut(p) = off;
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(off as usize));
+            }
+            for p in 4..12 {
+                let off = pair_layout::G1_BYTE + (u32::from(pattern_feature[p]) << 9);
+                *base_off.get_unchecked_mut(p) = off;
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(off as usize));
+            }
+            for p in 12..16 {
+                let e = u32::from(
+                    *canon
+                        .transpose_3x3()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                let off = pair_layout::G2_BYTE + (e << 8);
+                *base_off.get_unchecked_mut(p) = off;
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(off as usize));
+            }
+            for p in 16..20 {
+                let e = u32::from(
+                    *canon
+                        .transpose_3x3()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                let off = pair_layout::G3_BYTE + (e << 8);
+                *base_off.get_unchecked_mut(p) = off;
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(off as usize));
+            }
+            for p in 20..24 {
+                let e = u32::from(
+                    *canon
+                        .flip_h_2x4()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                *base_off.get_unchecked_mut(p) = pair_layout::G4_BYTE + (e << 8);
+            }
+            for p in 24..26 {
+                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
+                *base_off.get_unchecked_mut(p) = pair_layout::G5_BYTE + (e << 7);
+            }
+            for p in 26..28 {
+                let e = u32::from(
+                    *canon
+                        .klein_2x4()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                *base_off.get_unchecked_mut(p) = pair_layout::G6_BYTE + (e << 7);
+            }
+            for p in 28..32 {
+                let e = u32::from(*canon.rev_7().get_unchecked(usize::from(pattern_feature[p])));
+                *base_off.get_unchecked_mut(p) = pair_layout::G7_BYTE + (e << 8);
+            }
+
             let b_ptr = self.pair_biases_avx512.as_ptr().cast::<__m512i>();
             let b_lo = _mm512_load_si512(b_ptr);
             let b_hi = _mm512_load_si512(b_ptr.add(1));
@@ -637,14 +703,9 @@ impl CompactD4PairTable {
             let (mut lo6, mut hi6) = (b_lo, b_hi);
             let (mut lo7, mut hi7) = (b_lo, b_hi);
 
-            // Prefetch one cache line per block for the 10- and 9-square patterns.
-            for &base in &base_off.0[..20] {
-                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(base as usize));
-            }
-
             for pair in 0..16 {
-                let b0 = *base_off.0.get_unchecked(pair * 2);
-                let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
+                let b0 = *base_off.get_unchecked(pair * 2);
+                let b1 = *base_off.get_unchecked(pair * 2 + 1);
                 let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
                 let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
                 accum_view!(b0, b1, s0, s1, 0, lo0, hi0);

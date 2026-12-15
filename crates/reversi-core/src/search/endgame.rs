@@ -478,10 +478,7 @@ fn verify_depth1(ctx: &mut SearchContext, board: &Board, alpha: Score, beta: Sco
                 return Score::MAX;
             }
             let next = board.make_move_with_flipped(flipped, sq);
-            let cache_key = ctx.prefetch_eval_cache(&next);
-            ctx.update(sq, flipped);
-            let score = -ctx.evaluate_main_with_key(&next, cache_key);
-            ctx.undo();
+            let score = -ctx.evaluate_child_main_prefetched(&next, sq, flipped);
             if score >= beta {
                 return score;
             }
@@ -602,9 +599,9 @@ fn run_nws(
     thread: &Thread,
 ) -> DiscScore {
     if let Some(stop) = RootEpochStop::for_thread(thread) {
-        null_window_search(ctx, board, alpha, caches, &stop, moves, empties)
+        null_window_search(ctx, *board, alpha, caches, &stop, moves, empties)
     } else {
-        null_window_search(ctx, board, alpha, caches, &NeverStop, moves, empties)
+        null_window_search(ctx, *board, alpha, caches, &NeverStop, moves, empties)
     }
 }
 
@@ -638,7 +635,7 @@ fn evaluate_very_shallow(
         }
         5 => shallow_search::<5>(
             ctx,
-            board,
+            *board,
             alpha,
             &mut caches.shallow,
             board.legal_moves(),
@@ -646,7 +643,7 @@ fn evaluate_very_shallow(
         ),
         _ => shallow_search::<6>(
             ctx,
-            board,
+            *board,
             alpha,
             &mut caches.shallow,
             board.legal_moves(),
@@ -797,13 +794,30 @@ pub(super) fn evaluate_shallow_leaf(
     score
 }
 
-/// Searches with a null window using the endgame cache
-/// (`DEPTH_TO_SHALLOW_SEARCH + 1..=MAX_NWS_EMPTIES` empties).
-///
-/// `moves` must be the legal moves of `board` and `empties` its empty squares.
-fn null_window_search<C: StopCheck>(
+use crate::util::win_sysv64_fn;
+
+win_sysv64_fn! {
+    /// Searches with a null window using the endgame cache
+    /// (`DEPTH_TO_SHALLOW_SEARCH + 1..=MAX_NWS_EMPTIES` empties).
+    ///
+    /// `moves` must be the legal moves of `board` and `empties` its empty squares.
+    fn null_window_search<C: StopCheck>(
+        ctx: &mut SearchContext,
+        board: Board,
+        alpha: DiscScore,
+        caches: &mut EndGameCaches,
+        stop: &C,
+        moves: LegalMoves,
+        empties: Empties,
+    ) -> DiscScore {
+        null_window_search_body(ctx, board, alpha, caches, stop, moves, empties)
+    }
+}
+
+#[inline(always)]
+fn null_window_search_body<C: StopCheck>(
     ctx: &mut SearchContext,
-    board: &Board,
+    board: Board,
     alpha: DiscScore,
     caches: &mut EndGameCaches,
     stop: &C,
@@ -811,7 +825,7 @@ fn null_window_search<C: StopCheck>(
     empties: Empties,
 ) -> DiscScore {
     debug_assert_eq!(moves, board.legal_moves());
-    debug_assert_eq!(empties, Empties::new(board));
+    debug_assert_eq!(empties, Empties::new(&board));
     let n_empties = empties.count();
     let beta = alpha + 1;
 
@@ -822,15 +836,15 @@ fn null_window_search<C: StopCheck>(
             return board.terminal_disc_diff(n_empties);
         }
         ctx.increment_nodes();
-        return -null_window_search(ctx, &next, -beta, caches, stop, next_moves, empties);
+        return -null_window_search(ctx, next, -beta, caches, stop, next_moves, empties);
     }
 
     let cache_idx = caches.ec_slot(board.hash(), n_empties);
-    if let Some(score) = caches.ec.probe(cache_idx, board, alpha) {
+    if let Some(score) = caches.ec.probe(cache_idx, &board, alpha) {
         return score;
     }
 
-    if let Some(score) = stability_cutoff(board, n_empties, alpha) {
+    if let Some(score) = stability_cutoff(&board, n_empties, alpha) {
         ctx.stats.increment_stability_cut();
         return score;
     }
@@ -843,16 +857,16 @@ fn null_window_search<C: StopCheck>(
         let next = board.make_move_with_flipped(flipped, sq);
         let next_moves = next.legal_moves();
         let next_empties = empties.without(sq);
-        let score = search_move_nws_ec(ctx, &next, next_moves, next_empties, beta, caches, stop);
+        let score = search_move_nws_ec(ctx, next, next_moves, next_empties, beta, caches, stop);
         if stop.should_stop() {
             return ABORT_SCORE;
         }
-        caches.ec.store(cache_idx, board, alpha, score);
+        caches.ec.store(cache_idx, &board, alpha, score);
         return score;
     }
 
     let mut move_list = SmallMoveList::new();
-    if move_list.generate(board, moves) == GenerateOutcome::Wipeout {
+    if move_list.generate(&board, moves) == GenerateOutcome::Wipeout {
         return DISC_SCORE_MAX;
     }
 
@@ -871,7 +885,7 @@ fn null_window_search<C: StopCheck>(
         let next_empties = empties.without(mv.sq);
         let score = search_move_nws_ec(
             ctx,
-            &mv.next,
+            mv.next,
             mv.next_moves,
             next_empties,
             beta,
@@ -890,7 +904,7 @@ fn null_window_search<C: StopCheck>(
         return ABORT_SCORE;
     }
 
-    caches.ec.store(cache_idx, board, alpha, best_score);
+    caches.ec.store(cache_idx, &board, alpha, best_score);
 
     best_score
 }
@@ -902,7 +916,7 @@ fn null_window_search<C: StopCheck>(
 #[inline(always)]
 fn search_move_nws_ec<C: StopCheck>(
     ctx: &mut SearchContext,
-    next: &Board,
+    next: Board,
     next_moves: LegalMoves,
     next_empties: Empties,
     beta: DiscScore,
@@ -929,120 +943,122 @@ fn search_move_nws_ec<C: StopCheck>(
     }
 }
 
-/// Searches positions with `EMPTIES` (5 or 6) empty squares using a null window.
-///
-/// `moves` must be the legal moves of `board` and `empties` its empty squares.
-fn shallow_search<const EMPTIES: u32>(
-    ctx: &mut SearchContext,
-    board: &Board,
-    alpha: DiscScore,
-    sc: &mut EndGameCache<Shallow>,
-    moves: LegalMoves,
-    empties: Empties,
-) -> DiscScore {
-    const { assert!(EMPTIES == 5 || EMPTIES == 6) };
-    debug_assert_eq!(empties.count(), EMPTIES);
-    debug_assert_eq!(empties, Empties::new(board));
-    debug_assert_eq!(moves, board.legal_moves());
-    let beta = alpha + 1;
+win_sysv64_fn! {
+    /// Searches positions with `EMPTIES` (5 or 6) empty squares using a null window.
+    ///
+    /// `moves` must be the legal moves of `board` and `empties` its empty squares.
+    fn shallow_search<const EMPTIES: u32>(
+        ctx: &mut SearchContext,
+        board: Board,
+        alpha: DiscScore,
+        sc: &mut EndGameCache<Shallow>,
+        moves: LegalMoves,
+        empties: Empties,
+    ) -> DiscScore {
+        const { assert!(EMPTIES == 5 || EMPTIES == 6) };
+        debug_assert_eq!(empties.count(), EMPTIES);
+        debug_assert_eq!(empties, Empties::new(&board));
+        debug_assert_eq!(moves, board.legal_moves());
+        let beta = alpha + 1;
 
-    if moves.is_empty() {
-        let next = board.switch_players();
-        let next_moves = next.legal_moves();
-        if next_moves.is_empty() {
-            return board.terminal_disc_diff(EMPTIES);
+        if moves.is_empty() {
+            let next = board.switch_players();
+            let next_moves = next.legal_moves();
+            if next_moves.is_empty() {
+                return board.terminal_disc_diff(EMPTIES);
+            }
+            ctx.increment_nodes();
+            return -shallow_search::<EMPTIES>(ctx, next, -beta, sc, next_moves, empties);
         }
-        ctx.increment_nodes();
-        return -shallow_search::<EMPTIES>(ctx, &next, -beta, sc, next_moves, empties);
+
+        let cache_idx = sc.slot(board.hash());
+        if let Some(score) = sc.probe(cache_idx, &board, alpha) {
+            return score;
+        }
+
+        if let Some(score) = stability_cutoff(&board, EMPTIES, alpha) {
+            ctx.stats.increment_stability_cut();
+            return score;
+        }
+
+        let empty_squares = board.empty_squares();
+        let node = ShallowNode {
+            empties,
+            odd_quadrants: odd_quadrants(empty_squares),
+            beta,
+        };
+
+        if let Some(sq) = moves.only_move() {
+            let score = shallow_search_move::<EMPTIES>(ctx, board, sq, &node, sc);
+            sc.store(cache_idx, &board, alpha, score);
+            return score;
+        }
+
+        let mut best_score = -DISC_SCORE_INF;
+
+        // An empty square with no empty neighbor is a one-square region: search it
+        // before the quadrant-parity groups.
+        let empty_bits = empty_squares.bits();
+        let horizontal =
+            ((empty_bits << 1) & 0xFEFE_FEFE_FEFE_FEFE) | ((empty_bits >> 1) & 0x7F7F_7F7F_7F7F_7F7F);
+        let row = empty_bits | horizontal;
+        let isolated_moves = moves & !Bitboard::new(horizontal | (row << 8) | (row >> 8));
+        let moves = moves & !isolated_moves.bitboard();
+
+        if let Some(score) = shallow_search_moves::<EMPTIES>(
+            ctx,
+            board,
+            isolated_moves,
+            cache_idx,
+            &node,
+            &mut best_score,
+            sc,
+        ) {
+            return score;
+        }
+
+        if let Some(score) = shallow_search_moves::<EMPTIES>(
+            ctx,
+            board,
+            moves.corners(),
+            cache_idx,
+            &node,
+            &mut best_score,
+            sc,
+        ) {
+            return score;
+        }
+
+        let non_corners = moves.non_corners();
+
+        if let Some(score) = shallow_search_moves::<EMPTIES>(
+            ctx,
+            board,
+            non_corners & node.odd_quadrants,
+            cache_idx,
+            &node,
+            &mut best_score,
+            sc,
+        ) {
+            return score;
+        }
+
+        if let Some(score) = shallow_search_moves::<EMPTIES>(
+            ctx,
+            board,
+            non_corners & !node.odd_quadrants,
+            cache_idx,
+            &node,
+            &mut best_score,
+            sc,
+        ) {
+            return score;
+        }
+
+        sc.store(cache_idx, &board, alpha, best_score);
+
+        best_score
     }
-
-    let cache_idx = sc.slot(board.hash());
-    if let Some(score) = sc.probe(cache_idx, board, alpha) {
-        return score;
-    }
-
-    if let Some(score) = stability_cutoff(board, EMPTIES, alpha) {
-        ctx.stats.increment_stability_cut();
-        return score;
-    }
-
-    let empty_squares = board.empty_squares();
-    let node = ShallowNode {
-        empties,
-        odd_quadrants: odd_quadrants(empty_squares),
-        beta,
-    };
-
-    if let Some(sq) = moves.only_move() {
-        let score = shallow_search_move::<EMPTIES>(ctx, board, sq, node, sc);
-        sc.store(cache_idx, board, alpha, score);
-        return score;
-    }
-
-    let mut best_score = -DISC_SCORE_INF;
-
-    // An empty square with no empty neighbor is a one-square region: search it
-    // before the quadrant-parity groups.
-    let empty_bits = empty_squares.bits();
-    let horizontal =
-        ((empty_bits << 1) & 0xFEFE_FEFE_FEFE_FEFE) | ((empty_bits >> 1) & 0x7F7F_7F7F_7F7F_7F7F);
-    let row = empty_bits | horizontal;
-    let isolated_moves = moves & !Bitboard::new(horizontal | (row << 8) | (row >> 8));
-    let moves = moves & !isolated_moves.bitboard();
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        isolated_moves,
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        moves.corners(),
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    let non_corners = moves.non_corners();
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        non_corners & node.odd_quadrants,
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    if let Some(score) = shallow_search_moves::<EMPTIES>(
-        ctx,
-        board,
-        non_corners & !node.odd_quadrants,
-        cache_idx,
-        node,
-        &mut best_score,
-        sc,
-    ) {
-        return score;
-    }
-
-    sc.store(cache_idx, board, alpha, best_score);
-
-    best_score
 }
 
 /// A [`shallow_search`] node as its moves see it.
@@ -1058,10 +1074,10 @@ struct ShallowNode {
 #[inline(always)]
 fn shallow_search_moves<const EMPTIES: u32>(
     ctx: &mut SearchContext,
-    board: &Board,
+    board: Board,
     moves: LegalMoves,
     cache_idx: CacheSlot<Shallow>,
-    node: ShallowNode,
+    node: &ShallowNode,
     best_score: &mut DiscScore,
     sc: &mut EndGameCache<Shallow>,
 ) -> Option<DiscScore> {
@@ -1070,7 +1086,7 @@ fn shallow_search_moves<const EMPTIES: u32>(
         let score = shallow_search_move::<EMPTIES>(ctx, board, sq, node, sc);
 
         if score >= beta {
-            sc.store(cache_idx, board, beta - 1, score);
+            sc.store(cache_idx, &board, beta - 1, score);
             return Some(score);
         }
         *best_score = (*best_score).max(score);
@@ -1079,34 +1095,36 @@ fn shallow_search_moves<const EMPTIES: u32>(
     None
 }
 
-#[inline(never)]
-fn shallow_search_move<const EMPTIES: u32>(
-    ctx: &mut SearchContext,
-    board: &Board,
-    sq: Square,
-    node: ShallowNode,
-    sc: &mut EndGameCache<Shallow>,
-) -> DiscScore {
-    let next = board.make_move(sq);
-    let next_alpha = -node.beta;
-    let next_empties = node.empties.without(sq);
-    ctx.increment_nodes();
-    if EMPTIES == 5 {
-        let next_cache_idx = sc.slot(next.hash());
-        if let Some(score) = sc.probe(next_cache_idx, &next, next_alpha) {
-            return -score;
+win_sysv64_fn! {
+    #[inline(never)]
+    fn shallow_search_move<const EMPTIES: u32>(
+        ctx: &mut SearchContext,
+        board: Board,
+        sq: Square,
+        node: &ShallowNode,
+        sc: &mut EndGameCache<Shallow>,
+    ) -> DiscScore {
+        let next = board.make_move(sq);
+        let next_alpha = -node.beta;
+        let next_empties = node.empties.without(sq);
+        ctx.increment_nodes();
+        if EMPTIES == 5 {
+            let next_cache_idx = sc.slot(next.hash());
+            if let Some(score) = sc.probe(next_cache_idx, &next, next_alpha) {
+                return -score;
+            }
+            if let Some(score) = stability_cutoff(&next, 4, next_alpha) {
+                ctx.stats.increment_stability_cut();
+                return -score;
+            }
+            let next_odd_quadrants = node.odd_quadrants ^ quadrant(sq);
+            let (sq1, sq2, sq3, sq4) = sort_last4(next_empties, next_odd_quadrants);
+            let score = solve4(ctx, &next, next_alpha, sq1, sq2, sq3, sq4);
+            sc.store(next_cache_idx, &next, next_alpha, score);
+            -score
+        } else {
+            -shallow_search::<5>(ctx, next, next_alpha, sc, next.legal_moves(), next_empties)
         }
-        if let Some(score) = stability_cutoff(&next, 4, next_alpha) {
-            ctx.stats.increment_stability_cut();
-            return -score;
-        }
-        let next_odd_quadrants = node.odd_quadrants ^ quadrant(sq);
-        let (sq1, sq2, sq3, sq4) = sort_last4(next_empties, next_odd_quadrants);
-        let score = solve4(ctx, &next, next_alpha, sq1, sq2, sq3, sq4);
-        sc.store(next_cache_idx, &next, next_alpha, score);
-        -score
-    } else {
-        -shallow_search::<5>(ctx, &next, next_alpha, sc, next.legal_moves(), next_empties)
     }
 }
 
@@ -1208,7 +1226,7 @@ mod tests {
 
         let score = null_window_search(
             &mut ctx,
-            &board,
+            board,
             DiscScore::new(49),
             &mut caches,
             &AlwaysStop,
@@ -1294,7 +1312,7 @@ mod tests {
         let alpha = DiscScore::new(0);
         let score = null_window_search(
             &mut ctx,
-            &board,
+            board,
             alpha,
             &mut caches,
             &StopAfter(Cell::new(2)),

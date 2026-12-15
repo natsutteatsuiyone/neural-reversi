@@ -64,12 +64,14 @@ def inspect_masks(dump):
     square = ("unSome", ("<BitboardIterator as Iterator>::next", ("<BitboardIterator as IntoIterator>::into_iter",
               ("LegalMoves::iter", mask_moves))))
     flip = ("flip::flip", square, ("Board::player", BOARD), ("Board::opponent", BOARD))
-    checked(fields(g, unique(g.calls(), "evaluate")[2], 0, 1) ==
-            (CTX, ("Board::make_move_with_flipped", BOARD, flip, square)), "depth-one evaluation outside mask iterator")
+    checked(fields(g, unique(g.calls(), "evaluate_child")[2], 0, 1, 2, 3) ==
+            (CTX, ("Board::make_move_with_flipped", BOARD, flip, square), square, flip),
+            "depth-one evaluation outside mask iterator")
     checked(fields(g, unique(g.calls(), "evaluate_depth1")[2], 0, 1, 2, 3) ==
             (CTX, ("Board::switch_players", BOARD), neg("arg4"), neg("arg3")), "depth-one pass changed window")
     # The square loop returns to its iterator; exhaustion advances the mask.
-    checked(g.normal(50) == [28] and g.normal(34) == [18] and g.normal(28) == [29] and g.normal(18) == [19],
+    max_after = g.normal(unique(g.calls(), "<Score as Ord>::max")[0])
+    checked(len(max_after) == 1 and g.normal(max_after[0]) == [28] and g.normal(34) == [18] and g.normal(28) == [29] and g.normal(18) == [19],
             "mask and move loops do not resume their own iterators")
     return returned
 

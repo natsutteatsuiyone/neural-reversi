@@ -162,8 +162,8 @@ impl SmallMoveList {
         &mut self,
         ctx: &mut SearchContext,
     ) -> impl Iterator<Item = SmallMove> + '_ {
+        ctx.n_nodes += self.len as u64;
         for mv in self.iter_mut() {
-            ctx.increment_nodes();
             mv.next_moves = mv.next.legal_moves();
             mv.value = fast_move_value(mv.sq, &mv.next, mv.next_moves);
         }

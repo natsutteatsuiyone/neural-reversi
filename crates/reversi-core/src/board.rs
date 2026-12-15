@@ -19,6 +19,7 @@ use crate::square::Square;
 /// and every method that returns a [`Board`] keeps them disjoint. The bound
 /// of [`LegalMoves`] depends on it.
 #[must_use]
+#[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Board {
     /// Bitboard representing the player's discs.

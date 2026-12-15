@@ -283,7 +283,7 @@ mod tests {
             ] {
                 let result = null_window_search(
                     &mut ctx,
-                    &board,
+                    board,
                     alpha,
                     &mut caches,
                     &NeverStop,

@@ -9,7 +9,7 @@ from extract_cache_owner import END, routing
 def body(dump, name, sig):
     text=(dump/f"reversi_core.search-endgame-{name}.{PASS}.after.mir").read_text(encoding="utf-8")
     lines=text.splitlines()
-    checked(lines[0]==f"// MIR for `search::endgame::{name}` after {PASS}" and f"fn {name}{sig}" in lines,
+    checked(lines[0]==f"// MIR for `search::endgame::{name}` after {PASS}" and (f"fn {name}{sig}" in lines or f'extern "sysv64" fn {name}{sig}' in lines),
             f"unexpected recursive leaf {name}")
     raw=blocks(text)
     cfg={}
@@ -19,9 +19,9 @@ def body(dump, name, sig):
     return cfg
 
 
-SHALLOW="(_1: &mut SearchContext<'_>, _2: &Board, _3: DiscScore, _4: &mut EndGameCache<Shallow>, _5: LegalMoves, _6: Empties) -> DiscScore {"
-MOVE="(_1: &mut SearchContext<'_>, _2: &Board, _3: Square, _4: ShallowNode, _5: &mut EndGameCache<Shallow>) -> DiscScore {"
-GROUP="(_1: &mut SearchContext<'_>, _2: &Board, _3: LegalMoves, _4: CacheSlot<Shallow>, _5: ShallowNode, _6: &mut DiscScore, _7: &mut EndGameCache<Shallow>) -> Option<DiscScore> {"
+SHALLOW="(_1: &mut SearchContext<'_>, _2: Board, _3: DiscScore, _4: &mut EndGameCache<Shallow>, _5: LegalMoves, _6: Empties) -> DiscScore {"
+MOVE="(_1: &mut SearchContext<'_>, _2: Board, _3: Square, _4: &ShallowNode, _5: &mut EndGameCache<Shallow>) -> DiscScore {"
+GROUP="(_1: &mut SearchContext<'_>, _2: Board, _3: LegalMoves, _4: CacheSlot<Shallow>, _5: &ShallowNode, _6: &mut DiscScore, _7: &mut EndGameCache<Shallow>) -> Option<DiscScore> {"
 NAMES = {"Board::legal_moves":"moves","<LegalMoves as PartialEq>::eq":"same","Empties::count":"count",
          "Empties::new":"emptiesOf","<Empties as PartialEq>::eq":"sameEmpties","odd_quadrants":"odd",
          "Empties::without":"without","quadrant":"quadrant","<Bitboard as BitXor>::bitxor":"xor",
@@ -62,8 +62,8 @@ class Walker:
         if m:=re.fullmatch(r"(?:copy|move) \(\*(_\d+)\)",s):return self.deref(e[m[1]])
         if m:=re.fullmatch(r"&(?:mut )?\(\*(_\d+)\)",s):return e[m[1]]
         if m:=re.fullmatch(r"&(?:mut )?(_\d+)",s):return ptr(m[1])
-        if m:=re.fullmatch(r"(?:copy|move) \((_\d+)\.(\d+): [^()]+\)",s):
-            v=e[m[1]];i=int(m[2])
+        if m:=re.fullmatch(r"(?:copy|move) \((?:(\(\*(_\d+)\))|(_\d+))\.(\d+): [^()]+\)",s):
+            v=self.deref(e[m[2]]) if m[2] else e[m[3]];i=int(m[4])
             if isinstance(v,tuple) and v[0]=="sorted":return ("field",v,i)
             if isinstance(v,tuple) and v[0]=="node":return v[i+1]
             return v[i]

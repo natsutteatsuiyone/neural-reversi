@@ -181,18 +181,11 @@ impl MoveList {
                 let next = board.make_move_with_flipped(mv.flipped, mv.sq);
                 mv.value = if use_small_child_eval {
                     (-ctx.evaluate_child_small(mv.sq, mv.flipped)).value()
+                } else if use_cached_child_eval {
+                    (-ctx.evaluate_child_main_prefetched(&next, mv.sq, mv.flipped)).value()
                 } else {
-                    let cache_key = if use_cached_child_eval {
-                        ctx.prefetch_eval_cache(&next)
-                    } else {
-                        0
-                    };
                     ctx.update(mv.sq, mv.flipped);
-                    let score = if use_cached_child_eval {
-                        (-ctx.evaluate_main_with_key(&next, cache_key)).value()
-                    } else {
-                        shallow_search_score(ctx, &next, sort_depth).value()
-                    };
+                    let score = shallow_search_score(ctx, &next, sort_depth).value();
                     ctx.undo();
                     score
                 };

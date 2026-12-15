@@ -164,6 +164,46 @@ impl<'a> SearchContext<'a> {
         self.eval.evaluate_small(&feature, ply + 1)
     }
 
+    /// Evaluates the child position `next` after `(sq, flipped)` with the main
+    /// network without mutating `pattern_features` or board-side state.
+    #[inline(always)]
+    pub fn evaluate_child_main(&mut self, next: &Board, sq: Square, flipped: Bitboard) -> Score {
+        self.evaluate_child_main_inner::<false>(next, sq, flipped)
+    }
+
+    /// Like [`evaluate_child_main`](Self::evaluate_child_main), prefetching the
+    /// eval-cache line for `next` before computing its pattern feature.
+    #[inline(always)]
+    pub fn evaluate_child_main_prefetched(
+        &mut self,
+        next: &Board,
+        sq: Square,
+        flipped: Bitboard,
+    ) -> Score {
+        self.evaluate_child_main_inner::<true>(next, sq, flipped)
+    }
+
+    #[inline(always)]
+    fn evaluate_child_main_inner<const PREFETCH: bool>(
+        &mut self,
+        next: &Board,
+        sq: Square,
+        flipped: Bitboard,
+    ) -> Score {
+        self.increment_nodes();
+        let key = if PREFETCH {
+            self.prefetch_eval_cache(next)
+        } else {
+            next.hash()
+        };
+        let ply = self.ply();
+        let feature = self
+            .pattern_features
+            .child_feature(sq, flipped, ply, self.side_to_move);
+        let eval = self.eval.evaluate_main(&feature, ply + 1, key);
+        self.correct_eval(next, eval)
+    }
+
     /// Undoes the most recent midgame move after its descendant updates are undone.
     #[inline]
     pub fn undo(&mut self) {

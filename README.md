@@ -99,19 +99,14 @@ allows `madvise` requests.
 
 ### Architecture
 
-#### Midgame
+Neural Reversi uses two quantized NRW1 pattern networks (`crates/reversi-core/src/eval/`):
 
-![Neural network architecture](docs/5.0.0/nn_architecture_5.0.0.svg)
-
-#### Endgame
-
-![Small neural network architecture](docs/5.0.0/nn_architecture_small_5.0.0.svg)
+- **Main network (`Network`)**: 6 ten-ply D4-equivariant pattern feature tables (32 shared + 32 phased units, 8-view D4 squared clipped ReLU pooling) feeding 60 per-ply layer stacks (`64 → 16 → 32 → 1` with input skip connections).
+- **Endgame small network (`NetworkSmall`, plies 30–49)**: a single shared 16-unit D4-equivariant pattern feature table feeding 20 per-ply linear output layers (`16 → 1`).
 
 ### Features
 
-- Mobility: The number of legal moves for the current player.
-- Patterns:  
-  ![Pattern features](docs/5.0.0/pattern_features_5.0.0.svg)
+- 32 symmetric board-pattern instances across 8 D4 symmetry views (edge + 2X, edge 2×5, corner/inner 3×3, inner/center 2×4, and diagonals).
 
 ### Training
 

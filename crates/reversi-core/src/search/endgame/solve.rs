@@ -67,6 +67,14 @@ pub(in crate::search) fn sort_last4(
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PackedSquares4(Square, Square, Square, Square);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PackedSquares3(Square, Square, Square);
+
 /// Solves positions with 4 empty squares.
 ///
 /// Both SIMD and fallback paths produce identical scores and node counts.
@@ -81,7 +89,13 @@ pub(in crate::search) fn solve4(
     sq3: Square,
     sq4: Square,
 ) -> DiscScore {
-    solve4_impl(ctx, board, alpha, sq1, sq2, sq3, sq4)
+    solve4_impl(
+        ctx,
+        board.player(),
+        board.opponent(),
+        alpha,
+        PackedSquares4(sq1, sq2, sq3, sq4),
+    )
 }
 
 /// Solves positions with 3 empty squares.
@@ -96,7 +110,13 @@ pub(in crate::search) fn solve3(
     sq2: Square,
     sq3: Square,
 ) -> DiscScore {
-    solve3_impl(ctx, board, alpha, sq1, sq2, sq3)
+    solve3_impl(
+        ctx,
+        board.player(),
+        board.opponent(),
+        alpha,
+        PackedSquares3(sq1, sq2, sq3),
+    )
 }
 
 cfg_select! {
@@ -109,21 +129,31 @@ cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "aarch64", target_feature = "neon")
     ) => {
-        /// Solves 4-empty positions using eager 4-way SIMD flips.
-        ///
-        /// A non-empty flip implies an adjacent opponent disc, so the
-        /// `is_empty` checks subsume `has_adjacent_bit`.
-        fn solve4_impl(
+        crate::util::win_sysv64_fn! {
+            /// Solves 4-empty positions using eager 4-way SIMD flips.
+            ///
+            /// A non-empty flip implies an adjacent opponent disc, so the
+            /// `is_empty` checks subsume `has_adjacent_bit`.
+            fn solve4_impl(
+                ctx: &mut SearchContext,
+                player: Bitboard,
+                opponent: Bitboard,
+                alpha: DiscScore,
+                squares: PackedSquares4,
+            ) -> DiscScore {
+                solve4_eager_body(ctx, player, opponent, alpha, squares)
+            }
+        }
+
+        #[inline(always)]
+        fn solve4_eager_body(
             ctx: &mut SearchContext,
-            board: &Board,
+            player: Bitboard,
+            opponent: Bitboard,
             alpha: DiscScore,
-            sq1: Square,
-            sq2: Square,
-            sq3: Square,
-            sq4: Square,
+            PackedSquares4(sq1, sq2, sq3, sq4): PackedSquares4,
         ) -> DiscScore {
-            let player = board.player();
-            let opponent = board.opponent();
+            let board = Board::from_bitboards(player.bits(), opponent.bits());
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
             let (fp1, fp2, fp3, fp4) = flip::flip4(sq1, sq2, sq3, sq4, player, opponent);
@@ -188,26 +218,42 @@ cfg_select! {
                 return best_score;
             }
 
-            solve4_eager_pass(ctx, board, alpha, sq1, sq2, sq3, sq4)
+            solve4_eager_pass(
+                ctx,
+                player,
+                opponent,
+                alpha,
+                PackedSquares4(sq1, sq2, sq3, sq4),
+            )
         }
 
-        /// Solves 4-empty pass positions where the side to move has no legal move.
-        ///
-        /// Kept out of line so [`solve4_impl`] does not spill shared flip masks
-        /// and board broadcasts across [`solve3`] calls for this rare retry.
-        #[cold]
-        #[inline(never)]
-        fn solve4_eager_pass(
+        crate::util::win_sysv64_fn! {
+            /// Solves 4-empty pass positions where the side to move has no legal move.
+            ///
+            /// Kept out of line so [`solve4_impl`] does not spill shared flip masks
+            /// and board broadcasts across [`solve3`] calls for this rare retry.
+            #[cold]
+            #[inline(never)]
+            fn solve4_eager_pass(
+                ctx: &mut SearchContext,
+                player: Bitboard,
+                opponent: Bitboard,
+                alpha: DiscScore,
+                squares: PackedSquares4,
+            ) -> DiscScore {
+                solve4_eager_pass_body(ctx, player, opponent, alpha, squares)
+            }
+        }
+
+        #[inline(always)]
+        fn solve4_eager_pass_body(
             ctx: &mut SearchContext,
-            board: &Board,
+            player: Bitboard,
+            opponent: Bitboard,
             alpha: DiscScore,
-            sq1: Square,
-            sq2: Square,
-            sq3: Square,
-            sq4: Square,
+            PackedSquares4(sq1, sq2, sq3, sq4): PackedSquares4,
         ) -> DiscScore {
-            let player = board.player();
-            let opponent = board.opponent();
+            let board = Board::from_bitboards(player.bits(), opponent.bits());
             let pass = board.switch_players();
             let mut best_score = DISC_SCORE_INF;
             let (fo1, fo2, fo3, fo4) = flip::flip4(sq1, sq2, sq3, sq4, opponent, player);
@@ -275,21 +321,32 @@ cfg_select! {
             best_score
         }
 
-        /// Solves 3-empty positions using eager 3-way SIMD flips.
-        ///
-        /// A non-empty flip implies an adjacent opponent disc, so the
-        /// `is_empty` checks subsume `has_adjacent_bit`.
-        fn solve3_impl(
+        crate::util::win_sysv64_fn! {
+            /// Solves 3-empty positions using eager 3-way SIMD flips.
+            ///
+            /// A non-empty flip implies an adjacent opponent disc, so the
+            /// `is_empty` checks subsume `has_adjacent_bit`.
+            fn solve3_impl(
+                ctx: &mut SearchContext,
+                player: Bitboard,
+                opponent: Bitboard,
+                alpha: DiscScore,
+                squares: PackedSquares3,
+            ) -> DiscScore {
+                solve3_eager_body(ctx, player, opponent, alpha, squares)
+            }
+        }
+
+        #[inline(always)]
+        fn solve3_eager_body(
             ctx: &mut SearchContext,
-            board: &Board,
+            player: Bitboard,
+            opponent: Bitboard,
             alpha: DiscScore,
-            sq1: Square,
-            sq2: Square,
-            sq3: Square,
+            PackedSquares3(sq1, sq2, sq3): PackedSquares3,
         ) -> DiscScore {
             ctx.increment_nodes();
-            let player = board.player();
-            let opponent = board.opponent();
+            let board = Board::from_bitboards(player.bits(), opponent.bits());
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
             let (fp1, fp2, fp3) = flip::flip3(sq1, sq2, sq3, player, opponent);
@@ -385,13 +442,12 @@ cfg_select! {
         /// Solves 4-empty positions with neighbor-guarded scalar flips.
         fn solve4_impl(
             ctx: &mut SearchContext,
-            board: &Board,
+            player: Bitboard,
+            opponent: Bitboard,
             alpha: DiscScore,
-            sq1: Square,
-            sq2: Square,
-            sq3: Square,
-            sq4: Square,
+            PackedSquares4(sq1, sq2, sq3, sq4): PackedSquares4,
         ) -> DiscScore {
+            let board = &Board::from_bitboards(player.bits(), opponent.bits());
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
 
@@ -466,13 +522,13 @@ cfg_select! {
         /// Solves 3-empty positions with neighbor-guarded scalar flips.
         fn solve3_impl(
             ctx: &mut SearchContext,
-            board: &Board,
+            player: Bitboard,
+            opponent: Bitboard,
             alpha: DiscScore,
-            sq1: Square,
-            sq2: Square,
-            sq3: Square,
+            PackedSquares3(sq1, sq2, sq3): PackedSquares3,
         ) -> DiscScore {
             ctx.increment_nodes();
+            let board = &Board::from_bitboards(player.bits(), opponent.bits());
             let beta = alpha + 1;
             let mut best_score = -DISC_SCORE_INF;
 
