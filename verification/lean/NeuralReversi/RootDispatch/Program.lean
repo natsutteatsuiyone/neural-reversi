@@ -9,8 +9,9 @@ inductive Phase where
   | endgame (last : Nat)
   deriving DecidableEq
 
-def timedPhase (empties : Nat) (tracked : Option Nat) : Phase :=
-  if empties ≤ 14 ∨ tracked.any (fun start => decide (empties ≤ start)) then .endgame 5
+def timedPhase (empties : Nat) (tracked : Option Nat) (deadline cached : Bool) : Phase :=
+  if empties ≤ 14 ∨ tracked.any (fun start => decide (empties ≤ start)) ∨
+      (deadline && cached) then .endgame 5
   else .midgame empties
 
 def updateTracking (empties : Nat) (tracked : Option Nat) (endgame : Bool) (selectivity : Nat) :

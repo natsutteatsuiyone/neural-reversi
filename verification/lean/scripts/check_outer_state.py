@@ -93,6 +93,7 @@ def eval_body(path, inputs, active=False, empty=False, *, root=None):
         raise ValueError(f"unexpected expression {s}")
 
     calls={
+        "Board::empty_count":(["board"],"empties"),
         "RootMoves::new":(["board"],"roots"),
         "<Arc<TranspositionTable> as Deref>::deref":(["ttArc"],"tt"),
         "<Arc<Eval> as Deref>::deref":(["evalArc"],"eval"),
@@ -141,6 +142,9 @@ def eval_body(path, inputs, active=False, empty=False, *, root=None):
             if root is not None and (c := re.fullmatch(r"Option::<u32>::is_some_and::<(\{closure@[^}]+\})>", fn)):
                 expect = [root["tracked"], ("compare", c[1])]
                 result = root["tracked"] == root["matches"]
+            elif root is not None and fn == "Search::has_endgame_move":
+                expect, result = ["search", "board"], root["cached"]
+                actions.append("lookup")
             elif root is not None and fn == "Option::<u32>::is_none":
                 expect, result = [root["tracked"]], root["tracked"] is None
             elif root is not None and fn == "SearchResult::is_endgame":
@@ -212,7 +216,7 @@ def root_path(dump, method):
 def render_dispatch(dump):
     """Check all combinations of the MIR predicates before emitting the Lean equations.
 
-    Treat the SearchResult accessors as inputs and Option methods and derived
+    Treat the board, TT and SearchResult queries as inputs and Option methods and derived
     Selectivity ordering as their standard operations.
     """
     for method, op in [("timed_root_phase", "Le"), ("update_endgame_tracking", "Gt")]:
@@ -224,12 +228,14 @@ def render_dispatch(dump):
         ], f"{method}: wrong comparison with the saved limit")
 
     for tracked in (None, "within", "expired"):
-        for near in (False, True):
-            state = dict(tracked=tracked, matches="within", near=near)
-            phase = eval_body(root_path(dump, "timed_root_phase"), ["search", "empties"], root=state)
-            expected = (("Endgame", "last", "exact") if near or tracked == "within"
+        for near, deadline, cached in product((False, True), repeat=3):
+            state = dict(tracked=tracked, matches="within", near=near, cached=cached, deadline=deadline)
+            phase = eval_body(root_path(dump, "timed_root_phase"), ["search", "board", deadline], root=state)
+            skip = near or tracked == "within"
+            reads = ["lookup"] if deadline and not skip else []
+            expected = (("Endgame", "last", "exact") if skip or (deadline and cached)
                         else ("Midgame", "max_depth", "empties"))
-            checked(phase == ([], expected), f"wrong timed phase for {state}: {phase}")
+            checked(phase == (reads, expected), f"wrong timed phase for {state}: {phase}")
         for positive, endgame, qualified in product((False, True), repeat=3):
             state = dict(tracked=tracked, matches="expired", positive=positive,
                          endgame=endgame, qualified=qualified)
@@ -268,8 +274,9 @@ inductive Phase where
   | endgame (last : Nat)
   deriving DecidableEq
 
-def timedPhase (empties : Nat) (tracked : Option Nat) : Phase :=
-  if empties ≤ {cutoff} ∨ tracked.any (fun start => decide (empties ≤ start)) then .endgame {last}
+def timedPhase (empties : Nat) (tracked : Option Nat) (deadline cached : Bool) : Phase :=
+  if empties ≤ {cutoff} ∨ tracked.any (fun start => decide (empties ≤ start)) ∨
+      (deadline && cached) then .endgame {last}
   else .midgame empties
 
 def updateTracking (empties : Nat) (tracked : Option Nat) (endgame : Bool) (selectivity : Nat) :
@@ -355,7 +362,9 @@ def check_mutants(dump):
         (dump / "reversi_core.probcut-Selectivity-None-{constant#0}.built.after.mir",
          "const 5_u8", "const 6_u8"),
         (phase, "Le(move", "Lt(move"),
-        (phase, "0: bb5, otherwise: bb4", "0: bb4, otherwise: bb5"),
+        (phase, "0: bb5, otherwise: bb9", "0: bb9, otherwise: bb5"),
+        (phase, "0: bb11, otherwise: bb6", "0: bb6, otherwise: bb11"),
+        (phase, "0: bb10, otherwise: bb8", "0: bb8, otherwise: bb10"),
         (root_path(dump, "timed_root_phase-{closure#0}"), "Le(move", "Lt(move"),
         (root_path(dump, "update_endgame_tracking-{closure#0}"), "Gt(move", "Ge(move"),
         (tracking, "Gt(move", "Ge(move"),

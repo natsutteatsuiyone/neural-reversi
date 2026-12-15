@@ -100,15 +100,28 @@ pub(in crate::search) fn search_root(
             }
             completed.into_result(&ctx, &board)
         }
-        Outcome::Endgame(completed, base_score) => endgame::solve_root(
-            &mut ctx,
-            &task,
-            thread,
-            base_score,
-            completed,
-            super::ENDGAME_TRACKING_MIN_SELECTIVITY,
-            Selectivity::None,
-        ),
+        Outcome::Endgame(completed, base_score) => {
+            // A deadline can leave Level1 as the last completed iteration.
+            // Infinite searches keep the midgame result until Level2.
+            let min_reported = if task
+                .time_manager
+                .as_ref()
+                .is_some_and(|tm| tm.has_deadline())
+            {
+                Selectivity::Level1
+            } else {
+                super::ENDGAME_TRACKING_MIN_SELECTIVITY
+            };
+            endgame::solve_root(
+                &mut ctx,
+                &task,
+                thread,
+                base_score,
+                completed,
+                min_reported,
+                Selectivity::None,
+            )
+        }
     }
 }
 

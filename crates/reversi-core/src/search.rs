@@ -37,8 +37,8 @@ use crate::probcut::Selectivity;
 use crate::search::correction_history::CorrectionHistories;
 use crate::search::result::SearchResult;
 use crate::search::threading::{SearchThread, ThreadPool};
-use crate::search::time_control::TimeManager;
-use crate::transposition_table::TranspositionTable;
+use crate::search::time_control::{TimeControlMode, TimeManager};
+use crate::transposition_table::{Bound, TranspositionTable};
 
 /// Search depth.
 pub type Depth = u32;
@@ -47,9 +47,9 @@ pub type Depth = u32;
 pub const ENDGAME_MIN_PROBCUT_DEPTH: Depth =
     <strategy::EndGameStrategy as strategy::SearchStrategy>::MIN_PROBCUT_DEPTH;
 
-/// Lowest endgame selectivity whose completion lets later timed searches
-/// skip the midgame iterations. Infinite searches, including pondering,
-/// count even if the opponent plays a different move.
+/// Lowest endgame selectivity that lets later searches skip the midgame
+/// even without a matching TT entry. Infinite searches, including pondering,
+/// also count.
 ///
 /// A Level1 solve can finish on one move and still abort on the next, which
 /// then has no midgame result to fall back on.
@@ -283,7 +283,7 @@ impl Search {
                 (None, phase)
             }
             SearchConstraint::Time(mode) => {
-                let phase = self.timed_root_phase(n_empties);
+                let phase = self.timed_root_phase(board, *mode != TimeControlMode::Infinite);
                 let tm = Arc::new(TimeManager::new(
                     *mode,
                     self.threads.abort_state(),
@@ -309,12 +309,16 @@ impl Search {
         }
     }
 
-    fn timed_root_phase(&self, n_empties: Depth) -> RootPhase {
+    fn timed_root_phase(&self, board: &Board, has_deadline: bool) -> RootPhase {
+        let n_empties = board.empty_count();
         let solved_before = self
             .endgame_start_n_empties
             .is_some_and(|start| n_empties <= start);
 
-        if n_empties <= TIMED_ENDGAME_ROOT_MAX_EMPTIES || solved_before {
+        if n_empties <= TIMED_ENDGAME_ROOT_MAX_EMPTIES
+            || solved_before
+            || (has_deadline && self.has_endgame_move(board))
+        {
             RootPhase::Endgame {
                 last: Selectivity::None,
             }
@@ -323,6 +327,18 @@ impl Search {
                 max_depth: n_empties,
             }
         }
+    }
+
+    /// A matching endgame result gives the root a fallback move if the
+    /// deadline interrupts its first iteration.
+    fn has_endgame_move(&self, board: &Board) -> bool {
+        self.tt.lookup(board, board.hash()).is_some_and(|data| {
+            data.is_endgame()
+                && data.bound() == Bound::Exact
+                && data.depth() >= board.empty_count()
+                && data.selectivity() >= Selectivity::Level1
+                && data.best_move().is_some()
+        })
     }
 
     /// A timed solve reaching [`ENDGAME_TRACKING_MIN_SELECTIVITY`] lets later
@@ -361,9 +377,7 @@ mod tests {
     use crate::player_color::PlayerColor;
     use crate::score::{DiscScore, Score};
     use crate::search::counters::SearchCounters;
-    use crate::search::time_control::TimeControlMode;
     use crate::square::Square;
-    use crate::transposition_table::Bound;
 
     #[test]
     fn fixed_level_and_time_constraints_share_the_midgame_selectivity() {
@@ -439,8 +453,7 @@ mod tests {
         assert_eq!(earlier.depth(), 7);
         assert!(!earlier.is_endgame());
 
-        // Level1 has written the endgame tables, but the saved midgame line
-        // remains the public result until Level2 completes.
+        // An infinite search keeps the midgame line until Level2 completes.
         let pool = search.lock().unwrap().thread_pool();
         let saw_level1 = Arc::new(AtomicBool::new(false));
         let seen = saw_level1.clone();
@@ -475,6 +488,39 @@ mod tests {
         assert_eq!(result.selectivity(), Selectivity::None);
         assert!(matches!(result.best_move(), Some(Square::G7 | Square::A4)));
         assert_eq!(result.score().unwrap().value(), -8 * 256);
+    }
+
+    #[test]
+    fn deadline_handoff_reports_level1_without_tracking_it() {
+        // Full-20 #164 can change both the move and score at the handoff.
+        let board = Board::from_string(
+            "--OOOOO---OXXO--XXXOOOO-XXXXOOOOXXXXOOO-XXXXXOO----XXXOO---X----",
+            PlayerColor::Black,
+        )
+        .unwrap();
+        let (search, _) = table_game();
+        let stop = StopToken::new();
+        let level1 = Arc::new(std::sync::OnceLock::new());
+        let capture = level1.clone();
+        let options = SearchRunOptions::with_time(TimeControlMode::Fixed {
+            time_per_move_ms: 10_000,
+        })
+        .stop_token(stop.clone())
+        .callback(move |p| {
+            if p.is_endgame && !stop.is_stopped() {
+                assert_eq!(p.selectivity, Selectivity::Level1);
+                capture.set((p.best_move, p.score)).unwrap();
+                stop.stop();
+            }
+        });
+        let result = run(&search, &board, &options);
+        assert!(result.is_endgame());
+        assert_eq!(result.selectivity(), Selectivity::Level1);
+        assert_eq!(
+            *level1.get().unwrap(),
+            (result.best_move(), result.score().unwrap())
+        );
+        assert_eq!(search.lock().unwrap().endgame_start_n_empties, None);
     }
 
     #[test]
@@ -513,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn midgame_iterations_are_skipped_only_after_a_level2_endgame_solve() {
+    fn endgame_tracking_requires_a_level2_solve() {
         let mut search = search_for_tests();
 
         search.update_endgame_tracking(30, &endgame_result(Selectivity::Level1));
@@ -542,19 +588,57 @@ mod tests {
             last: Selectivity::None,
         };
         let midgame = |max_depth| RootPhase::Midgame { max_depth };
+        let board = |empty: Depth| Board::from_bitboards(u64::MAX >> empty, 0u64);
 
         assert_eq!(
-            search.timed_root_phase(TIMED_ENDGAME_ROOT_MAX_EMPTIES),
+            search.timed_root_phase(&board(TIMED_ENDGAME_ROOT_MAX_EMPTIES), true),
             endgame
         );
         assert_eq!(
-            search.timed_root_phase(TIMED_ENDGAME_ROOT_MAX_EMPTIES + 1),
+            search.timed_root_phase(&board(TIMED_ENDGAME_ROOT_MAX_EMPTIES + 1), true),
             midgame(TIMED_ENDGAME_ROOT_MAX_EMPTIES + 1)
         );
 
         search.endgame_start_n_empties = Some(27);
-        assert_eq!(search.timed_root_phase(27), endgame);
-        assert_eq!(search.timed_root_phase(28), midgame(28));
+        assert_eq!(search.timed_root_phase(&board(27), true), endgame);
+        assert_eq!(search.timed_root_phase(&board(28), true), midgame(28));
+    }
+
+    #[test]
+    fn timed_root_can_reuse_a_selective_endgame_result_for_this_board() {
+        let search = search_for_tests();
+        let board = Board::new().make_move(Square::D3);
+        let key = board.hash();
+        let depth = board.empty_count();
+        let mid = RootPhase::Midgame { max_depth: depth };
+        let end = RootPhase::Endgame {
+            last: Selectivity::None,
+        };
+        let mv = board.legal_moves().iter().next();
+        let level = Selectivity::Level1;
+        for (bound, endgame, stored_depth, best, sel, expected) in [
+            (Bound::Lower, true, depth, mv, level, mid),
+            (Bound::Exact, false, depth, mv, level, mid),
+            (Bound::Exact, true, depth - 1, mv, level, mid),
+            (Bound::Exact, true, depth, None, level, mid),
+            (Bound::Exact, true, depth, mv, Selectivity::Mid, mid),
+            (Bound::Exact, true, depth, mv, level, end),
+        ] {
+            search.tt.store(
+                search.tt.probe(&board, key).slot(),
+                &board,
+                Score::ZERO,
+                bound,
+                stored_depth,
+                best,
+                sel,
+                endgame,
+                true,
+            );
+            assert_eq!(search.timed_root_phase(&board, true), expected);
+            assert_eq!(search.timed_root_phase(&board, false), mid);
+            assert_eq!(search.timed_root_phase(&board.switch_players(), true), mid);
+        }
     }
 
     fn run(record: &Mutex<Search>, board: &Board, options: &SearchRunOptions) -> SearchResult {

@@ -17,12 +17,14 @@ def DispatchContract : Prop :=
   (∀ mid cap depthFor empties last,
     fixedPhase mid cap depthFor empties = .endgame last ↔
       EndgameProgress.endSelectivity cap depthFor empties = some last) ∧
-  (∀ empties tracked,
-    timedPhase empties tracked = .endgame 5 ↔
-      empties ≤ 14 ∨ ∃ start, tracked = some start ∧ empties ≤ start) ∧
-  (∀ empties tracked,
-    timedPhase empties tracked = .midgame empties ↔
-      14 < empties ∧ ∀ start, tracked = some start → start < empties)
+  (∀ empties tracked deadline cached,
+    timedPhase empties tracked deadline cached = .endgame 5 ↔
+      empties ≤ 14 ∨ (∃ start, tracked = some start ∧ empties ≤ start) ∨
+        (deadline = true ∧ cached = true)) ∧
+  (∀ empties tracked deadline cached,
+    timedPhase empties tracked deadline cached = .midgame empties ↔
+      14 < empties ∧ (∀ start, tracked = some start → start < empties) ∧
+        (deadline = true → cached = false))
 
 theorem dispatchContract_proven : DispatchContract := by
   refine ⟨?_, ?_, ?_, ?_⟩
@@ -31,9 +33,9 @@ theorem dispatchContract_proven : DispatchContract := by
     cases choice : EndgameProgress.endSelectivity cap depthFor empties <;> simp [fixedPhase, choice]
   · intro mid cap depthFor empties last
     cases choice : EndgameProgress.endSelectivity cap depthFor empties <;> simp [fixedPhase, choice]
-  · intro empties tracked
-    by_cases near : empties ≤ 14 <;> cases tracked <;> simp [timedPhase, near]
-  · intro empties tracked
+  · intro empties tracked deadline cached
+    cases tracked <;> cases deadline <;> cases cached <;> simp [timedPhase] <;> omega
+  · intro empties tracked deadline cached
     cases tracked <;> simp [timedPhase, not_or, Nat.not_le]
 
 def TrackingContract : Prop :=
@@ -46,7 +48,7 @@ def TrackingContract : Prop :=
   (∀ empties tracked endgame selectivity start, empties ≤ 60 →
     updateTracking empties tracked endgame selectivity = some start →
     (∀ old, tracked = some old → old < empties) →
-    start < 60 ∧ timedPhase start (some start) = .endgame 5)
+    start < 60 ∧ ∀ deadline cached, timedPhase start (some start) deadline cached = .endgame 5)
 
 theorem trackingContract_proven : TrackingContract := by
   have expired (empties : Nat) (tracked : Option Nat) (endgame : Bool) (selectivity : Nat)
@@ -65,7 +67,8 @@ theorem trackingContract_proven : TrackingContract := by
     rw [expired _ _ _ _ old] at recorded
     split at recorded
     · cases recorded
-      exact ⟨by omega, (dispatchContract_proven.2.2.1 _ _).mpr (.inr ⟨_, rfl, Nat.le_refl _⟩)⟩
+      exact ⟨by omega, fun _ _ => (dispatchContract_proven.2.2.1 _ _ _ _).mpr
+        (.inr (.inl ⟨_, rfl, Nat.le_refl _⟩))⟩
     · cases recorded
 
 end NeuralReversi.RootDispatch
