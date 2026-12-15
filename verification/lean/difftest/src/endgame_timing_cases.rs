@@ -56,7 +56,11 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
         f64::NAN,
         -f64::NAN,
     ];
-    let native_factors = (0..=60).flat_map(endgame_budget::factors);
+    let native_factors = (0..=60).flat_map(|n| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |direct| endgame_budget::factors(n, direct))
+    });
     for factor in native_factors.chain(special_factors) {
         for budget in BUDGETS {
             let boundary = (budget as f64 / factor) as u64;

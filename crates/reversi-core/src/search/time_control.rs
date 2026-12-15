@@ -224,6 +224,9 @@ pub(crate) struct TimeManager {
     /// Number of empty squares at search start (for estimating remaining moves).
     n_empties: u32,
 
+    /// Initial phase, preserved when a midgame search hands off to the solver.
+    started_in_endgame: bool,
+
     /// Cold budget and per-iteration scaling state updated on the main thread.
     state: Mutex<IterationState>,
 
@@ -267,6 +270,7 @@ impl TimeManager {
             optimum_time_ms: AtomicU64::new(allocation.optimum_ms),
             abort_state,
             n_empties,
+            started_in_endgame: is_endgame,
             state: Mutex::new(IterationState::new(&allocation, is_endgame)),
             timed_out: AtomicBool::new(false),
             deadline_reached: AtomicBool::new(false),
@@ -578,7 +582,7 @@ impl TimeManager {
     pub(super) fn endgame_clock(&self) -> EndgameClock<'_> {
         let prediction = self.uses_continuous_scaling().then(|| EndgamePrediction {
             budget_ms: self.optimum_time_ms(),
-            factors: endgame_budget::factors(self.n_empties),
+            factors: endgame_budget::factors(self.n_empties, self.started_in_endgame),
         });
         EndgameClock {
             timer: self,
@@ -849,11 +853,72 @@ mod tests {
     }
 
     #[test]
+    fn direct_endgame_starts_use_more_conservative_predictions_than_handoffs() {
+        for mode in [
+            TimeControlMode::Fischer {
+                main_time_ms: 60_000,
+                increment_ms: 0,
+            },
+            TimeControlMode::JapaneseByo {
+                main_time_ms: 60_000,
+                time_per_move_ms: 1_000,
+            },
+        ] {
+            let mut direct = TimeManager::new(mode, Arc::new(AbortState::new()), 23, true);
+            let mut handoff = make_tm(mode, 23);
+            direct.enter_endgame_mode();
+            handoff.enter_endgame_mode();
+            assert_eq!(direct.optimum_time_ms(), handoff.optimum_time_ms());
+
+            // With 60% of the budget spent, only the handoff should try Level3.
+            let elapsed = Duration::from_millis(percent_of(direct.optimum_time_ms(), 60));
+            direct.start_time = Instant::now() - elapsed;
+            handoff.start_time = direct.start_time;
+            assert!(!direct.endgame_clock().should_stop(0));
+            assert!(direct.endgame_clock().should_stop(1));
+            assert!(!handoff.endgame_clock().should_stop(1));
+        }
+    }
+
+    #[test]
+    fn direct_endgame_floors_preserve_larger_predictions() {
+        let early = endgame_budget::factors(14, false)[0];
+        assert_eq!(
+            endgame_budget::factors(14, true),
+            [early, 2.0, 3.0, 4.0, f64::INFINITY]
+        );
+        assert_eq!(
+            endgame_budget::factors(36, true),
+            endgame_budget::factors(36, false)
+        );
+    }
+
+    #[test]
+    fn direct_endgame_without_a_time_bank_skips_prediction() {
+        for mode in [
+            TimeControlMode::Fixed {
+                time_per_move_ms: 500,
+            },
+            TimeControlMode::Byoyomi {
+                time_per_move_ms: 500,
+            },
+            TimeControlMode::JapaneseByo {
+                main_time_ms: 0,
+                time_per_move_ms: 500,
+            },
+            TimeControlMode::Infinite,
+        ] {
+            let tm = TimeManager::new(mode, Arc::new(AbortState::new()), 23, true);
+            assert!(tm.endgame_clock().prediction.is_none());
+        }
+    }
+
+    #[test]
     fn endgame_iteration_can_stop_before_min_time_when_factor_predicts_overrun() {
         let mut tm = make_fischer_tm(60_000, 0, 36);
         tm.enter_endgame_mode();
 
-        let factor = endgame_budget::factors(36)[0];
+        let factor = endgame_budget::factors(36, false)[0];
         let elapsed = (tm.optimum_time_ms() as f64 / factor).ceil() as u64 + 1;
         assert!(elapsed < tm.mini_time_ms());
 
