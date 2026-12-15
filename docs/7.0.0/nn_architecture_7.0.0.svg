@@ -1,0 +1,607 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="2416" viewBox="0 0 1480 2416">
+  <rect x="0" y="0" width="1480" height="2416" fill="#FFFFFF" />
+  <rect x="40" y="36" width="1400" height="232" rx="10" ry="10" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <rect x="80" y="62" width="144" height="144" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="97.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="79.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="115.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="97.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="133.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="115.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="151.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="133.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="169.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="151.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="187.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="169.45" width="144" height="1.1" fill="#17634C" />
+  <rect x="205.45" y="62" width="1.1" height="144" fill="#17634C" />
+  <rect x="80" y="187.45" width="144" height="1.1" fill="#17634C" />
+  <circle cx="125" cy="107" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="143" cy="107" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="161" cy="107" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="179" cy="107" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="125" cy="125" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="143" cy="125" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="161" cy="125" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="179" cy="125" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="197" cy="125" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="143" cy="143" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="161" cy="143" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="179" cy="143" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="197" cy="143" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="125" cy="161" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="143" cy="161" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="161" cy="161" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="179" cy="161" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="197" cy="161" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="215" cy="161" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="143" cy="179" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="161" cy="179" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="179" cy="179" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="143" cy="197" r="7.02" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="161" cy="197" r="7.02" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="152" y="239" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#162F46" font-weight="700">Position</text>
+  <path d="M 250 139 L 299.5 139" fill="none" stroke="#425870" stroke-width="2.5" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="310,139 298.5,143.72 298.5,134.28" fill="#425870" />
+  <text x="586" y="73" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#162F46" font-weight="700">Rotations</text>
+  <text x="1150" y="73" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#162F46" font-weight="700">Mirrored rotations</text>
+  <rect x="867.5" y="58" width="1.5" height="190" fill="#BCCED8" />
+  <rect x="336" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="348.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="361.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="374.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="387.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="400.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="413.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="426.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="336" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="368.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="381.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="394.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="407.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="368.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="381.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="394.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="407.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="420.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="381.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="394.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="407.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="420.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="368.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="381.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="394.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="407.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="420.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="433.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="381.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="394.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="407.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="381.5" cy="189.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="394.5" cy="189.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="388" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">0°</text>
+  <rect x="468" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="480.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="493.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="506.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="519.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="532.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="545.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="558.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="468" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="539.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="539.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="539.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="539.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="526.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="526.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="526.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="526.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="526.5" cy="176.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="513.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="513.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="513.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="513.5" cy="176.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="500.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="500.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="500.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="500.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="500.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="500.5" cy="189.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="487.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="487.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="487.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="474.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="474.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="520" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">90°</text>
+  <rect x="600" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="612.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="625.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="638.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="651.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="664.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="677.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="690.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="600" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="671.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="658.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="645.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="632.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="671.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="658.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="645.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="632.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="619.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="658.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="645.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="632.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="619.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="671.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="658.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="645.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="632.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="619.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="606.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="658.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="645.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="632.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="658.5" cy="98.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="645.5" cy="98.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="652" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">180°</text>
+  <rect x="732" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="744.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="757.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="770.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="783.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="796.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="809.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="822.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="732" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="764.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="764.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="764.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="764.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="777.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="777.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="777.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="777.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="777.5" cy="111.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="790.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="790.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="790.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="790.5" cy="111.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="803.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="803.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="803.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="803.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="803.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="803.5" cy="98.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="816.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="816.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="816.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="829.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="829.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="784" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">270°</text>
+  <rect x="900" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="912.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="925.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="938.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="951.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="964.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="977.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="990.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="900" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="971.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="958.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="945.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="932.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="971.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="958.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="945.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="932.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="919.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="958.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="945.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="932.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="919.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="971.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="958.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="945.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="932.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="919.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="906.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="958.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="945.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="932.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="958.5" cy="189.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="945.5" cy="189.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="952" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">0°</text>
+  <rect x="1032" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="1044.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1057.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1070.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1083.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1096.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1109.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1122.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1032" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="1103.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1103.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1103.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1103.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1090.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1090.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1090.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1090.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1090.5" cy="111.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1077.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1077.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1077.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1077.5" cy="111.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1064.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1064.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1064.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1064.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1064.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1064.5" cy="98.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1051.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1051.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1051.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1038.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1038.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="1084" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">90°</text>
+  <rect x="1164" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="1176.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1189.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1202.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1215.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1228.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1241.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1254.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1164" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="1196.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1209.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1222.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1235.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1196.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1209.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1222.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1235.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1248.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1209.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1222.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1235.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1248.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1196.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1209.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1222.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1235.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1248.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1261.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1209.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1222.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1235.5" cy="111.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1209.5" cy="98.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1222.5" cy="98.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="1216" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">180°</text>
+  <rect x="1296" y="92" width="104" height="104" rx="2" ry="2" fill="#389B77" stroke="#17634C" stroke-width="1.2" />
+  <rect x="1308.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="104.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1321.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="117.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1334.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="130.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1347.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="143.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1360.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="156.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1373.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="169.45" width="104" height="1.1" fill="#17634C" />
+  <rect x="1386.45" y="92" width="1.1" height="104" fill="#17634C" />
+  <rect x="1296" y="182.45" width="104" height="1.1" fill="#17634C" />
+  <circle cx="1328.5" cy="124.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1328.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1328.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1328.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1341.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1341.5" cy="137.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1341.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1341.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1341.5" cy="176.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1354.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1354.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1354.5" cy="163.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1354.5" cy="176.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1367.5" cy="124.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1367.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1367.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1367.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1367.5" cy="176.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1367.5" cy="189.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <circle cx="1380.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1380.5" cy="150.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1380.5" cy="163.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1393.5" cy="137.5" r="5.07" fill="#FFFFFF" stroke="#102731" stroke-width="0.9" />
+  <circle cx="1393.5" cy="150.5" r="5.07" fill="#102731" stroke="#102731" stroke-width="0.6" />
+  <text x="1348" y="227.3" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#425870">270°</text>
+  <rect x="20" y="298" width="1440" height="524" rx="14" ry="14" fill="none" stroke="#8FA8BA" stroke-width="1.6" stroke-dasharray="12.8 9.6" />
+  <rect x="44" y="282" width="224" height="32" rx="8" ry="8" fill="#FFFFFF" stroke="#8FA8BA" stroke-width="1.6" />
+  <text x="156" y="303.95" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#425870" font-weight="700">1 feature (per channel)</text>
+  <rect x="40" y="326" width="1400" height="180" rx="10" ry="10" fill="#FFFFFF" stroke="#BCCED8" stroke-width="1.2" />
+  <rect x="296" y="346" width="1.5" height="140" fill="#E1EAF0" />
+  <text x="168" y="410.06" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">Pattern-based</text>
+  <text x="168" y="437.34" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">feature extraction</text>
+  <rect x="336" y="344" width="1064" height="74" rx="7" ry="7" fill="#F7FAFC" stroke="#D5E2EC" stroke-width="1" />
+  <text x="868" y="375.85" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#162F46"><tspan font-weight="700">Each feature has its own weights, shared across all 8 orientations.</tspan></text>
+  <text x="868" y="400.8" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#162F46"><tspan font-size="18" fill="#425870">Each output is the sum of 32 pattern weights plus the bias.</tspan></text>
+  <rect x="344" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="388" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">1</tspan></text>
+  <rect x="476" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="520" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">2</tspan></text>
+  <rect x="608" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="652" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">3</tspan></text>
+  <rect x="740" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="784" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">4</tspan></text>
+  <rect x="908" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="952" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">5</tspan></text>
+  <rect x="1040" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1084" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">6</tspan></text>
+  <rect x="1172" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1216" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">7</tspan></text>
+  <rect x="1304" y="434" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1348" y="466.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">x<tspan font-size="15.84" dy="5.28">8</tspan></text>
+  <rect x="40" y="546" width="1400" height="92" rx="10" ry="10" fill="#FFFFFF" stroke="#BCCED8" stroke-width="1.2" />
+  <rect x="296" y="562" width="1.5" height="60" fill="#E1EAF0" />
+  <text x="168" y="587.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46"><tspan font-weight="700">SCReLU</tspan></text>
+  <text x="168" y="613.15" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46"><tspan font-size="18" fill="#425870">clamp(x, 0, 1)</tspan><tspan font-size="12.96" dy="-6.48" fill="#425870">2</tspan></text>
+  <rect x="344" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="388" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">1</tspan></text>
+  <rect x="476" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="520" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">2</tspan></text>
+  <rect x="608" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="652" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">3</tspan></text>
+  <rect x="740" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="784" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">4</tspan></text>
+  <rect x="908" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="952" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">5</tspan></text>
+  <rect x="1040" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1084" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">6</tspan></text>
+  <rect x="1172" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1216" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">7</tspan></text>
+  <rect x="1304" y="567" width="88" height="50" rx="7" ry="7" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <text x="1348" y="599.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#162F46" font-weight="700">v<tspan font-size="15.84" dy="5.28">8</tspan></text>
+  <rect x="40" y="678" width="1400" height="120" rx="10" ry="10" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.2" />
+  <rect x="296" y="698" width="1.5" height="80" fill="#D5E2EC" />
+  <text x="168" y="732.33" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#162F46" font-weight="700">D<tspan font-size="15.12" dy="5.04">4</tspan><tspan dy="-5.04"> Group</tspan></text>
+  <text x="168" y="758.37" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#162F46" font-weight="700">Average Pooling</text>
+  <text x="868" y="725.05" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#162F46" font-weight="700">Average the 8 activations to obtain one invariant feature.</text>
+  <text x="868" y="766.35" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#425870" font-weight="700">(v<tspan font-size="15.12" dy="5.04">1</tspan><tspan dy="-5.04"> + v</tspan><tspan font-size="15.12" dy="5.04">2</tspan><tspan dy="-5.04"> + … + v</tspan><tspan font-size="15.12" dy="5.04">8</tspan><tspan dy="-5.04">) / 8</tspan></text>
+  <path d="M 388 268 L 388 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="388,326 383.95,316.2 392.05,316.2" fill="#425870" />
+  <path d="M 388 506 L 388 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="388,546 383.95,536.2 392.05,536.2" fill="#425870" />
+  <path d="M 388 638 L 388 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="388,678 383.95,668.2 392.05,668.2" fill="#425870" />
+  <path d="M 520 268 L 520 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="520,326 515.95,316.2 524.05,316.2" fill="#425870" />
+  <path d="M 520 506 L 520 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="520,546 515.95,536.2 524.05,536.2" fill="#425870" />
+  <path d="M 520 638 L 520 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="520,678 515.95,668.2 524.05,668.2" fill="#425870" />
+  <path d="M 652 268 L 652 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="652,326 647.95,316.2 656.05,316.2" fill="#425870" />
+  <path d="M 652 506 L 652 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="652,546 647.95,536.2 656.05,536.2" fill="#425870" />
+  <path d="M 652 638 L 652 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="652,678 647.95,668.2 656.05,668.2" fill="#425870" />
+  <path d="M 784 268 L 784 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="784,326 779.95,316.2 788.05,316.2" fill="#425870" />
+  <path d="M 784 506 L 784 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="784,546 779.95,536.2 788.05,536.2" fill="#425870" />
+  <path d="M 784 638 L 784 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="784,678 779.95,668.2 788.05,668.2" fill="#425870" />
+  <path d="M 952 268 L 952 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="952,326 947.95,316.2 956.05,316.2" fill="#425870" />
+  <path d="M 952 506 L 952 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="952,546 947.95,536.2 956.05,536.2" fill="#425870" />
+  <path d="M 952 638 L 952 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="952,678 947.95,668.2 956.05,668.2" fill="#425870" />
+  <path d="M 1084 268 L 1084 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1084,326 1079.95,316.2 1088.05,316.2" fill="#425870" />
+  <path d="M 1084 506 L 1084 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1084,546 1079.95,536.2 1088.05,536.2" fill="#425870" />
+  <path d="M 1084 638 L 1084 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1084,678 1079.95,668.2 1088.05,668.2" fill="#425870" />
+  <path d="M 1216 268 L 1216 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1216,326 1211.95,316.2 1220.05,316.2" fill="#425870" />
+  <path d="M 1216 506 L 1216 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1216,546 1211.95,536.2 1220.05,536.2" fill="#425870" />
+  <path d="M 1216 638 L 1216 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1216,678 1211.95,668.2 1220.05,668.2" fill="#425870" />
+  <path d="M 1348 268 L 1348 317.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1348,326 1343.95,316.2 1352.05,316.2" fill="#425870" />
+  <path d="M 1348 506 L 1348 537.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1348,546 1343.95,536.2 1352.05,536.2" fill="#425870" />
+  <path d="M 1348 638 L 1348 669.2" fill="none" stroke="#425870" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1348,678 1343.95,668.2 1352.05,668.2" fill="#425870" />
+  <rect x="40" y="860" width="928" height="1524" rx="14" ry="14" fill="#F6FBF9" stroke="#8ACEC0" stroke-width="1.6" />
+  <rect x="1000" y="860" width="440" height="574" rx="14" ry="14" fill="#F7FAFF" stroke="#A9C4EC" stroke-width="1.6" />
+  <rect x="56" y="876" width="896" height="64" rx="9" ry="9" fill="#006F66" />
+  <text x="80" y="916.4" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#FFFFFF" font-weight="700">Main network</text>
+  <text x="928" y="915" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#E6F6F1" font-weight="700">Plies 0–59</text>
+  <rect x="74" y="958" width="420" height="168" rx="9" ry="9" fill="#EBF8F4" stroke="#A6D9CE" stroke-width="1" />
+  <rect x="68" y="964" width="420" height="168" rx="9" ry="9" fill="#FFFFFF" stroke="#7BC4B5" stroke-width="1.4" />
+  <text x="278" y="1005.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#006F66" font-weight="700">32 shared features</text>
+  <rect x="104" y="1034" width="348" height="26" rx="4" ry="4" fill="#006F66" />
+  <text x="104" y="1078.9" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#425870">0</text>
+  <text x="452" y="1078.9" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#425870">59</text>
+  <text x="278" y="1108.95" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#425870">1 weight set</text>
+  <rect x="526" y="958" width="420" height="168" rx="9" ry="9" fill="#EBF8F4" stroke="#A6D9CE" stroke-width="1" />
+  <rect x="520" y="964" width="420" height="168" rx="9" ry="9" fill="#FFFFFF" stroke="#7BC4B5" stroke-width="1.4" />
+  <text x="730" y="1005.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#006F66" font-weight="700">32 phase-specific features</text>
+  <rect x="556" y="1034" width="54" height="26" rx="3" ry="3" fill="#006F66" />
+  <rect x="614.8" y="1034" width="54" height="26" rx="3" ry="3" fill="#2E968A" />
+  <rect x="673.6" y="1034" width="54" height="26" rx="3" ry="3" fill="#006F66" />
+  <rect x="732.4" y="1034" width="54" height="26" rx="3" ry="3" fill="#2E968A" />
+  <rect x="791.2" y="1034" width="54" height="26" rx="3" ry="3" fill="#006F66" />
+  <rect x="850" y="1034" width="54" height="26" rx="3" ry="3" fill="#2E968A" />
+  <text x="556" y="1078.55" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">0</text>
+  <text x="612.4" y="1078.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">10</text>
+  <text x="671.2" y="1078.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">20</text>
+  <text x="730" y="1078.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">30</text>
+  <text x="788.8" y="1078.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">40</text>
+  <text x="847.6" y="1078.55" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">50</text>
+  <text x="904" y="1078.55" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#425870">59</text>
+  <text x="730" y="1108.95" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#425870">1 of 6 weight sets (10 plies each)</text>
+  <rect x="160" y="1170" width="688" height="68" rx="9" ry="9" fill="#FFFFFF" stroke="#7BC4B5" stroke-width="1.5" />
+  <text x="504" y="1211.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#006F66" font-weight="700">Concat   ·   32 + 32 → 64</text>
+  <path d="M 278 1132 L 278 1161.2" fill="none" stroke="#006F66" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="278,1170 273.95,1160.2 282.05,1160.2" fill="#006F66" />
+  <path d="M 730 1132 L 730 1161.2" fill="none" stroke="#006F66" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="730,1170 725.95,1160.2 734.05,1160.2" fill="#006F66" />
+  <rect x="60" y="1270" width="888" height="996" rx="12" ry="12" fill="#FFFFFF" stroke="#7BC4B5" stroke-width="1.5" stroke-dasharray="12 9" />
+  <rect x="84" y="1254" width="288" height="32" rx="8" ry="8" fill="#FFFFFF" stroke="#7BC4B5" stroke-width="1.5" />
+  <text x="228" y="1275.95" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#006F66" font-weight="700">60 layer stacks, one per ply</text>
+  <rect x="160" y="1314" width="688" height="68" rx="9" ry="9" fill="#F8FAFC" stroke="#BCCED8" stroke-width="1.4" />
+  <text x="504" y="1356.05" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#162F46" font-weight="700">Linear 1   ·   64 → 16</text>
+  <path d="M 504 1238 L 504 1304.92" fill="none" stroke="#006F66" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="504,1314 499.86,1303.92 508.14,1303.92" fill="#006F66" />
+  <rect x="160" y="1420" width="330" height="98" rx="9" ry="9" fill="#F3EFFB" stroke="#BDAAE0" stroke-width="1.4" />
+  <text x="325" y="1463.58" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#644298"><tspan font-weight="700">Sqr Clipped ReLU  ·  16</tspan></text>
+  <text x="325" y="1489.1" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#644298"><tspan font-size="18" fill="#425870">min(x</tspan><tspan font-size="12.96" dy="-6.48" fill="#425870">2</tspan><tspan dy="6.48" font-size="18" fill="#425870">, 1)</tspan></text>
+  <rect x="518" y="1420" width="330" height="98" rx="9" ry="9" fill="#F3EFFB" stroke="#BDAAE0" stroke-width="1.4" />
+  <text x="683" y="1463.58" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#644298"><tspan font-weight="700">Clipped ReLU  ·  16</tspan></text>
+  <text x="683" y="1489.1" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#644298"><tspan font-size="18" fill="#425870">clamp(x, 0, 1)</tspan></text>
+  <path d="M 325 1382 L 325 1411.2" fill="none" stroke="#644298" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="325,1420 320.95,1410.2 329.05,1410.2" fill="#644298" />
+  <path d="M 683 1382 L 683 1411.2" fill="none" stroke="#644298" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="683,1420 678.95,1410.2 687.05,1410.2" fill="#644298" />
+  <rect x="160" y="1556" width="688" height="68" rx="9" ry="9" fill="#F3EFFB" stroke="#BDAAE0" stroke-width="1.4" />
+  <text x="504" y="1597.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#644298" font-weight="700">Concat   ·   16 + 16 → 32</text>
+  <path d="M 325 1518 L 325 1547.2" fill="none" stroke="#644298" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="325,1556 320.95,1546.2 329.05,1546.2" fill="#644298" />
+  <path d="M 683 1518 L 683 1547.2" fill="none" stroke="#644298" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="683,1556 678.95,1546.2 687.05,1546.2" fill="#644298" />
+  <rect x="160" y="1666" width="688" height="68" rx="9" ry="9" fill="#F8FAFC" stroke="#BCCED8" stroke-width="1.4" />
+  <text x="504" y="1708.05" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#162F46" font-weight="700">Linear 2   ·   32 → 32</text>
+  <path d="M 504 1624 L 504 1656.92" fill="none" stroke="#644298" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="504,1666 499.86,1655.92 508.14,1655.92" fill="#644298" />
+  <rect x="160" y="1772" width="330" height="98" rx="9" ry="9" fill="#FFF3E5" stroke="#E6B580" stroke-width="1.4" />
+  <text x="325" y="1815.58" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#944608"><tspan font-weight="700">Sqr Clipped ReLU  ·  32</tspan></text>
+  <text x="325" y="1841.1" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#944608"><tspan font-size="18" fill="#425870">min(x</tspan><tspan font-size="12.96" dy="-6.48" fill="#425870">2</tspan><tspan dy="6.48" font-size="18" fill="#425870">, 1)</tspan></text>
+  <rect x="518" y="1772" width="330" height="98" rx="9" ry="9" fill="#FFF3E5" stroke="#E6B580" stroke-width="1.4" />
+  <text x="683" y="1815.58" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#944608"><tspan font-weight="700">Clipped ReLU  ·  32</tspan></text>
+  <text x="683" y="1841.1" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#944608"><tspan font-size="18" fill="#425870">clamp(x, 0, 1)</tspan></text>
+  <path d="M 325 1734 L 325 1763.2" fill="none" stroke="#944608" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="325,1772 320.95,1762.2 329.05,1762.2" fill="#944608" />
+  <path d="M 683 1734 L 683 1763.2" fill="none" stroke="#944608" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="683,1772 678.95,1762.2 687.05,1762.2" fill="#944608" />
+  <rect x="160" y="1908" width="688" height="68" rx="9" ry="9" fill="#FFF3E5" stroke="#E6B580" stroke-width="1.4" />
+  <text x="504" y="1949.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#944608" font-weight="700">Concat   ·   32 + 32 → 64</text>
+  <path d="M 325 1870 L 325 1899.2" fill="none" stroke="#944608" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="325,1908 320.95,1898.2 329.05,1898.2" fill="#944608" />
+  <path d="M 683 1870 L 683 1899.2" fill="none" stroke="#944608" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="683,1908 678.95,1898.2 687.05,1898.2" fill="#944608" />
+  <rect x="88" y="2024" width="832" height="114" rx="9" ry="9" fill="#F8FAFC" stroke="#BCCED8" stroke-width="1.4" />
+  <rect x="102" y="2036" width="256" height="52" rx="6" ry="6" fill="#F3EFFB" stroke="#D5C6EE" stroke-width="1" />
+  <text x="230" y="2068.65" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#644298" font-weight="700">Layer 1  ·  32</text>
+  <rect x="376" y="2036" width="256" height="52" rx="6" ry="6" fill="#FFF3E5" stroke="#EED0AE" stroke-width="1" />
+  <text x="504" y="2068.65" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#944608" font-weight="700">Layer 2  ·  64</text>
+  <rect x="650" y="2036" width="256" height="52" rx="6" ry="6" fill="#E6F6F1" stroke="#A6D9CE" stroke-width="1" />
+  <text x="778" y="2068.65" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#006F66" font-weight="700">Input features  ·  64</text>
+  <text x="504" y="2118.35" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#162F46" font-weight="700">Concat   ·   32 + 64 + 64 → 160</text>
+  <path d="M 160 1590 L 126 1590 Q 110 1590 110 1606 L 110 1984 Q 110 2000 126 2000 L 222.54 2000 Q 230 2000 230 2007.46 L 230 2014.92" fill="none" stroke="#644298" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="230,2024 225.86,2013.92 234.14,2013.92" fill="#644298" />
+  <path d="M 504 1976 L 504 2014.92" fill="none" stroke="#944608" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="504,2024 499.86,2013.92 508.14,2013.92" fill="#944608" />
+  <path d="M 848 1204 L 882 1204 Q 898 1204 898 1220 L 898 1984 Q 898 2000 882 2000 L 785.46 2000 Q 778 2000 778 2007.46 L 778 2014.92" fill="none" stroke="#006F66" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="778,2024 773.86,2013.92 782.14,2013.92" fill="#006F66" />
+  <rect x="86" y="1807" width="48" height="28" rx="7" ry="7" fill="#F3EFFB" stroke="#644298" stroke-width="1.4" />
+  <text x="110" y="1826.25" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#644298" font-weight="700">32</text>
+  <rect x="874" y="1807" width="48" height="28" rx="7" ry="7" fill="#E6F6F1" stroke="#006F66" stroke-width="1.4" />
+  <text x="898" y="1826.25" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#006F66" font-weight="700">64</text>
+  <rect x="160" y="2176" width="688" height="66" rx="9" ry="9" fill="#FFFFFF" stroke="#006F66" stroke-width="1.6" />
+  <text x="504" y="2217.05" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#006F66" font-weight="700">Linear   ·   160 → 1</text>
+  <path d="M 504 2138 L 504 2166.92" fill="none" stroke="#006F66" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="504,2176 499.86,2165.92 508.14,2165.92" fill="#006F66" />
+  <rect x="384" y="2306" width="240" height="54" rx="13.5" ry="13.5" fill="#E6F6F1" stroke="#006F66" stroke-width="1.8" />
+  <text x="504" y="2340.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#006F66" font-weight="700">Score</text>
+  <path d="M 504 2242 L 504 2296.92" fill="none" stroke="#006F66" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="504,2306 499.86,2295.92 508.14,2295.92" fill="#006F66" />
+  <rect x="1016" y="876" width="408" height="64" rx="9" ry="9" fill="#265BA6" />
+  <text x="1038" y="916.4" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#FFFFFF" font-weight="700">Small network</text>
+  <text x="1402" y="915" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#EAF2FF" font-weight="700">Plies 30–49</text>
+  <rect x="1030" y="958" width="392" height="168" rx="9" ry="9" fill="#EDF4FF" stroke="#BDD3F2" stroke-width="1" />
+  <rect x="1024" y="964" width="392" height="168" rx="9" ry="9" fill="#FFFFFF" stroke="#8FB3E8" stroke-width="1.4" />
+  <text x="1220" y="1005.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#265BA6" font-weight="700">16 shared features</text>
+  <rect x="1058" y="1034" width="324" height="26" rx="4" ry="4" fill="#DCE7F7" />
+  <rect x="1220" y="1034" width="108" height="26" rx="3" ry="3" fill="#265BA6" />
+  <text x="1058" y="1078.9" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#7B90A8">0</text>
+  <text x="1274" y="1078.9" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#265BA6" font-weight="700">30–49</text>
+  <text x="1382" y="1078.9" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#7B90A8">59</text>
+  <text x="1220" y="1108.95" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#425870">1 weight set</text>
+  <rect x="1020" y="1192" width="400" height="140" rx="11" ry="11" fill="#FFFFFF" stroke="#8FB3E8" stroke-width="1.5" stroke-dasharray="12 9" />
+  <rect x="1034" y="1168" width="174" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#8FB3E8" stroke-width="1.5" />
+  <text x="1121" y="1187.41" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#265BA6" font-weight="700">20 output layers,</text>
+  <text x="1121" y="1208.49" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#265BA6" font-weight="700">one per ply</text>
+  <rect x="1044" y="1240" width="352" height="68" rx="9" ry="9" fill="#FFFFFF" stroke="#265BA6" stroke-width="1.6" />
+  <text x="1220" y="1282.05" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#265BA6" font-weight="700">Linear   ·   16 → 1</text>
+  <path d="M 1220 1132 L 1220 1230.92" fill="none" stroke="#265BA6" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1220,1240 1215.86,1229.92 1224.14,1229.92" fill="#265BA6" />
+  <rect x="1100" y="1356" width="240" height="54" rx="13.5" ry="13.5" fill="#EAF2FF" stroke="#265BA6" stroke-width="1.8" />
+  <text x="1220" y="1390.7" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#265BA6" font-weight="700">Score</text>
+  <path d="M 1220 1308 L 1220 1346.92" fill="none" stroke="#265BA6" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="round" />
+  <polygon points="1220,1356 1215.86,1345.92 1224.14,1345.92" fill="#265BA6" />
+  <rect x="1000" y="1466" width="440" height="224" rx="14" ry="14" fill="#F3F7FA" stroke="#BCCED8" stroke-width="1.6" />
+  <text x="1024" y="1509.35" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#162F46" font-weight="700">Network usage</text>
+  <rect x="1024" y="1528" width="392" height="1.5" fill="#D5E2EC" />
+  <rect x="1024" y="1548" width="5" height="48" rx="1.5" ry="1.5" fill="#006F66" />
+  <text x="1042" y="1565.3" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#006F66" font-weight="700">Main network  ·  Plies 0–59</text>
+  <text x="1042" y="1591.6" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#425870">Primary evaluator used across all plies.</text>
+  <rect x="1024" y="1616" width="5" height="48" rx="1.5" ry="1.5" fill="#265BA6" />
+  <text x="1042" y="1633.3" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#265BA6" font-weight="700">Small network  ·  Plies 30–49</text>
+  <text x="1042" y="1659.6" text-anchor="start" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#425870">Fast evaluator used during endgame search.</text>
+</svg>
