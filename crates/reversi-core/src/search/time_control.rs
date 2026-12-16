@@ -60,8 +60,8 @@ const STABILITY_SCALE: [f64; 5] = [1.0, 1.0, 0.90, 0.85, 0.80];
 
 /// Midgame-speed nodes the endgame solve needs to finish Level2
 /// (`ENDGAME_TRACKING_MIN_SELECTIVITY`) at the base empty count.
-const ENDGAME_ENTER_WORK: f64 = 1.04e9;
-const ENDGAME_ENTER_WORK_GROWTH: f64 = 1.65;
+const ENDGAME_ENTER_WORK: f64 = 1.35e9;
+const ENDGAME_ENTER_WORK_GROWTH: f64 = 1.79;
 const ENDGAME_ENTER_WORK_BASE_EMPTIES: i32 = 38;
 
 // Time allocation percentages (0-100)
@@ -580,9 +580,17 @@ impl TimeManager {
     }
 
     pub(super) fn endgame_clock(&self) -> EndgameClock<'_> {
-        let prediction = self.uses_continuous_scaling().then(|| EndgamePrediction {
-            budget_ms: self.optimum_time_ms(),
-            factors: endgame_budget::factors(self.n_empties, self.started_in_endgame),
+        let prediction = self.uses_continuous_scaling().then(|| {
+            let origin_ms = if self.started_in_endgame {
+                0
+            } else {
+                self.elapsed_ms()
+            };
+            EndgamePrediction {
+                origin_ms,
+                budget_ms: self.optimum_time_ms().saturating_sub(origin_ms),
+                factors: endgame_budget::factors(self.n_empties, self.started_in_endgame),
+            }
         });
         EndgameClock {
             timer: self,
@@ -696,6 +704,7 @@ pub(crate) fn should_stop_iteration(time_manager: Option<&TimeManager>) -> bool 
 }
 
 struct EndgamePrediction {
+    origin_ms: u64,
     budget_ms: u64,
     factors: [f64; ENDGAME_STEPS],
 }
@@ -713,12 +722,12 @@ impl EndgameClock<'_> {
         let Some(prediction) = &self.prediction else {
             return false;
         };
-        let elapsed = self.timer.elapsed_ms();
+        let elapsed = self.timer.elapsed_ms().saturating_sub(prediction.origin_ms);
         let factor = prediction.factors[step];
         let stop = !endgame_budget::permits(elapsed, prediction.budget_ms, factor);
         if stop && is_debug_enabled() {
             eprintln!(
-                "[TimeManager] Stopping endgame selectivity: selectivity={:?}, elapsed={}ms, factor={factor:.3}, optimum={}ms",
+                "[TimeManager] Stopping endgame selectivity: selectivity={:?}, elapsed={}ms, factor={factor:.3}, budget={}ms",
                 Selectivity::ENDGAME_LADDER[step],
                 elapsed,
                 prediction.budget_ms
@@ -853,7 +862,22 @@ mod tests {
     }
 
     #[test]
-    fn direct_endgame_starts_use_more_conservative_predictions_than_handoffs() {
+    fn direct_and_handoff_endgame_starts_use_distinct_factor_curves() {
+        for n_empties in [14, 24, 30, 36] {
+            let direct = endgame_budget::factors(n_empties, true);
+            let handoff = endgame_budget::factors(n_empties, false);
+            assert_eq!(direct[4], f64::INFINITY);
+            assert_eq!(handoff[4], f64::INFINITY);
+            for step in 0..4 {
+                assert!(direct[step].is_finite() && direct[step] > 1.0);
+                assert!(handoff[step].is_finite() && handoff[step] > 1.0);
+            }
+            assert_ne!(direct, handoff);
+        }
+    }
+
+    #[test]
+    fn handoff_endgame_clock_measures_elapsed_from_handoff_origin() {
         for mode in [
             TimeControlMode::Fischer {
                 main_time_ms: 60_000,
@@ -864,33 +888,32 @@ mod tests {
                 time_per_move_ms: 1_000,
             },
         ] {
-            let mut direct = TimeManager::new(mode, Arc::new(AbortState::new()), 23, true);
-            let mut handoff = make_tm(mode, 23);
-            direct.enter_endgame_mode();
-            handoff.enter_endgame_mode();
-            assert_eq!(direct.optimum_time_ms(), handoff.optimum_time_ms());
+            let mut tm = make_tm(mode, 30);
+            tm.enter_endgame_mode();
+            let optimum = tm.optimum_time_ms();
 
-            // With 60% of the budget spent, only the handoff should try Level3.
-            let elapsed = Duration::from_millis(percent_of(direct.optimum_time_ms(), 60));
-            direct.start_time = Instant::now() - elapsed;
-            handoff.start_time = direct.start_time;
-            assert!(!direct.endgame_clock().should_stop(0));
-            assert!(direct.endgame_clock().should_stop(1));
-            assert!(!handoff.endgame_clock().should_stop(1));
+            // Simulate 20% of the endgame budget spent during midgame before handoff.
+            let midgame_ms = percent_of(optimum, 20);
+            tm.start_time = Instant::now() - Duration::from_millis(midgame_ms);
+            let pred = tm.endgame_clock().prediction.unwrap();
+            assert!(pred.origin_ms >= midgame_ms);
+            assert_eq!(pred.budget_ms, optimum.saturating_sub(pred.origin_ms));
+
+            // Immediately after handoff, endgame elapsed is ~0ms so step 0 continues.
+            assert!(!tm.endgame_clock().should_stop(0));
+
+            // Once endgame elapsed alone exceeds remaining / factor, step 0 stops.
+            let factor = endgame_budget::factors(30, false)[0];
+            let endgame_ms = (pred.budget_ms as f64 / factor).ceil() as u64 + 1;
+            let total_elapsed = pred.origin_ms + endgame_ms;
+            assert!(total_elapsed < optimum);
+            tm.start_time = Instant::now() - Duration::from_millis(total_elapsed);
+            let clock = EndgameClock {
+                timer: &tm,
+                prediction: Some(pred),
+            };
+            assert!(clock.should_stop(0));
         }
-    }
-
-    #[test]
-    fn direct_endgame_floors_preserve_larger_predictions() {
-        let early = endgame_budget::factors(14, false)[0];
-        assert_eq!(
-            endgame_budget::factors(14, true),
-            [early, 2.0, 3.0, 4.0, f64::INFINITY]
-        );
-        assert_eq!(
-            endgame_budget::factors(36, true),
-            endgame_budget::factors(36, false)
-        );
     }
 
     #[test]
@@ -917,15 +940,20 @@ mod tests {
     fn endgame_iteration_can_stop_before_min_time_when_factor_predicts_overrun() {
         let mut tm = make_fischer_tm(60_000, 0, 36);
         tm.enter_endgame_mode();
+        let pred = tm.endgame_clock().prediction.unwrap();
 
         let factor = endgame_budget::factors(36, false)[0];
-        let elapsed = (tm.optimum_time_ms() as f64 / factor).ceil() as u64 + 1;
+        let elapsed = (pred.budget_ms as f64 / factor).ceil() as u64 + 1;
         assert!(elapsed < tm.mini_time_ms());
 
-        tm.start_time = Instant::now() - Duration::from_millis(elapsed);
+        tm.start_time = Instant::now() - Duration::from_millis(pred.origin_ms + elapsed);
+        let clock = EndgameClock {
+            timer: &tm,
+            prediction: Some(pred),
+        };
 
         assert!(tm.should_continue_iteration());
-        assert!(tm.endgame_clock().should_stop(0));
+        assert!(clock.should_stop(0));
     }
 
     #[test]

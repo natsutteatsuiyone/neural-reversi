@@ -1,28 +1,27 @@
 const BASE_EMPTIES: i32 = 30;
-const CURVES: [(f64, f64); 4] = [
-    (0.254, 1.340),
-    (0.777, 1.296),
-    (2.333, 1.295),
-    (11.70, 1.156),
+const HANDOFF_CURVES: [(f64, f64); 4] = [
+    (5.800, 1.150),
+    (7.244, 1.125),
+    (5.729, 1.030),
+    (7.000, 1.100),
+];
+const DIRECT_CURVES: [(f64, f64); 4] = [
+    (1.512, 1.114),
+    (1.517, 1.107),
+    (3.350, 1.055),
+    (13.69, 1.205),
 ];
 
 pub(super) fn factors(n_empties: u32, started_in_endgame: bool) -> [f64; 5] {
     let exponent = n_empties as i32 - BASE_EMPTIES;
-    let [level1, level2, level3, level4] =
-        CURVES.map(|(scale, growth)| scale.mul_add(growth.powi(exponent), 1.0));
-    // Direct starts can reuse most of the early levels from the TT. Their
-    // elapsed time excludes midgame iterations and can understate the next step.
-    if started_in_endgame {
-        [
-            level1,
-            level2.max(2.0),
-            level3.max(3.0),
-            level4.max(4.0),
-            f64::INFINITY,
-        ]
+    let curves = if started_in_endgame {
+        DIRECT_CURVES
     } else {
-        [level1, level2, level3, level4, f64::INFINITY]
-    }
+        HANDOFF_CURVES
+    };
+    let [level1, level2, level3, level4] =
+        curves.map(|(scale, growth)| scale.mul_add(growth.powi(exponent), 1.0));
+    [level1, level2, level3, level4, f64::INFINITY]
 }
 
 pub(super) fn projected_time(elapsed_ms: u64, factor: f64) -> f64 {

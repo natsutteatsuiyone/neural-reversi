@@ -287,13 +287,14 @@ theorem underBudget_mono (budget : Nat) (factor : Magnitude) {earlier later : Na
   | nan => cases continued
 
 structure Prediction where
+  originMs : Nat
   budgetMs : Nat
   factor : Nat → Magnitude
 
 def softAllows (prediction : Option Prediction) (level elapsed : Nat) : Bool :=
   match prediction with
   | none => true
-  | some fixed => underBudget fixed.budgetMs elapsed (fixed.factor level)
+  | some fixed => underBudget fixed.budgetMs (elapsed - fixed.originMs) (fixed.factor level)
 
 def beforeDeadline (deadline : Option Nat) (elapsed : Nat) : Bool :=
   (deadline.map (fun limit => decide (elapsed < limit))).getD true
@@ -314,7 +315,9 @@ theorem timingContract_proven : TimingContract := by
     intro level earlier later time continued
     cases prediction with
     | none => rfl
-    | some fixed => exact underBudget_mono fixed.budgetMs (fixed.factor level) time continued
+    | some fixed =>
+      exact underBudget_mono fixed.budgetMs (fixed.factor level)
+        (Nat.sub_le_sub_right time fixed.originMs) continued
   refine ⟨soft, fun deadline prediction level hard₁ hard₂ soft₁ soft₂ orderedHard orderedSoft continued => ?_⟩
   unfold check at continued ⊢
   rw [Bool.and_eq_true] at continued ⊢
