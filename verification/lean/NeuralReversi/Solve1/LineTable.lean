@@ -158,7 +158,7 @@ private theorem fastClz8_lt_eight (b : Byte) (hb : b ≠ 0) : fastClz8 b ≤ 7 :
 
 theorem setWidth64_clz_toNat (b : Byte) (hb : b ≠ 0) :
     (b.setWidth 64).clz.toNat = 56 + fastClz8 b := by
-  change ((b.setWidth 64).clzAuxRec 63).toNat = 56 + fastClz8Aux b 7
+  rw [BitVec.clz_eq_clzAuxRec, fastClz8]
   rw [clzAuxRec_hi_zero (b.setWidth 64) 7 63 (by omega) (fun k hk1 _ => by
     rw [BitVec.getLsbD_setWidth, BitVec.getLsbD_of_ge b k (by omega), Bool.and_false])]
   rw [clzAuxRec_setWidth64_fast b 7 (by omega)]
@@ -220,8 +220,9 @@ private theorem byte_nonzero_bit (b : Byte) (hb : b ≠ 0) :
     exact ⟨7 - i, by omega, by simpa [show 7 - (7 - i) = i by omega] using h⟩
 
 theorem setWidth64_ctz_toNat (b : Byte) (hb : b ≠ 0) :
-    (b.setWidth 64).ctz.toNat = fastCtz8 b :=
-  ctzAuxRec_setWidth64_fast b 7 (by omega) (byte_nonzero_bit b hb)
+    (b.setWidth 64).ctz.toNat = fastCtz8 b := by
+  rw [BitVec.ctz_eq_reverse_clz, BitVec.clz_eq_clzAuxRec]
+  exact ctzAuxRec_setWidth64_fast b 7 (by omega) (byte_nonzero_bit b hb)
 
 theorem above_eq_setWidth (pos : Fin 8) (line : Byte) :
     line.setWidth 64 >>> (pos.val + 1) = (line >>> (pos.val + 1)).setWidth 64 := by

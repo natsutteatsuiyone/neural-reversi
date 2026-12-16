@@ -153,13 +153,13 @@ theorem remap_identity (n x : Nat) (small : x < 3 ^ n) : remap n (List.range n) 
   rw [remap_eq_codeNat]
   exact codeNat_digits n x small
 
-/-- Two remaps compose to the remap through the composed position list. -/
-theorem remap_comp (n : Nat) (a b : List Nat) (x : Nat) (len : b.length = n)
+/-- A remap can change the number of digits. The second map indexes the output of the first. -/
+theorem remap_comp {m : Nat} (n : Nat) (a b : List Nat) (x : Nat) (len : b.length = n)
     (inside : ∀ p ∈ a, p < n) :
-    remap n a (remap n b x) = remap n (a.map fun j => b.getD j 0) x := by
+    remap n a (remap m b x) = remap m (a.map fun j => b.getD j 0) x := by
   subst len
-  rw [remap_eq_codeNat b.length b x,
-    remap_codeNat (digitAt b.length x) b a (fun q _ => digitAt_le _ x q) inside,
+  rw [remap_eq_codeNat m b x,
+    remap_codeNat (digitAt m x) b a (fun q _ => digitAt_le _ x q) inside,
     remap_eq_codeNat]
 
 theorem remap_involutive (n : Nat) (pos : List Nat) (x : Nat) (len : pos.length = n)

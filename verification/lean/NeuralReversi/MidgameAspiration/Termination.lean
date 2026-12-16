@@ -75,7 +75,7 @@ private theorem run_with_fuel (search : Aspiration.Trials Payload) (finite : Fin
   induction fuel generalizing i start with
   | zero => contradiction
   | succ fuel ih =>
-    rw [run]
+    dsimp only [run]
     split
     · exact ⟨_,rfl⟩
     next live =>

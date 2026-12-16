@@ -337,7 +337,7 @@ private theorem rankFrom_range (square : Square.Square) (rank remaining : Nat)
     cases scores with
     | nil => simp [rankFrom] at answer
     | cons first rest =>
-      rw [rankFrom] at answer
+      dsimp only [rankFrom] at answer
       split at answer
       · cases answer
         omega

@@ -27,8 +27,7 @@ theorem combined512_lane_decomposition (p o : Bits) :
         (o &&& verticalMask).rotateLeft 56 |||
         (o &&& diagonalMask).rotateLeft 55 |||
         (o &&& diagonalMask).rotateLeft 57) &&& ~~~(p ||| o)) := by
-  rw [getMovesAndPotentialAvx512,horizontalOr2Zmm_exact]
-  simp only [ternary512_eq]
+  simp only [getMovesAndPotentialAvx512, horizontalOr2Zmm_exact, ternary512_eq]
   rfl
 
 

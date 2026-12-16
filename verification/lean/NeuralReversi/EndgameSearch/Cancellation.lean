@@ -359,7 +359,7 @@ private theorem scan_unbound {Move : Type} (call : Move → State → Outcome)
   induction moves generalizing best s with
   | nil => exact h
   | cons m rest ih =>
-    rw [scanRaw]
+    dsimp only [scanRaw]
     split
     · exact preserves m s h
     · exact ih _ _ (preserves m s h)

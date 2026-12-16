@@ -84,82 +84,69 @@ theorem layoutContract_proven : LayoutContract := by
   unfold LayoutContract
   decide
 
-private def rev10Fast (x : Nat) : Nat :=
-  (((((((((x / 9 % 3) * 3 + x / 27 % 3) * 3 + x / 81 % 3) * 3 + x / 243 % 3) * 3 + x / 729 % 3)
-    * 3 + x / 2187 % 3) * 3 + x / 6561 % 3) * 3 + x / 19683 % 3) * 3 + x % 3) * 3 + x / 3 % 3
+/-- An involution fixes a code exactly when each swapped pair of positions shares a digit.
+    Keep the lower index of each pair and every position fixed by the map. -/
+private def representatives (a : List Nat) : List Nat :=
+  (List.range a.length).filter fun i => decide (i ≤ a.getD i 0)
 
-private theorem rev10Fast_eq (x : Nat) : remap 10 rev10Pos x = rev10Fast x := by
-  simp [remap, rev10Pos, digitAt, rev10Fast]
+private def expand (a : List Nat) : List Nat :=
+  (List.range a.length).map fun i => (representatives a).idxOf (min i (a.getD i 0))
 
-private def transposeFast (x : Nat) : Nat :=
-  ((((((((x / 6561 % 3) * 3 + x / 243 % 3) * 3 + x / 9 % 3) * 3 + x / 2187 % 3) * 3 + x / 81 %
-    3) * 3 + x / 3 % 3) * 3 + x / 729 % 3) * 3 + x / 27 % 3) * 3 + x % 3
+/-- Project each fixed code to one digit per position orbit. Repeating those digits recovers the code. -/
+private abbrev FixedDigits (a : List Nat) : Prop :=
+  let pick := representatives a
+  let fill := expand a
+  (∀ p ∈ a, p < a.length) ∧ fill.length = a.length ∧
+  (∀ i ∈ pick, i < a.length) ∧ (∀ i ∈ fill, i < pick.length) ∧
+  a.map (fun j => fill.getD j 0) = fill ∧
+  pick.map (fun j => fill.getD j 0) = List.range pick.length ∧
+  fill.map (fun j => pick.getD j 0) = (List.range a.length).map (fun i => min i (a.getD i 0))
 
-private theorem transposeFast_eq (x : Nat) : remap 9 transposePos x = transposeFast x := by
-  simp [remap, transposePos, digitAt, transposeFast]
+private theorem fixed_count (a : List Nat) (valid : FixedDigits a) :
+    (List.range (3 ^ a.length)).countP (fun x => decide (remap a.length a x = x)) =
+      3 ^ (representatives a).length := by
+  let pick := representatives a
+  let fill := expand a
+  obtain ⟨inside, len, pickBound, fillBound, inv, project, lift⟩ := valid
+  rw [List.countP_eq_length_filter]
+  have perm : ((List.range (3 ^ pick.length)).map (remap pick.length fill)).Perm
+      ((List.range (3 ^ a.length)).filter (fun x => decide (remap a.length a x = x))) := by
+    apply map_range_perm _ (remap a.length pick) (List.Pairwise.filter _ List.nodup_range)
+    · intro i hi
+      simp only [List.mem_filter, List.mem_range, decide_eq_true_eq]
+      refine ⟨⟨len ▸ remap_lt pick.length fill i, ?_⟩, ?_⟩
+      · rw [remap_comp _ _ _ _ len inside, inv]
+      · rw [remap_comp _ _ _ _ len pickBound, project, remap_identity _ _ hi]
+    · intro x hx
+      simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hx
+      refine ⟨remap_lt _ _ _, ?_⟩
+      rw [remap_comp _ _ _ _ rfl fillBound, lift, remap_eq_codeNat, codeNat_map]
+      apply Eq.trans _ (codeNat_digits _ _ hx.1)
+      apply codeNat_congr
+      intro i hi
+      have eq := digitAt_codeNat (digitAt a.length x) a (fun q _ => digitAt_le _ _ q)
+        i (List.mem_range.mp hi)
+      rw [← remap_eq_codeNat, hx.2] at eq
+      rw [Nat.min_def]
+      split <;> simp [eq]
+  rw [← perm.length_eq, List.length_map, List.length_range]
 
-private def rev8Fast (x : Nat) : Nat :=
-  (((((((x % 3) * 3 + x / 3 % 3) * 3 + x / 9 % 3) * 3 + x / 27 % 3) * 3 + x / 81 % 3) * 3 + x /
-    243 % 3) * 3 + x / 729 % 3) * 3 + x / 2187 % 3
-
-private theorem rev8Fast_eq (x : Nat) : remap 8 rev8Pos x = rev8Fast x := by
-  simp [remap, rev8Pos, digitAt, rev8Fast]
-
-private def flipHFast (x : Nat) : Nat :=
-  (((((((x / 81 % 3) * 3 + x / 243 % 3) * 3 + x / 729 % 3) * 3 + x / 2187 % 3) * 3 + x % 3) * 3
-    + x / 3 % 3) * 3 + x / 9 % 3) * 3 + x / 27 % 3
-
-private theorem flipHFast_eq (x : Nat) : remap 8 flipHPos x = flipHFast x := by
-  simp [remap, flipHPos, digitAt, flipHFast]
-
-private def flipVFast (x : Nat) : Nat :=
-  (((((((x / 27 % 3) * 3 + x / 9 % 3) * 3 + x / 3 % 3) * 3 + x % 3) * 3 + x / 2187 % 3) * 3 + x
-    / 729 % 3) * 3 + x / 243 % 3) * 3 + x / 81 % 3
-
-private theorem flipVFast_eq (x : Nat) : remap 8 flipVPos x = flipVFast x := by
-  simp [remap, flipVPos, digitAt, flipVFast]
-
-private def rev7Fast (x : Nat) : Nat :=
-  ((((((x % 3) * 3 + x / 3 % 3) * 3 + x / 9 % 3) * 3 + x / 27 % 3) * 3 + x / 81 % 3) * 3 + x /
-    243 % 3) * 3 + x / 729 % 3
-
-private theorem rev7Fast_eq (x : Nat) : remap 7 rev7Pos x = rev7Fast x := by
-  simp [remap, rev7Pos, digitAt, rev7Fast]
-
-private theorem isMin_one (n x : Nat) (hx : x < 3 ^ n) : isMin n [List.range n] x = true := by
-  have e : isMin n [List.range n] x = (decide (x ≤ remap n (List.range n) x) && true) := rfl
-  rw [e, remap_identity n x hx]
-  simp
-
-private theorem isMin_two (n : Nat) (a : List Nat) (x : Nat) (hx : x < 3 ^ n) :
-    isMin n [List.range n, a] x = decide (x ≤ remap n a x) := by
-  have e : isMin n [List.range n, a] x =
-      (decide (x ≤ remap n (List.range n) x) && (decide (x ≤ remap n a x) && true)) := rfl
-  rw [e, remap_identity n x hx]
-  simp
-
-private theorem count_two (n : Nat) (a : List Nat) (fast : Nat → Nat)
-    (fastEq : ∀ x, remap n a x = fast x) :
-    rank n [List.range n, a] (3 ^ n) = sumBlock (fun x => decide (x ≤ fast x)) n 0 := by
-  unfold rank
-  rw [sumBlock_eq]
-  apply countFrom_congr
-  intro x _ hx
-  rw [isMin_two n a x (by omega), fastEq]
-
-private theorem count_klein :
-    rank 8 g6.poss (3 ^ 8) = sumBlock
-      (fun x => decide (x ≤ flipHFast x) && (decide (x ≤ flipVFast x) && decide (x ≤ rev8Fast x)))
-      8 0 := by
-  unfold rank
-  rw [sumBlock_eq]
-  apply countFrom_congr
-  intro x _ hx
-  have e : isMin 8 g6.poss x =
-      (decide (x ≤ remap 8 (List.range 8) x) && (decide (x ≤ remap 8 flipHPos x) &&
-        (decide (x ≤ remap 8 flipVPos x) && (decide (x ≤ remap 8 rev8Pos x) && true)))) := rfl
-  rw [e, remap_identity 8 x (by omega), flipHFast_eq, flipVFast_eq, rev8Fast_eq]
-  simp
+private theorem orbit_count {n : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
+    (nonempty : 0 < poss.length) (valid : ∀ a ∈ poss, FixedDigits a) :
+    rank n poss (3 ^ n) =
+      ((List.range poss.length).map fun k => 3 ^ (representatives (poss.getD k [])).length).sum /
+        poss.length := by
+  let codes := List.range (3 ^ n)
+  let ks := List.range poss.length
+  have fix (k : Nat) (hk : k ∈ ks) :
+      3 ^ (representatives (poss.getD k [])).length =
+        codes.countP (fun x => decide (act n poss k x = x)) := by
+    have inRange := List.mem_range.mp hk
+    have ok : poss.getD k [] ∈ poss := by simp [List.getD, inRange]
+    have count := fixed_count _ (valid _ ok)
+    rw [(g.2 k inRange k inRange).1] at count
+    exact count.symm
+  rw [rank_eq_average_fixed g nonempty, List.map_congr_left fix]
 
 /-- Every builder returns the orbit count its `assert_eq!` expects, and those counts size the
     groups. -/
@@ -170,20 +157,8 @@ def OrbitCountContract : Prop :=
   rank 7 g7.poss (3 ^ 7) = rev7Pairs
 
 theorem orbitCountContract_proven : OrbitCountContract := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [show g0.poss = [List.range 10, rev10Pos] from rfl, count_two 10 _ _ rev10Fast_eq]
-    decide +kernel
-  · exact countFrom_all _ _ (fun x hx => isMin_one 10 x hx)
-  · rw [show g2.poss = [List.range 9, transposePos] from rfl, count_two 9 _ _ transposeFast_eq]
-    decide +kernel
-  · rw [show g4.poss = [List.range 8, flipHPos] from rfl, count_two 8 _ _ flipHFast_eq]
-    decide +kernel
-  · rw [show g5.poss = [List.range 8, rev8Pos] from rfl, count_two 8 _ _ rev8Fast_eq]
-    decide +kernel
-  · rw [count_klein]
-    decide +kernel
-  · rw [show g7.poss = [List.range 7, rev7Pos] from rfl, count_two 7 _ _ rev7Fast_eq]
-    decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    rw [orbit_count (by decide) (by decide) (by decide)] <;> decide
 
 /-- Group `4..12` has no canon table: its canon index is the code itself (`val << 9`). -/
 theorem canon_identity (n val : Nat) (hv : val < 3 ^ n) : canon n [List.range n] val = val := by
@@ -192,7 +167,8 @@ theorem canon_identity (n val : Nat) (hv : val < 3 ^ n) : canon n [List.range n]
     rw [e, remap_identity n val hv, Nat.min_self]
   have o := orientation_lt n [List.range n] val val (Nat.zero_lt_succ 0)
   have r : rank n [List.range n] val = val :=
-    countFrom_all _ val (fun x hx => isMin_one n x (by omega))
+    countFrom_all _ val (fun x hx => by
+      simp [isMin, act, List.range_succ, remap_identity n x (Nat.lt_trans hx hv)])
   unfold canon
   rw [m, r]
   simp only [List.length_cons, List.length_nil] at o ⊢

@@ -54,8 +54,9 @@ private theorem ctzAuxRec_eq_fast (b : Byte) :
       simp only [Bool.false_eq_true, ↓reduceIte]
       exact ih (by omega)
 
-private theorem ctz_toNat_eq_fast (b : Byte) : b.ctz.toNat = fastCtz8 b :=
-  ctzAuxRec_eq_fast b 7 (by omega)
+private theorem ctz_toNat_eq_fast (b : Byte) : b.ctz.toNat = fastCtz8 b := by
+  rw [BitVec.ctz_eq_reverse_clz, BitVec.clz_eq_clzAuxRec]
+  exact ctzAuxRec_eq_fast b 7 (by omega)
 
 private def fastEmptyOrder : Nat → Byte → List Nat
   | 0, _ => []

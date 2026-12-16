@@ -154,7 +154,7 @@ theorem retryContract_proven : RetryContract := by
   induction fuel generalizing index alpha beta delta with
   | zero => cases found
   | succ fuel ih =>
-    rw [runWith] at found
+    dsimp only [runWith] at found
     split at found
     next => cases found
     next continued =>

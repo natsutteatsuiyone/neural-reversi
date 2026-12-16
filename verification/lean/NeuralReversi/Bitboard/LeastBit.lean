@@ -85,10 +85,7 @@ theorem singleBitContract_proven : SingleBitContract := by
     exact (unique j hj).trans (unique k hk).symm
 
 theorem trailingZeros_zero : (0 : Bits).ctz.toNat = 64 := by
-  have zero : ((0 : Bits).reverse).clz = (64 : Bits) :=
-    BitVec.clz_eq_iff_eq_zero.mpr (by simp)
-  have number := congrArg BitVec.toNat zero
-  simpa [BitVec.ctz] using number
+  simp
 
 theorem trailingZeros_bound (bits : Bits) : bits.ctz.toNat ≤ 64 := by
   by_cases zero : bits = 0
@@ -121,10 +118,9 @@ def LeastSquareContract : Prop :=
 
 set_option maxRecDepth 4096 in
 theorem leastSquareContract_proven : LeastSquareContract := by
-  have h0 : (0#64).ctz.toNat = 64 := trailingZeros_zero
   refine ⟨by simp [lsbSquareUnchecked], ?_, ?_, ?_⟩
-  · simp [lsbSquareUnchecked, h0]
-  · simp [lsbSquare, h0]
+  · simp [lsbSquareUnchecked]
+  · simp [lsbSquare]
   · intro bits nonzero
     have hlt : bits.ctz.toNat < 64 := by
       have bound := (BitVec.ctz_lt_iff_ne_zero (x := bits)).mpr nonzero
@@ -176,9 +172,8 @@ def PopLeastContract : Prop :=
 
 set_option maxRecDepth 4096 in
 theorem popLeastContract_proven : PopLeastContract := by
-  have h0 : (0#64).ctz.toNat = 64 := trailingZeros_zero
   refine ⟨by simp [popLsb], ?_, ?_⟩
-  · simp [popLsb, lsbSquareUnchecked, h0, Except.map]
+  · simp [popLsb, lsbSquareUnchecked, Except.map]
   · intro bits nonzero
     have hlt : bits.ctz.toNat < 64 := by
       have bound := (BitVec.ctz_lt_iff_ne_zero (x := bits)).mpr nonzero

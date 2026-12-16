@@ -50,7 +50,7 @@ theorem shuffleEpi32_4e (a : Vec128) : shuffleEpi32 a 0x4e = fun i => a ⟨1-i.v
 
 theorem horizontalOrU64_exact (a : Vec256) :
     horizontalOrU64 a = a 0 ||| a 1 ||| a 2 ||| a 3 := by
-  rw [horizontalOrU64,shuffleEpi32_4e]
+  simp only [horizontalOrU64, shuffleEpi32_4e]
   change (a 0 ||| a 2) ||| (a 1 ||| a 3) = a 0 ||| a 1 ||| a 2 ||| a 3
   simp only [BitVec.or_assoc]
   rw [← BitVec.or_assoc (a 2) (a 1) (a 3),BitVec.or_comm (a 2) (a 1),BitVec.or_assoc]

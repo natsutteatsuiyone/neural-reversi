@@ -34,6 +34,14 @@ theorem act_comp {n : Nat} {poss : List (List Nat)} (g : PosGroup n poss) (a b x
   unfold act
   rw [remap_comp n _ _ x (g.2 b hb b hb).1 inside, comp]
 
+private theorem act_lt {n k : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
+    (hk : k < poss.length) (x : Nat) : act n poss k x < 3 ^ n := by
+  simpa only [act, (g.2 k hk k hk).1] using remap_lt n (poss.getD k []) x
+
+private theorem act_twice {n k x : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
+    (hk : k < poss.length) (hx : x < 3 ^ n) : act n poss k (act n poss k x) = x := by
+  rw [act_comp g k k x hk hk, Nat.xor_self, act_zero g x hx]
+
 private theorem foldMin_le (f : Nat → Nat) (l : List Nat) (seed : Nat) :
     l.foldl (fun acc k => min acc (f k)) seed ≤ seed ∧
       ∀ k ∈ l, l.foldl (fun acc k => min acc (f k)) seed ≤ f k := by
@@ -104,7 +112,7 @@ theorem canon_spec {n : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
   obtain ⟨j, hj, eq⟩ := source
   have below : orbitMin n poss val ≤ val := low
   have back : act n poss j (orbitMin n poss val) = val := by
-    rw [eq, act_comp g j j val hj hj, Nat.xor_self, act_zero g val hv]
+    rw [eq, act_twice g hj hv]
   have minimal : isMin n poss (orbitMin n poss val) = true := by
     unfold isMin
     rw [List.all_eq_true]
@@ -155,23 +163,6 @@ theorem countFrom_lt (p : Nat → Bool) (m limit : Nat) (holds : p m = true) (hm
   have mono := countFrom_mono p 0 (show m + 1 ≤ limit from hm)
   omega
 
-theorem countFrom_add (p : Nat → Bool) (lo a b : Nat) :
-    countFrom p lo (a + b) = countFrom p lo a + countFrom p (lo + a) b := by
-  induction b with
-  | zero => rfl
-  | succ b ih =>
-    change countFrom p lo (a + b) + (if p (lo + (a + b)) then 1 else 0) =
-      countFrom p lo a + (countFrom p (lo + a) b + if p (lo + a + b) then 1 else 0)
-    rw [ih, Nat.add_assoc, Nat.add_assoc]
-
-theorem countFrom_congr (p q : Nat → Bool) (lo len : Nat)
-    (h : ∀ x, lo ≤ x → x < lo + len → p x = q x) : countFrom p lo len = countFrom q lo len := by
-  induction len with
-  | zero => rfl
-  | succ len ih =>
-    simp only [countFrom]
-    rw [ih (fun x a b => h x a (by omega)), h (lo + len) (by omega) (by omega)]
-
 theorem countFrom_all (p : Nat → Bool) (len : Nat) (h : ∀ x, x < len → p x = true) :
     countFrom p 0 len = len := by
   induction len with
@@ -181,23 +172,98 @@ theorem countFrom_all (p : Nat → Bool) (len : Nat) (h : ∀ x, x < len → p x
     rw [ih (fun x a => h x (by omega)), h len (by omega)]
     simp
 
-/-- `countFrom` over a block of `3 ^ depth` values as a ternary tree, so that the kernel can
-    evaluate it without deep recursion. -/
-def sumBlock (p : Nat → Bool) : Nat → Nat → Nat
-  | 0, lo => if p lo then 1 else 0
-  | depth + 1, lo =>
-    sumBlock p depth lo + sumBlock p depth (lo + 3 ^ depth) + sumBlock p depth (lo + 2 * 3 ^ depth)
+theorem map_range_perm {N : Nat} {ys : List Nat} (f g : Nat → Nat)
+    (uniq : ys.Nodup)
+    (left : ∀ i, i < N → f i ∈ ys ∧ g (f i) = i)
+    (right : ∀ y ∈ ys, g y < N ∧ f (g y) = y) :
+    ((List.range N).map f).Perm ys := by
+  have distinct : ((List.range N).map f).Nodup := by
+    apply List.pairwise_map.mpr
+    refine List.Pairwise.imp_of_mem ?_ List.nodup_range
+    intro a b ha hb ne eq
+    apply ne
+    rw [← (left a (List.mem_range.mp ha)).2, eq, (left b (List.mem_range.mp hb)).2]
+  apply (List.perm_ext_iff_of_nodup distinct uniq).mpr
+  intro y
+  rw [List.mem_map]
+  exact ⟨fun ⟨i, hi, eq⟩ => eq ▸ (left i (List.mem_range.mp hi)).1,
+    fun hy => ⟨g y, List.mem_range.mpr (right y hy).1, (right y hy).2⟩⟩
 
-theorem sumBlock_eq (p : Nat → Bool) (depth lo : Nat) :
-    sumBlock p depth lo = countFrom p lo (3 ^ depth) := by
-  induction depth generalizing lo with
-  | zero => simp [sumBlock, countFrom]
-  | succ depth ih =>
-    have split : 3 ^ (depth + 1) = 3 ^ depth + 3 ^ depth + 3 ^ depth := by
-      rw [Nat.pow_succ]
+private theorem countFrom_eq_countP (p : Nat → Bool) (n : Nat) :
+    countFrom p 0 n = (List.range n).countP p := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [List.range_succ, countFrom, ih, List.countP_cons]
+
+private theorem countP_swap (xs ys : List Nat) (p : Nat → Nat → Bool) :
+    (xs.map fun x => ys.countP (p x)).sum =
+    (ys.map fun y => xs.countP fun x => p x y).sum := by
+  induction xs with
+  | nil => simp [List.map_const', List.sum_replicate_nat]
+  | cons x xs ih =>
+    rw [List.map_cons, List.sum_cons, ih]
+    clear ih
+    induction ys with
+    | nil => simp
+    | cons y ys ih =>
+      simp only [List.countP_cons, List.map_cons, List.sum_cons] at ih ⊢
       omega
-    have shift : lo + 2 * 3 ^ depth = lo + (3 ^ depth + 3 ^ depth) := by omega
-    rw [sumBlock, ih, ih, ih, split, countFrom_add, countFrom_add, shift]
+
+private theorem perm_involution {m : Nat} (f : Nat → Nat)
+    (step : ∀ x, x < m → f x < m ∧ f (f x) = x) :
+    ((List.range m).map f).Perm (List.range m) :=
+  map_range_perm f f List.nodup_range (by simpa using step) (by simpa using step)
+
+/-- If orientation `j` maps `x` to its minimum, XOR with `j` pairs the orientations fixing
+    `x` with the orientations mapping it to that minimum. -/
+private theorem count_fixed_eq_count_min {n : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
+    (nonempty : 0 < poss.length) (x : Nat) (hx : x < 3 ^ n) :
+    (List.range poss.length).countP (fun k => decide (act n poss k x = x)) =
+    (List.range poss.length).countP (fun k => isMin n poss (act n poss k x)) := by
+  obtain ⟨j, hj, _, back, hm, minimal⟩ := canon_spec g nonempty x hx
+  have toMin : act n poss j x = orbitMin n poss x :=
+    (congrArg (act n poss j) back.symm).trans (act_twice g hj hm)
+  have shift := perm_involution (m := poss.length) (fun k => j ^^^ k) (fun k hk =>
+    ⟨(g.2 j hj k hk).2.2.1, by rw [← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]⟩)
+  rw [← shift.countP_eq (fun k => isMin n poss (act n poss k x)), List.countP_map]
+  apply List.countP_congr
+  intro k hk
+  have bound := List.mem_range.mp hk
+  simp only [Function.comp_apply, decide_eq_true_eq]
+  constructor
+  · intro h
+    rw [← act_comp g _ _ x hj bound, h, toMin]
+    exact minimal
+  · intro h
+    have le (y : Nat) (hy : isMin n poss y = true) : y ≤ act n poss k y :=
+      of_decide_eq_true (List.all_eq_true.mp hy k hk)
+    have eq : act n poss (j ^^^ k) x = orbitMin n poss x := by
+      rw [Nat.xor_comm, ← act_comp g _ _ _ bound hj, toMin] at h ⊢
+      apply Nat.le_antisymm _ (le _ minimal)
+      simpa only [act_twice g bound hm] using le _ h
+    have acted := congrArg (act n poss j) eq
+    rwa [← act_comp g _ _ x hj bound, act_twice g hj (act_lt g bound x), back] at acted
+
+/-- Burnside's lemma for the digit maps. Count pairs of a code and an orientation fixing
+    it, then count pairs whose image is minimal. Each orientation visits every code once. -/
+theorem rank_eq_average_fixed {n : Nat} {poss : List (List Nat)} (g : PosGroup n poss)
+    (nonempty : 0 < poss.length) :
+    rank n poss (3 ^ n) =
+      ((List.range poss.length).map fun k =>
+        (List.range (3 ^ n)).countP fun x => decide (act n poss k x = x)).sum / poss.length := by
+  let codes := List.range (3 ^ n)
+  let ks := List.range poss.length
+  have same (k : Nat) (hk : k ∈ ks) :
+      codes.countP (fun x => isMin n poss (act n poss k x)) = rank n poss (3 ^ n) := by
+    have bound := List.mem_range.mp hk
+    have perm := perm_involution (m := 3 ^ n) (act n poss k) (fun x hx =>
+      ⟨act_lt g bound x, act_twice g bound hx⟩)
+    rw [rank, countFrom_eq_countP, ← perm.countP_eq (isMin n poss), List.countP_map]
+    rfl
+  rw [countP_swap ks codes (fun k x => decide (act n poss k x = x)),
+    List.map_congr_left (fun x hx => count_fixed_eq_count_min g nonempty x (List.mem_range.mp hx)),
+    countP_swap codes ks (fun x k => isMin n poss (act n poss k x)), List.map_congr_left same,
+    List.map_const', List.sum_replicate_nat, List.length_range, Nat.mul_div_cancel_left _ nonempty]
 
 theorem xor_low (w high a b : Nat) (ha : a < 2 ^ w) (hb : b < 2 ^ w) :
     (2 ^ w * high + a) ^^^ b = 2 ^ w * high + (a ^^^ b) := by

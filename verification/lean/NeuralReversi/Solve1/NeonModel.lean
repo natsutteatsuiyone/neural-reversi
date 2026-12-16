@@ -45,8 +45,12 @@ def countPacked (s : Nat) (p : Word) : BitVec 32 :=
 
 theorem countPacked_eq (s : Nat) (p : Word) :
     countPacked s p = Packed.packedSum (entries s p) := by
-  by_cases h : hasFourth s <;> simp [countPacked, Packed.packedSum, entries, h,
-    pairLookup, laneCounts]
+  have sum (a b c d : Packed.Counts) (fourth : Bool) :
+      Packed.entry32 a + Packed.entry32 b + Packed.entry32 c +
+        (if fourth then Packed.entry32 d else 0) =
+      Packed.packedSum ([a, b, c] ++ if fourth then [d] else []) := by
+    cases fourth <;> simp [Packed.packedSum]
+  exact sum (laneCounts s 0 p) (laneCounts s 1 p) (laneCounts s 2 p) (laneCounts s 3 p) (hasFourth s)
 
 private theorem rankShift_correct_all : ∀ s : Fin 64,
     rankShift s.val = (Scalar.params s.val).rowShift := by decide +kernel

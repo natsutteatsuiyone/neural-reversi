@@ -160,9 +160,7 @@ theorem scan_step (pv : Bool) (search : ChildSearch Move) (beta : Int)
       match nextScanState pv beta alpha best score with
       | none => score
       | some (a, s) => scan pv search beta rest false a s := by
-  dsimp only
-  rw [scan]
-  unfold nextScanState
+  dsimp only [scan, nextScanState]
   split
   · split
     · split <;> rfl

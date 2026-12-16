@@ -39,8 +39,7 @@ private theorem scan_result (alpha : Int) (report : Fin 64 → Int) (xs : List (
   induction xs generalizing acc with
   | nil => simp [scan]
   | cons x xs ih =>
-    dsimp only
-    rw [scan]
+    dsimp only [scan]
     split
     next high => exact Or.inl ⟨x, by simp, rfl, by omega⟩
     next low =>

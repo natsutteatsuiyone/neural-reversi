@@ -16,7 +16,7 @@ theorem horizontalOr2Zmm_exact (a b : Vec512) :
        b 0 ||| b 1 ||| b 2 ||| b 3 ||| b 4 ||| b 5 ||| b 6 ||| b 7) := by
   have flip (x y z : Word) : x ||| (y ||| z) = y ||| (x ||| z) := by
     rw [←BitVec.or_assoc,BitVec.or_comm x y,BitVec.or_assoc]
-  rw [horizontalOr2Zmm,shuffleEpi32_4e]
+  simp only [horizontalOr2Zmm, shuffleEpi32_4e]
   change (((a 0 ||| a 1) ||| (a 4 ||| a 5)) ||| ((a 2 ||| a 3) ||| (a 6 ||| a 7)),
           ((b 0 ||| b 1) ||| (b 4 ||| b 5)) ||| ((b 2 ||| b 3) ||| (b 6 ||| b 7))) = _
   simp only [BitVec.or_assoc,flip]
