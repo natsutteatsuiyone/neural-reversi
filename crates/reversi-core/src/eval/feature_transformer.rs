@@ -3,9 +3,9 @@
 //! Both tables group weights by D4 pattern orbits so all 8 symmetry views of a pattern
 //! live in a single contiguous block:
 //! - Main network (`CompactD4PairTable`, 32+32 units interleaved = 64 B/row):
-//!   canonical orbit-grouped 512 B (256 B for diagonals) blocks (~59.9 MB/phase, 32 block lookups).
+//!   canonical orbit-grouped 512 B (256 B for diagonals) blocks (~74.3 MiB/phase, 32 block lookups).
 //! - Small network (`OrbitD4SmallTable`, 16 units = 16 B/view, 32 B/pair):
-//!   `val`-indexed `r^2`-paired 128 B (64 B for diagonals) blocks (~22.5 MB shared across plies).
+//!   `val`-indexed `r^2`-paired 128 B (64 B for diagonals) blocks (~30.0 MiB shared across plies).
 //!
 //! Both representations compute the exact same 8-view D4-pooled squared clipped ReLU
 //! with nearest rounding:
@@ -32,8 +32,8 @@ use std::mem::MaybeUninit;
 ))]
 use crate::eval::nrw1::NUM_D4_VIEWS;
 use crate::eval::nrw1::{
-    D4DigitRemaps, D4OrbitCanon, FLIP_H8_PAIRS, KLEIN8_ORBITS, NrwReader, POW3_8, POW3_10,
-    REV_7_LEN, REV7_PAIRS, REV8_PAIRS, REV10_PAIRS, TR9_PAIRS, TRANSPOSE_3X3_LEN,
+    D4DigitRemaps, D4OrbitCanon, FLIP_H10_PAIRS, KLEIN8_ORBITS, NrwReader, POW3_8, POW3_9, POW3_10,
+    REV8_PAIRS, REV9_ADJ_PAIRS, REV10_PAIRS, TR9_PAIRS,
 };
 use crate::eval::pattern_feature::{INPUT_FEATURE_DIMS, PATTERN_FEATURE_OFFSETS, PatternFeature};
 use crate::util::align::Align64;
@@ -77,14 +77,14 @@ mod pair_layout {
 
     pub(super) const G0_OFF: usize = 0; // 0..4: REV10_PAIRS * 8
     pub(super) const G1_OFF: usize = G0_OFF + REV10_PAIRS * 8; // 4..12: POW3_10 * 8
-    pub(super) const G2_OFF: usize = G1_OFF + POW3_10 * 8; // 12..16: TR9_PAIRS * 8
-    pub(super) const G3_OFF: usize = G2_OFF + TR9_PAIRS * 8; // 16..20: TR9_PAIRS * 8
-    pub(super) const G4_OFF: usize = G3_OFF + TR9_PAIRS * 8; // 20..24: FLIP_H8_PAIRS * 8
-    pub(super) const G5_OFF: usize = G4_OFF + FLIP_H8_PAIRS * 8; // 24..26: REV8_PAIRS * 4
-    // G6 and G7 need 512-byte block offsets so XOR changes only the slot bits.
-    pub(super) const G6_OFF: usize = (G5_OFF + REV8_PAIRS * 4).next_multiple_of(8); // 26..28: KLEIN8_ORBITS * 8
-    pub(super) const G7_OFF: usize = G6_OFF + KLEIN8_ORBITS * 8; // 28..32: REV7_PAIRS * 8
-    pub(super) const TOTAL_ROWS: usize = G7_OFF + REV7_PAIRS * 8;
+    pub(super) const G2_OFF: usize = G1_OFF + POW3_10 * 8; // 12..16: FLIP_H10_PAIRS * 8
+    pub(super) const G3_OFF: usize = G2_OFF + FLIP_H10_PAIRS * 8; // 16..20: TR9_PAIRS * 8
+    pub(super) const G4_OFF: usize = G3_OFF + TR9_PAIRS * 8; // 20..24: TR9_PAIRS * 8
+    pub(super) const G5_OFF: usize = G4_OFF + TR9_PAIRS * 8; // 24..28: REV9_ADJ_PAIRS * 8
+    pub(super) const G6_OFF: usize = G5_OFF + REV9_ADJ_PAIRS * 8; // 28..30: REV8_PAIRS * 4
+    // G7 needs 512-byte block offsets so XOR changes only the slot bits.
+    pub(super) const G7_OFF: usize = (G6_OFF + REV8_PAIRS * 4).next_multiple_of(8); // 30..32: KLEIN8_ORBITS * 8
+    pub(super) const TOTAL_ROWS: usize = G7_OFF + KLEIN8_ORBITS * 8;
 
     /// Byte offsets of each group's start inside `weights` (each row = 64 B).
     pub(super) const G0_BYTE: u32 = (G0_OFF * 64) as u32;
@@ -96,7 +96,7 @@ mod pair_layout {
     pub(super) const G6_BYTE: u32 = (G6_OFF * 64) as u32;
     pub(super) const G7_BYTE: u32 = (G7_OFF * 64) as u32;
 
-    /// Per-pattern, per-view byte offset within its 512 B (or 256 B for G5) orbit block.
+    /// Per-pattern, per-view byte offset within its 512 B (or 256 B for G6) orbit block.
     ///
     /// Combined with `base_off[p]` via XOR:
     /// `row_byte_off = base_off[p] ^ VIEW_SLOT_BYTES[p][v]`.
@@ -128,32 +128,32 @@ mod pair_layout {
             slots([5, 0, 6, 3, 4, 7, 1, 2]),
             slots([6, 3, 5, 0, 7, 4, 2, 1]),
             slots([7, 2, 4, 1, 6, 5, 3, 0]),
-            // G2: 12..16 (same=0..4, flip=4..8)
-            slots([0, 5, 3, 6, 2, 1, 4, 7]),
-            slots([1, 7, 2, 4, 3, 0, 6, 5]),
-            slots([2, 4, 1, 7, 0, 3, 5, 6]),
-            slots([3, 6, 0, 5, 1, 2, 7, 4]),
-            // G3: 16..20
-            slots([0, 5, 3, 6, 2, 1, 4, 7]),
-            slots([1, 7, 2, 4, 3, 0, 6, 5]),
-            slots([2, 4, 1, 7, 0, 3, 5, 6]),
-            slots([3, 6, 0, 5, 1, 2, 7, 4]),
-            // G4: 20..24
+            // G2: 12..16 (inner 2x4 + edge center, same=0..4, flip=4..8)
             slots([0, 3, 5, 6, 1, 4, 2, 7]),
             slots([1, 2, 4, 7, 0, 5, 3, 6]),
             slots([2, 4, 7, 1, 6, 3, 0, 5]),
             slots([3, 5, 6, 0, 7, 2, 1, 4]),
-            // G5: 24..26 (same=0..2, flip=2..4)
-            slots([0, 1, 2, 3, 3, 1, 0, 2]),
-            slots([1, 2, 3, 0, 2, 0, 3, 1]),
-            // G6: 26..28 (I=0..2, H=2..4, V=4..6, R=6..8)
-            slots([0, 5, 6, 3, 4, 2, 1, 7]),
-            slots([1, 2, 7, 4, 3, 5, 0, 6]),
-            // G7: 28..32 (same=0..4, flip=4..8)
+            // G3: 16..20 (corner 3x3, same=0..4, flip=4..8)
+            slots([0, 5, 3, 6, 2, 1, 4, 7]),
+            slots([1, 7, 2, 4, 3, 0, 6, 5]),
+            slots([2, 4, 1, 7, 0, 3, 5, 6]),
+            slots([3, 6, 0, 5, 1, 2, 7, 4]),
+            // G4: 20..24 (inner 3x3)
+            slots([0, 5, 3, 6, 2, 1, 4, 7]),
+            slots([1, 7, 2, 4, 3, 0, 6, 5]),
+            slots([2, 4, 1, 7, 0, 3, 5, 6]),
+            slots([3, 6, 0, 5, 1, 2, 7, 4]),
+            // G5: 24..28 (adjacent diagonals + edge A-squares, same=0..4, flip=4..8)
             slots([0, 3, 5, 6, 7, 2, 1, 4]),
             slots([1, 2, 4, 7, 6, 3, 0, 5]),
             slots([2, 4, 7, 1, 5, 0, 6, 3]),
             slots([3, 5, 6, 0, 4, 1, 7, 2]),
+            // G6: 28..30 (diagonals, same=0..2, flip=2..4)
+            slots([0, 1, 2, 3, 3, 1, 0, 2]),
+            slots([1, 2, 3, 0, 2, 0, 3, 1]),
+            // G7: 30..32 (center 2x4, I=0..2, H=2..4, V=4..6, R=6..8)
+            slots([0, 5, 6, 3, 4, 2, 1, 7]),
+            slots([1, 2, 7, 4, 3, 5, 0, 6]),
         ]
     };
 
@@ -193,7 +193,7 @@ mod pair_layout {
             for p in 12..16 {
                 let e = u32::from(
                     *canon
-                        .transpose_3x3()
+                        .flip_h_10_inner()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G2_BYTE + (e << 8);
@@ -209,26 +209,30 @@ mod pair_layout {
             for p in 20..24 {
                 let e = u32::from(
                     *canon
-                        .flip_h_2x4()
+                        .transpose_3x3()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 base_off.0[p] = G4_BYTE + (e << 8);
             }
-            for p in 24..26 {
-                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
-                base_off.0[p] = G5_BYTE + (e << 7);
+            for p in 24..28 {
+                let e = u32::from(
+                    *canon
+                        .rev_9_adj_diag()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                base_off.0[p] = G5_BYTE + (e << 8);
             }
-            for p in 26..28 {
+            for p in 28..30 {
+                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
+                base_off.0[p] = G6_BYTE + (e << 7);
+            }
+            for p in 30..32 {
                 let e = u32::from(
                     *canon
                         .klein_2x4()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
-                base_off.0[p] = G6_BYTE + (e << 7);
-            }
-            for p in 28..32 {
-                let e = u32::from(*canon.rev_7().get_unchecked(usize::from(pattern_feature[p])));
-                base_off.0[p] = G7_BYTE + (e << 8);
+                base_off.0[p] = G7_BYTE + (e << 7);
             }
             base_off
         }
@@ -384,30 +388,33 @@ impl CompactD4PairTable {
             }
         }
 
-        // G2: 12..16 (corner 3x3, 9-sq) and G3: 16..20 (inner 3x3, 9-sq)
-        pack_inv4(dst, pair_layout::G2_OFF, 12, &remaps.transpose_3x3);
+        // G2: 12..16 (inner 2x4 + edge center, 10-sq)
+        pack_inv4(dst, pair_layout::G2_OFF, 12, &remaps.flip_h_10_inner);
+
+        // G3: 16..20 (corner 3x3, 9-sq) and G4: 20..24 (inner 3x3, 9-sq)
         pack_inv4(dst, pair_layout::G3_OFF, 16, &remaps.transpose_3x3);
+        pack_inv4(dst, pair_layout::G4_OFF, 20, &remaps.transpose_3x3);
 
-        // G4: 20..24 (inner 2x4, 8-sq)
-        pack_inv4(dst, pair_layout::G4_OFF, 20, &remaps.flip_h_2x4);
+        // G5: 24..28 (adjacent diagonals + edge A-squares, 9-sq)
+        pack_inv4(dst, pair_layout::G5_OFF, 24, &remaps.rev_9_adj_diag);
 
-        // G5: 24..26 (diagonals, 8-sq, 4 rows/block)
+        // G6: 28..30 (diagonals, 8-sq, 4 rows/block)
         {
             let mut pair_id = 0usize;
             for (val, &alt_u32) in remaps.rev_8.iter().enumerate() {
                 let alt = alt_u32 as usize;
                 if val <= alt {
-                    let row = pair_layout::G5_OFF + pair_id * 4;
-                    write_row(dst, row, 24, val);
-                    write_row(dst, row + 1, 25, val);
-                    write_row(dst, row + 2, 24, alt);
-                    write_row(dst, row + 3, 25, alt);
+                    let row = pair_layout::G6_OFF + pair_id * 4;
+                    write_row(dst, row, 28, val);
+                    write_row(dst, row + 1, 29, val);
+                    write_row(dst, row + 2, 28, alt);
+                    write_row(dst, row + 3, 29, alt);
                     pair_id += 1;
                 }
             }
         }
 
-        // G6: 26..28 (center 2x4, 8-sq, Klein-4 orbits)
+        // G7: 30..32 (center 2x4, 8-sq, Klein-4 orbits)
         {
             let mut visited = vec![false; POW3_8];
             let mut orbit_id = 0usize;
@@ -421,18 +428,15 @@ impl CompactD4PairTable {
                     remaps.flip_v_2x4[val] as usize,
                     remaps.rev_8[val] as usize,
                 ];
-                let row = pair_layout::G6_OFF + orbit_id * 8;
+                let row = pair_layout::G7_OFF + orbit_id * 8;
                 for (sub, &v) in g.iter().enumerate() {
                     visited[v] = true;
-                    write_row(dst, row + sub * 2, 26, v);
-                    write_row(dst, row + sub * 2 + 1, 27, v);
+                    write_row(dst, row + sub * 2, 30, v);
+                    write_row(dst, row + sub * 2 + 1, 31, v);
                 }
                 orbit_id += 1;
             }
         }
-
-        // G7: 28..32 (adjacent diagonals, 7-sq)
-        pack_inv4(dst, pair_layout::G7_OFF, 28, &remaps.rev_7);
     }
 
     /// Evaluates `(shared, phased)` into `output[0..32]` and `output[32..64]`.
@@ -500,7 +504,7 @@ impl CompactD4PairTable {
         }
         for p in 12..16 {
             base_off[p] = pair_layout::G2_BYTE
-                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.flip_h_10_inner()[usize::from(pattern_feature[p])]) << 8);
         }
         for p in 16..20 {
             base_off[p] = pair_layout::G3_BYTE
@@ -508,19 +512,19 @@ impl CompactD4PairTable {
         }
         for p in 20..24 {
             base_off[p] = pair_layout::G4_BYTE
-                + (u32::from(canon.flip_h_2x4()[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
         }
-        for p in 24..26 {
+        for p in 24..28 {
             base_off[p] = pair_layout::G5_BYTE
+                + (u32::from(canon.rev_9_adj_diag()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 28..30 {
+            base_off[p] = pair_layout::G6_BYTE
                 + (u32::from(canon.rev_8()[usize::from(pattern_feature[p])]) << 7);
         }
-        for p in 26..28 {
-            base_off[p] = pair_layout::G6_BYTE
-                + (u32::from(canon.klein_2x4()[usize::from(pattern_feature[p])]) << 7);
-        }
-        for p in 28..32 {
+        for p in 30..32 {
             base_off[p] = pair_layout::G7_BYTE
-                + (u32::from(canon.rev_7()[usize::from(pattern_feature[p])]) << 8);
+                + (u32::from(canon.klein_2x4()[usize::from(pattern_feature[p])]) << 7);
         }
 
         let mut biases = [0i16; Self::ROW_WIDTH];
@@ -594,7 +598,9 @@ impl CompactD4PairTable {
             let mut base_off = [0u32; 32];
 
             // Compute base offsets in scalar GPRs (avoiding LLVM's serial vpinsrw/vpextrd chain)
-            // and prefetch the 20 largest orbit blocks (G0..G3) in consumption order.
+            // and prefetch the 16 largest orbit blocks (G0..G2: 10-square patterns) in consumption
+            // order. Limiting upfront prefetches to 16 keeps them well within the L1D MAB budget;
+            // adding 9-square blocks (G3..G5) regresses both single- and multi-threaded throughput.
             for p in 0..4 {
                 let e = u32::from(
                     *canon
@@ -613,7 +619,7 @@ impl CompactD4PairTable {
             for p in 12..16 {
                 let e = u32::from(
                     *canon
-                        .transpose_3x3()
+                        .flip_h_10_inner()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 let off = pair_layout::G2_BYTE + (e << 8);
@@ -626,33 +632,35 @@ impl CompactD4PairTable {
                         .transpose_3x3()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
-                let off = pair_layout::G3_BYTE + (e << 8);
-                *base_off.get_unchecked_mut(p) = off;
-                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(off as usize));
+                *base_off.get_unchecked_mut(p) = pair_layout::G3_BYTE + (e << 8);
             }
             for p in 20..24 {
                 let e = u32::from(
                     *canon
-                        .flip_h_2x4()
+                        .transpose_3x3()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
                 *base_off.get_unchecked_mut(p) = pair_layout::G4_BYTE + (e << 8);
             }
-            for p in 24..26 {
-                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
-                *base_off.get_unchecked_mut(p) = pair_layout::G5_BYTE + (e << 7);
+            for p in 24..28 {
+                let e = u32::from(
+                    *canon
+                        .rev_9_adj_diag()
+                        .get_unchecked(usize::from(pattern_feature[p])),
+                );
+                *base_off.get_unchecked_mut(p) = pair_layout::G5_BYTE + (e << 8);
             }
-            for p in 26..28 {
+            for p in 28..30 {
+                let e = u32::from(*canon.rev_8().get_unchecked(usize::from(pattern_feature[p])));
+                *base_off.get_unchecked_mut(p) = pair_layout::G6_BYTE + (e << 7);
+            }
+            for p in 30..32 {
                 let e = u32::from(
                     *canon
                         .klein_2x4()
                         .get_unchecked(usize::from(pattern_feature[p])),
                 );
-                *base_off.get_unchecked_mut(p) = pair_layout::G6_BYTE + (e << 7);
-            }
-            for p in 28..32 {
-                let e = u32::from(*canon.rev_7().get_unchecked(usize::from(pattern_feature[p])));
-                *base_off.get_unchecked_mut(p) = pair_layout::G7_BYTE + (e << 8);
+                *base_off.get_unchecked_mut(p) = pair_layout::G7_BYTE + (e << 7);
             }
 
             let b_ptr = self.pair_biases_avx512.as_ptr().cast::<__m512i>();
@@ -850,7 +858,7 @@ impl CompactD4PairTable {
                         let b = *base_off.0.get_unchecked(prime);
                         _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(b as usize));
                     }
-                    for pair in 0..7 {
+                    for pair in 0..11 {
                         let nb0 = *base_off.0.get_unchecked((pair + 3) * 2);
                         let nb1 = *base_off.0.get_unchecked((pair + 3) * 2 + 1);
                         _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(nb0 as usize));
@@ -864,7 +872,7 @@ impl CompactD4PairTable {
                         accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
                         accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
                     }
-                    for pair in 7..16 {
+                    for pair in 11..16 {
                         let b0 = *base_off.0.get_unchecked(pair * 2);
                         let b1 = *base_off.0.get_unchecked(pair * 2 + 1);
                         let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
@@ -968,8 +976,8 @@ impl CompactD4PairTable {
             assert!(pair_layout::G2_BYTE % 512 == 0);
             assert!(pair_layout::G3_BYTE % 512 == 0);
             assert!(pair_layout::G4_BYTE % 512 == 0);
-            assert!(pair_layout::G5_BYTE % 256 == 0);
-            assert!(pair_layout::G6_BYTE % 512 == 0);
+            assert!(pair_layout::G5_BYTE % 512 == 0);
+            assert!(pair_layout::G6_BYTE % 256 == 0);
             assert!(pair_layout::G7_BYTE % 512 == 0);
         }
 
@@ -1012,7 +1020,7 @@ impl CompactD4PairTable {
                     const SB: u32 = pair_layout::VIEW_SLOT_BYTES[$p][$vb] as u32;
                     const HI_MASK: u32 = if $p >= 4 && $p < 12 {
                         0
-                    } else if $p >= 24 && $p < 28 {
+                    } else if $p >= 28 {
                         0x180
                     } else {
                         0x100
@@ -1072,7 +1080,7 @@ impl CompactD4PairTable {
                                 const SA: u32 = pair_layout::VIEW_SLOT_BYTES[$p][$va] as u32;
                                 const HI_MASK: u32 = if $p >= 4 && $p < 12 {
                                     0
-                                } else if $p >= 24 && $p < 28 {
+                                } else if $p >= 28 {
                                     0x180
                                 } else {
                                     0x100
@@ -1121,13 +1129,21 @@ impl CompactD4PairTable {
                     accum_pat!(12, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
                     pf_pat!(19);
                     accum_pat!(13, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(20);
                     accum_pat!(14, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(21);
                     accum_pat!(15, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(22);
                     accum_pat!(16, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(23);
                     accum_pat!(17, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(24);
                     accum_pat!(18, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(25);
                     accum_pat!(19, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(26);
                     accum_pat!(20, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
+                    pf_pat!(27);
                     accum_pat!(21, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
                     accum_pat!(22, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
                     accum_pat!(23, $va, $vb, $s_va, $p_va, $s_vb, $p_vb);
@@ -1265,13 +1281,13 @@ mod small_layout {
 
     pub(super) const G0_SLOT: usize = 0; // 0..4: POW3_10 * 4 slots (128 B/val)
     pub(super) const G1_SLOT: usize = G0_SLOT + POW3_10 * 4; // 4..12: POW3_10 * 4 slots
-    pub(super) const G2_SLOT: usize = G1_SLOT + POW3_10 * 4; // 12..16: TRANSPOSE_3X3_LEN * 4 slots
-    pub(super) const G3_SLOT: usize = G2_SLOT + TRANSPOSE_3X3_LEN * 4; // 16..20: TRANSPOSE_3X3_LEN * 4 slots
-    pub(super) const G4_SLOT: usize = G3_SLOT + TRANSPOSE_3X3_LEN * 4; // 20..24: POW3_8 * 4 slots
-    pub(super) const G5_SLOT: usize = G4_SLOT + POW3_8 * 4; // 24..26: POW3_8 * 2 slots (64 B/val)
-    pub(super) const G6_SLOT: usize = G5_SLOT + POW3_8 * 2; // 26..28: POW3_8 * 4 slots
-    pub(super) const G7_SLOT: usize = G6_SLOT + POW3_8 * 4; // 28..32: REV_7_LEN * 4 slots
-    pub(super) const TOTAL_SLOTS: usize = G7_SLOT + REV_7_LEN * 4;
+    pub(super) const G2_SLOT: usize = G1_SLOT + POW3_10 * 4; // 12..16: POW3_10 * 4 slots
+    pub(super) const G3_SLOT: usize = G2_SLOT + POW3_10 * 4; // 16..20: POW3_9 * 4 slots
+    pub(super) const G4_SLOT: usize = G3_SLOT + POW3_9 * 4; // 20..24: POW3_9 * 4 slots
+    pub(super) const G5_SLOT: usize = G4_SLOT + POW3_9 * 4; // 24..28: POW3_9 * 4 slots
+    pub(super) const G6_SLOT: usize = G5_SLOT + POW3_9 * 4; // 28..30: POW3_8 * 2 slots (64 B/val)
+    pub(super) const G7_SLOT: usize = G6_SLOT + POW3_8 * 2; // 30..32: POW3_8 * 4 slots
+    pub(super) const TOTAL_SLOTS: usize = G7_SLOT + POW3_8 * 4;
     pub(super) const TOTAL_BYTES: usize = TOTAL_SLOTS * 32;
 
     /// Per-pattern group byte base offsets for SIMD `base_off` precomputation on AVX2.
@@ -1291,14 +1307,14 @@ mod small_layout {
         const G7: u32 = (G7_SLOT * 32) as u32;
         Align64([
             G0, G0, G0, G0, G1, G1, G1, G1, G1, G1, G1, G1, G2, G2, G2, G2, G3, G3, G3, G3, G4, G4,
-            G4, G4, G5, G5, G6, G6, G7, G7, G7, G7,
+            G4, G4, G5, G5, G5, G5, G6, G6, G7, G7,
         ])
     };
 }
 
 /// D4-orbit-grouped `r^2`-paired 16-unit sparse feature transformer table for `NetworkSmall`.
 ///
-/// Stores one 128-byte block per `(orbit, val)` (64 bytes for diagonals `24..26`),
+/// Stores one 128-byte block per `(orbit, val)` (64 bytes for diagonals `28..30`),
 /// pairing views `{v, r^2(v)}` into 32-byte slots (`[lo: 16 B, hi: 16 B]`). Because `r^2`
 /// (180-degree rotation) lies in the center of D4, every pattern in an orbit maps each
 /// 32-byte slot onto a fixed view pair with a known orientation.
@@ -1361,61 +1377,61 @@ impl OrbitD4SmallTable {
             write_slot(dst, s + 3, 9, val, 10, val);
         }
 
-        // G2: 12..16 — [12I,15I], [13I,14I], [12T,15T], [13T,14T]
+        // G2: 12..16 (inner 2x4 + edge center) — [12I,13H], [13I,12H], [14I,15H], [15I,14H]
+        for (val, &fh) in remaps.flip_h_10_inner.iter().enumerate() {
+            let fh = fh as usize;
+            let s = small_layout::G2_SLOT + val * 4;
+            write_slot(dst, s, 12, val, 13, fh);
+            write_slot(dst, s + 1, 13, val, 12, fh);
+            write_slot(dst, s + 2, 14, val, 15, fh);
+            write_slot(dst, s + 3, 15, val, 14, fh);
+        }
+
         // G3: 16..20 — [16I,19I], [17I,18I], [16T,19T], [17T,18T]
+        // G4: 20..24 — [20I,23I], [21I,22I], [20T,23T], [21T,22T]
         for (val, &tr) in remaps.transpose_3x3.iter().enumerate() {
             let tr = tr as usize;
-            let s2 = small_layout::G2_SLOT + val * 4;
-            write_slot(dst, s2, 12, val, 15, val);
-            write_slot(dst, s2 + 1, 13, val, 14, val);
-            write_slot(dst, s2 + 2, 12, tr, 15, tr);
-            write_slot(dst, s2 + 3, 13, tr, 14, tr);
-
             let s3 = small_layout::G3_SLOT + val * 4;
             write_slot(dst, s3, 16, val, 19, val);
             write_slot(dst, s3 + 1, 17, val, 18, val);
             write_slot(dst, s3 + 2, 16, tr, 19, tr);
             write_slot(dst, s3 + 3, 17, tr, 18, tr);
+
+            let s4 = small_layout::G4_SLOT + val * 4;
+            write_slot(dst, s4, 20, val, 23, val);
+            write_slot(dst, s4 + 1, 21, val, 22, val);
+            write_slot(dst, s4 + 2, 20, tr, 23, tr);
+            write_slot(dst, s4 + 3, 21, tr, 22, tr);
         }
 
-        // G4: 20..24 — [20I,21H], [21I,20H], [22I,23H], [23I,22H]
-        for (val, &fh) in remaps.flip_h_2x4.iter().enumerate() {
-            let fh = fh as usize;
-            let s = small_layout::G4_SLOT + val * 4;
-            write_slot(dst, s, 20, val, 21, fh);
-            write_slot(dst, s + 1, 21, val, 20, fh);
-            write_slot(dst, s + 2, 22, val, 23, fh);
-            write_slot(dst, s + 3, 23, val, 22, fh);
+        // G5: 24..28 (adj diag + edge A-squares) — [24I,25R], [25I,24R], [26I,27R], [27I,26R]
+        for (val, &rev) in remaps.rev_9_adj_diag.iter().enumerate() {
+            let rev = rev as usize;
+            let s = small_layout::G5_SLOT + val * 4;
+            write_slot(dst, s, 24, val, 25, rev);
+            write_slot(dst, s + 1, 25, val, 24, rev);
+            write_slot(dst, s + 2, 26, val, 27, rev);
+            write_slot(dst, s + 3, 27, val, 26, rev);
         }
 
-        // G5: 24..26 — [24I,24R], [25I,25R] (only 2 slots/val)
+        // G6: 28..30 — [28I,28R], [29I,29R] (only 2 slots/val)
         for (val, &rev) in remaps.rev_8.iter().enumerate() {
             let rev = rev as usize;
-            let s = small_layout::G5_SLOT + val * 2;
-            write_slot(dst, s, 24, val, 24, rev);
-            write_slot(dst, s + 1, 25, val, 25, rev);
+            let s = small_layout::G6_SLOT + val * 2;
+            write_slot(dst, s, 28, val, 28, rev);
+            write_slot(dst, s + 1, 29, val, 29, rev);
         }
 
-        // G6: 26..28 — [26I,26R], [26V,26H], [27I,27R], [27V,27H]
+        // G7: 30..32 — [30I,30R], [30V,30H], [31I,31R], [31V,31H]
         for val in 0..POW3_8 {
             let fh = remaps.flip_h_2x4[val] as usize;
             let fv = remaps.flip_v_2x4[val] as usize;
             let rev = remaps.rev_8[val] as usize;
-            let s = small_layout::G6_SLOT + val * 4;
-            write_slot(dst, s, 26, val, 26, rev);
-            write_slot(dst, s + 1, 26, fv, 26, fh);
-            write_slot(dst, s + 2, 27, val, 27, rev);
-            write_slot(dst, s + 3, 27, fv, 27, fh);
-        }
-
-        // G7: 28..32 — [28I,29R], [29I,28R], [30I,31R], [31I,30R]
-        for (val, &rev) in remaps.rev_7.iter().enumerate() {
-            let rev = rev as usize;
             let s = small_layout::G7_SLOT + val * 4;
-            write_slot(dst, s, 28, val, 29, rev);
-            write_slot(dst, s + 1, 29, val, 28, rev);
-            write_slot(dst, s + 2, 30, val, 31, rev);
-            write_slot(dst, s + 3, 31, val, 30, rev);
+            write_slot(dst, s, 30, val, 30, rev);
+            write_slot(dst, s + 1, 30, fv, 30, fh);
+            write_slot(dst, s + 2, 31, val, 31, rev);
+            write_slot(dst, s + 3, 31, fv, 31, fh);
         }
     }
 
@@ -1521,111 +1537,111 @@ impl OrbitD4SmallTable {
                 4,
                 [(2, true), (1, true), (3, true), (0, true)],
             ),
-            // G2: 12..16
+            // G2: 12..16 (inner 2x4 + edge center)
             (
                 small_layout::G2_SLOT,
-                4,
-                [(0, false), (3, false), (1, true), (2, false)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(1, false), (2, true), (0, true), (3, true)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(1, true), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(0, true), (3, true), (1, false), (2, true)],
-            ),
-            // G3: 16..20
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(0, false), (3, false), (1, true), (2, false)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(1, false), (2, true), (0, true), (3, true)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(1, true), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(0, true), (3, true), (1, false), (2, true)],
-            ),
-            // G4: 20..24
-            (
-                small_layout::G4_SLOT,
                 4,
                 [(0, false), (3, false), (1, false), (2, false)],
             ),
             (
-                small_layout::G4_SLOT,
+                small_layout::G2_SLOT,
                 4,
                 [(1, false), (2, false), (0, false), (3, false)],
             ),
             (
-                small_layout::G4_SLOT,
+                small_layout::G2_SLOT,
                 4,
                 [(2, false), (1, true), (3, true), (0, false)],
             ),
             (
-                small_layout::G4_SLOT,
+                small_layout::G2_SLOT,
                 4,
                 [(3, false), (0, true), (2, true), (1, false)],
             ),
-            // G5: 24..26
+            // G3: 16..20 (corner 3x3)
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(0, false), (3, false), (1, true), (2, false)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(1, false), (2, true), (0, true), (3, true)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(1, true), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(0, true), (3, true), (1, false), (2, true)],
+            ),
+            // G4: 20..24 (inner 3x3)
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(0, false), (3, false), (1, true), (2, false)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(1, false), (2, true), (0, true), (3, true)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(1, true), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(0, true), (3, true), (1, false), (2, true)],
+            ),
+            // G5: 24..28 (adjacent diagonals + edge A-squares)
             (
                 small_layout::G5_SLOT,
-                2,
-                [(0, false), (1, false), (1, true), (0, false)],
-            ),
-            (
-                small_layout::G5_SLOT,
-                2,
-                [(1, false), (0, true), (0, true), (1, true)],
-            ),
-            // G6: 26..28
-            (
-                small_layout::G6_SLOT,
-                4,
-                [(0, false), (3, false), (1, false), (2, false)],
-            ),
-            (
-                small_layout::G6_SLOT,
-                4,
-                [(2, false), (1, true), (3, true), (0, false)],
-            ),
-            // G7: 28..32
-            (
-                small_layout::G7_SLOT,
                 4,
                 [(0, false), (3, false), (2, true), (1, false)],
             ),
             (
-                small_layout::G7_SLOT,
+                small_layout::G5_SLOT,
                 4,
                 [(1, false), (2, false), (3, true), (0, false)],
             ),
             (
-                small_layout::G7_SLOT,
+                small_layout::G5_SLOT,
                 4,
                 [(2, false), (1, true), (0, true), (3, true)],
             ),
             (
-                small_layout::G7_SLOT,
+                small_layout::G5_SLOT,
                 4,
                 [(3, false), (0, true), (1, true), (2, true)],
+            ),
+            // G6: 28..30 (diagonals)
+            (
+                small_layout::G6_SLOT,
+                2,
+                [(0, false), (1, false), (1, true), (0, false)],
+            ),
+            (
+                small_layout::G6_SLOT,
+                2,
+                [(1, false), (0, true), (0, true), (1, true)],
+            ),
+            // G7: 30..32 (center 2x4)
+            (
+                small_layout::G7_SLOT,
+                4,
+                [(0, false), (3, false), (1, false), (2, false)],
+            ),
+            (
+                small_layout::G7_SLOT,
+                4,
+                [(2, false), (1, true), (3, true), (0, false)],
             ),
         ];
 
@@ -1796,7 +1812,7 @@ impl OrbitD4SmallTable {
                 let p6 = ptr4!(small_layout::G1_SLOT, 6);
                 let p7 = ptr4!(small_layout::G1_SLOT, 7);
                 pf!(ptr4!(small_layout::G2_SLOT, 12));
-                pf!(ptr4!(small_layout::G3_SLOT, 16));
+                pf!(ptr4!(small_layout::G2_SLOT, 13));
                 accum!(p6, 0, v2_n);
                 accum!(p6, 1, v0_s);
                 accum!(p6, 2, v1_n);
@@ -1809,8 +1825,8 @@ impl OrbitD4SmallTable {
             {
                 let p8 = ptr4!(small_layout::G1_SLOT, 8);
                 let p9 = ptr4!(small_layout::G1_SLOT, 9);
-                pf!(ptr4!(small_layout::G2_SLOT, 13));
-                pf!(ptr4!(small_layout::G3_SLOT, 17));
+                pf!(ptr4!(small_layout::G2_SLOT, 14));
+                pf!(ptr4!(small_layout::G2_SLOT, 15));
                 accum!(p8, 0, v3_n);
                 accum!(p8, 1, v1_n);
                 accum!(p8, 2, v0_n);
@@ -1824,8 +1840,8 @@ impl OrbitD4SmallTable {
             {
                 let p10 = ptr4!(small_layout::G1_SLOT, 10);
                 let p11 = ptr4!(small_layout::G1_SLOT, 11);
-                pf!(ptr4!(small_layout::G2_SLOT, 14));
-                pf!(ptr4!(small_layout::G3_SLOT, 18));
+                pf!(ptr4!(small_layout::G3_SLOT, 16));
+                pf!(ptr4!(small_layout::G4_SLOT, 20));
                 accum!(p10, 0, v1_s);
                 accum!(p10, 1, v3_s);
                 accum!(p10, 2, v2_s);
@@ -1837,131 +1853,139 @@ impl OrbitD4SmallTable {
             }
             {
                 let p12 = ptr4!(small_layout::G2_SLOT, 12);
-                let p16 = ptr4!(small_layout::G3_SLOT, 16);
-                pf!(ptr4!(small_layout::G2_SLOT, 15));
-                pf!(ptr4!(small_layout::G3_SLOT, 19));
+                let p13 = ptr4!(small_layout::G2_SLOT, 13);
+                pf!(ptr4!(small_layout::G3_SLOT, 17));
+                pf!(ptr4!(small_layout::G4_SLOT, 21));
                 accum!(p12, 0, v0_n);
-                accum!(p12, 1, v2_s);
+                accum!(p12, 1, v2_n);
                 accum!(p12, 2, v3_n);
                 accum!(p12, 3, v1_n);
+                accum!(p13, 0, v2_n);
+                accum!(p13, 1, v0_n);
+                accum!(p13, 2, v1_n);
+                accum!(p13, 3, v3_n);
+            }
+            sched_barrier!();
+            {
+                let p14 = ptr4!(small_layout::G2_SLOT, 14);
+                let p15 = ptr4!(small_layout::G2_SLOT, 15);
+                pf!(ptr4!(small_layout::G3_SLOT, 18));
+                pf!(ptr4!(small_layout::G4_SLOT, 22));
+                accum!(p14, 0, v3_n);
+                accum!(p14, 1, v1_s);
+                accum!(p14, 2, v0_n);
+                accum!(p14, 3, v2_s);
+                accum!(p15, 0, v1_s);
+                accum!(p15, 1, v3_n);
+                accum!(p15, 2, v2_s);
+                accum!(p15, 3, v0_n);
+            }
+            {
+                let p16 = ptr4!(small_layout::G3_SLOT, 16);
+                let p20 = ptr4!(small_layout::G4_SLOT, 20);
+                pf!(ptr4!(small_layout::G3_SLOT, 19));
+                pf!(ptr4!(small_layout::G4_SLOT, 23));
                 accum!(p16, 0, v0_n);
                 accum!(p16, 1, v2_s);
                 accum!(p16, 2, v3_n);
                 accum!(p16, 3, v1_n);
+                accum!(p20, 0, v0_n);
+                accum!(p20, 1, v2_s);
+                accum!(p20, 2, v3_n);
+                accum!(p20, 3, v1_n);
             }
             sched_barrier!();
             {
-                let p13 = ptr4!(small_layout::G2_SLOT, 13);
                 let p17 = ptr4!(small_layout::G3_SLOT, 17);
-                accum!(p13, 0, v2_s);
-                accum!(p13, 1, v0_n);
-                accum!(p13, 2, v1_s);
-                accum!(p13, 3, v3_s);
+                let p21 = ptr4!(small_layout::G4_SLOT, 21);
+                pf!(ptr4!(small_layout::G5_SLOT, 24));
+                pf!(ptr4!(small_layout::G5_SLOT, 25));
                 accum!(p17, 0, v2_s);
                 accum!(p17, 1, v0_n);
                 accum!(p17, 2, v1_s);
                 accum!(p17, 3, v3_s);
+                accum!(p21, 0, v2_s);
+                accum!(p21, 1, v0_n);
+                accum!(p21, 2, v1_s);
+                accum!(p21, 3, v3_s);
             }
             {
-                let p14 = ptr4!(small_layout::G2_SLOT, 14);
                 let p18 = ptr4!(small_layout::G3_SLOT, 18);
-                accum!(p14, 0, v2_n);
-                accum!(p14, 1, v0_s);
-                accum!(p14, 2, v1_n);
-                accum!(p14, 3, v3_n);
+                let p22 = ptr4!(small_layout::G4_SLOT, 22);
+                pf!(ptr4!(small_layout::G5_SLOT, 26));
+                pf!(ptr4!(small_layout::G5_SLOT, 27));
                 accum!(p18, 0, v2_n);
                 accum!(p18, 1, v0_s);
                 accum!(p18, 2, v1_n);
                 accum!(p18, 3, v3_n);
+                accum!(p22, 0, v2_n);
+                accum!(p22, 1, v0_s);
+                accum!(p22, 2, v1_n);
+                accum!(p22, 3, v3_n);
             }
             sched_barrier!();
             {
-                let p15 = ptr4!(small_layout::G2_SLOT, 15);
                 let p19 = ptr4!(small_layout::G3_SLOT, 19);
-                accum!(p15, 0, v0_s);
-                accum!(p15, 1, v2_n);
-                accum!(p15, 2, v3_s);
-                accum!(p15, 3, v1_s);
+                let p23 = ptr4!(small_layout::G4_SLOT, 23);
                 accum!(p19, 0, v0_s);
                 accum!(p19, 1, v2_n);
                 accum!(p19, 2, v3_s);
                 accum!(p19, 3, v1_s);
+                accum!(p23, 0, v0_s);
+                accum!(p23, 1, v2_n);
+                accum!(p23, 2, v3_s);
+                accum!(p23, 3, v1_s);
             }
             {
-                let p20 = ptr4!(small_layout::G4_SLOT, 20);
-                let p21 = ptr4!(small_layout::G4_SLOT, 21);
-                accum!(p20, 0, v0_n);
-                accum!(p20, 1, v2_n);
-                accum!(p20, 2, v3_n);
-                accum!(p20, 3, v1_n);
-                accum!(p21, 0, v2_n);
-                accum!(p21, 1, v0_n);
-                accum!(p21, 2, v1_n);
-                accum!(p21, 3, v3_n);
-            }
-            sched_barrier!();
-            {
-                let p22 = ptr4!(small_layout::G4_SLOT, 22);
-                let p23 = ptr4!(small_layout::G4_SLOT, 23);
-                accum!(p22, 0, v3_n);
-                accum!(p22, 1, v1_s);
-                accum!(p22, 2, v0_n);
-                accum!(p22, 3, v2_s);
-                accum!(p23, 0, v1_s);
-                accum!(p23, 1, v3_n);
-                accum!(p23, 2, v2_s);
-                accum!(p23, 3, v0_n);
-            }
-            {
-                let p24 = ptr2!(small_layout::G5_SLOT, 24);
-                let p25 = ptr2!(small_layout::G5_SLOT, 25);
-                let p26 = ptr4!(small_layout::G6_SLOT, 26);
-                let p27 = ptr4!(small_layout::G6_SLOT, 27);
-                let w24_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p24));
-                let w24_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p24.add(1)));
-                v0_n = _mm512_add_epi16(v0_n, w24_0);
-                v3_n = _mm512_add_epi16(v3_n, w24_0);
-                v1_n = _mm512_add_epi16(v1_n, w24_1);
-                v2_s = _mm512_add_epi16(v2_s, w24_1);
-                let w25_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p25));
-                let w25_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p25.add(1)));
-                v1_s = _mm512_add_epi16(v1_s, w25_0);
-                v2_s = _mm512_add_epi16(v2_s, w25_0);
-                v0_n = _mm512_add_epi16(v0_n, w25_1);
-                v3_s = _mm512_add_epi16(v3_s, w25_1);
-                accum!(p26, 0, v0_n);
-                accum!(p26, 1, v2_n);
-                accum!(p26, 2, v3_n);
-                accum!(p26, 3, v1_n);
-                accum!(p27, 0, v3_n);
-                accum!(p27, 1, v1_s);
-                accum!(p27, 2, v0_n);
-                accum!(p27, 3, v2_s);
+                let p24 = ptr4!(small_layout::G5_SLOT, 24);
+                let p25 = ptr4!(small_layout::G5_SLOT, 25);
+                accum!(p24, 0, v0_n);
+                accum!(p24, 1, v3_n);
+                accum!(p24, 2, v2_s);
+                accum!(p24, 3, v1_n);
+                accum!(p25, 0, v3_n);
+                accum!(p25, 1, v0_n);
+                accum!(p25, 2, v1_n);
+                accum!(p25, 3, v2_s);
             }
             sched_barrier!();
             {
-                let p28 = ptr4!(small_layout::G7_SLOT, 28);
-                let p29 = ptr4!(small_layout::G7_SLOT, 29);
-                accum!(p28, 0, v0_n);
-                accum!(p28, 1, v3_n);
-                accum!(p28, 2, v2_s);
-                accum!(p28, 3, v1_n);
-                accum!(p29, 0, v3_n);
-                accum!(p29, 1, v0_n);
-                accum!(p29, 2, v1_n);
-                accum!(p29, 3, v2_s);
+                let p26 = ptr4!(small_layout::G5_SLOT, 26);
+                let p27 = ptr4!(small_layout::G5_SLOT, 27);
+                accum!(p26, 0, v2_s);
+                accum!(p26, 1, v1_s);
+                accum!(p26, 2, v0_n);
+                accum!(p26, 3, v3_s);
+                accum!(p27, 0, v1_s);
+                accum!(p27, 1, v2_s);
+                accum!(p27, 2, v3_s);
+                accum!(p27, 3, v0_n);
             }
             {
+                let p28 = ptr2!(small_layout::G6_SLOT, 28);
+                let p29 = ptr2!(small_layout::G6_SLOT, 29);
                 let p30 = ptr4!(small_layout::G7_SLOT, 30);
                 let p31 = ptr4!(small_layout::G7_SLOT, 31);
-                accum!(p30, 0, v2_s);
-                accum!(p30, 1, v1_s);
-                accum!(p30, 2, v0_n);
-                accum!(p30, 3, v3_s);
-                accum!(p31, 0, v1_s);
-                accum!(p31, 1, v2_s);
-                accum!(p31, 2, v3_s);
-                accum!(p31, 3, v0_n);
+                let w28_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28));
+                let w28_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28.add(1)));
+                v0_n = _mm512_add_epi16(v0_n, w28_0);
+                v3_n = _mm512_add_epi16(v3_n, w28_0);
+                v1_n = _mm512_add_epi16(v1_n, w28_1);
+                v2_s = _mm512_add_epi16(v2_s, w28_1);
+                let w29_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29));
+                let w29_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29.add(1)));
+                v1_s = _mm512_add_epi16(v1_s, w29_0);
+                v2_s = _mm512_add_epi16(v2_s, w29_0);
+                v0_n = _mm512_add_epi16(v0_n, w29_1);
+                v3_s = _mm512_add_epi16(v3_s, w29_1);
+                accum!(p30, 0, v0_n);
+                accum!(p30, 1, v2_n);
+                accum!(p30, 2, v3_n);
+                accum!(p30, 3, v1_n);
+                accum!(p31, 0, v3_n);
+                accum!(p31, 1, v1_s);
+                accum!(p31, 2, v0_n);
+                accum!(p31, 3, v2_s);
             }
 
             let v0 = _mm512_add_epi16(v0_n, _mm512_shuffle_i64x2::<0x4E>(v0_s, v0_s));
@@ -2017,11 +2041,11 @@ impl OrbitD4SmallTable {
             let pf_ptr = pattern_feature.as_ptr().cast::<__m128i>();
             let gb_ptr = small_layout::GROUP_BASES.0.as_ptr().cast::<__m256i>();
             let mut bo_ptr = base_off.0.as_mut_ptr().cast::<__m256i>();
-            let g5_shifts = _mm256_setr_epi32(6, 6, 7, 7, 7, 7, 7, 7);
+            let g6_shifts = _mm256_setr_epi32(7, 7, 7, 7, 6, 6, 7, 7);
             for blk in 0..4 {
                 let p = _mm256_cvtepu16_epi32(_mm_load_si128(pf_ptr.add(blk)));
                 let sh = if blk == 3 {
-                    _mm256_sllv_epi32(p, g5_shifts)
+                    _mm256_sllv_epi32(p, g6_shifts)
                 } else {
                     _mm256_slli_epi32::<7>(p)
                 };
@@ -2155,7 +2179,7 @@ impl OrbitD4SmallTable {
                     let p8 = ptr!(8);
                     let p9 = ptr!(9);
                     pf!(12);
-                    pf!(16);
+                    pf!(13);
                     accum_pair!(p6, 2, p7, 3, lo1, hi1);
                     accum_pair!(p8, 2, p9, 3, lo0, hi0);
                     accum_pair!(p8, 1, p9, 0, lo1, hi1);
@@ -2163,33 +2187,33 @@ impl OrbitD4SmallTable {
                 barrier4!(lo0, hi0, lo1, hi1);
                 {
                     let p12 = ptr!(12);
-                    let p16 = ptr!(16);
-                    pf!(13);
-                    pf!(17);
-                    accum_pair!(p12, 0, p16, 0, lo0, hi0);
-                    accum_pair!(p12, 3, p16, 3, lo1, hi1);
-                }
-                {
                     let p13 = ptr!(13);
-                    let p17 = ptr!(17);
                     let p14 = ptr!(14);
-                    let p18 = ptr!(18);
-                    pf!(10);
-                    pf!(11);
-                    accum_pair!(p13, 1, p17, 1, lo0, hi0);
-                    accum_pair!(p14, 2, p18, 2, lo1, hi1);
+                    let p15 = ptr!(15);
+                    pf!(16);
+                    pf!(20);
+                    accum_pair!(p12, 0, p13, 1, lo0, hi0);
+                    accum_pair!(p12, 3, p13, 2, lo1, hi1);
+                    accum_pair!(p14, 2, p15, 3, lo0, hi0);
                 }
                 barrier4!(lo0, hi0, lo1, hi1);
                 {
+                    let p16 = ptr!(16);
                     let p20 = ptr!(20);
+                    pf!(17);
+                    pf!(21);
+                    accum_pair!(p16, 0, p20, 0, lo0, hi0);
+                    accum_pair!(p16, 3, p20, 3, lo1, hi1);
+                }
+                {
+                    let p17 = ptr!(17);
                     let p21 = ptr!(21);
+                    let p18 = ptr!(18);
                     let p22 = ptr!(22);
-                    let p23 = ptr!(23);
-                    pf!(15);
-                    pf!(19);
-                    accum_pair!(p20, 0, p21, 1, lo0, hi0);
-                    accum_pair!(p20, 3, p21, 2, lo1, hi1);
-                    accum_pair!(p22, 2, p23, 3, lo0, hi0);
+                    pf!(10);
+                    pf!(11);
+                    accum_pair!(p17, 1, p21, 1, lo0, hi0);
+                    accum_pair!(p18, 2, p22, 2, lo1, hi1);
                 }
                 barrier4!(lo0, hi0, lo1, hi1);
                 {
@@ -2197,9 +2221,11 @@ impl OrbitD4SmallTable {
                     let p25 = ptr!(25);
                     let p26 = ptr!(26);
                     let p27 = ptr!(27);
+                    pf!(19);
+                    pf!(23);
                     accum_pair!(p24, 0, p25, 1, lo0, hi0);
-                    accum_pair!(p26, 0, p27, 2, lo0, hi0);
-                    accum_pair!(p24, 1, p26, 3, lo1, hi1);
+                    accum_pair!(p26, 2, p27, 3, lo0, hi0);
+                    accum_pair!(p24, 3, p25, 2, lo1, hi1);
                 }
                 {
                     let p28 = ptr!(28);
@@ -2207,8 +2233,8 @@ impl OrbitD4SmallTable {
                     let p30 = ptr!(30);
                     let p31 = ptr!(31);
                     accum_pair!(p28, 0, p29, 1, lo0, hi0);
-                    accum_pair!(p30, 2, p31, 3, lo0, hi0);
-                    accum_pair!(p28, 3, p29, 2, lo1, hi1);
+                    accum_pair!(p30, 0, p31, 2, lo0, hi0);
+                    accum_pair!(p28, 1, p30, 3, lo1, hi1);
                 }
                 barrier4!(lo0, hi0, lo1, hi1);
 
@@ -2236,31 +2262,31 @@ impl OrbitD4SmallTable {
                 {
                     let p6 = ptr!(6);
                     let p7 = ptr!(7);
-                    let p13 = ptr!(13);
                     let p17 = ptr!(17);
+                    let p21 = ptr!(21);
                     accum_pair!(p6, 1, p7, 0, lo0, hi0);
-                    accum_pair!(p13, 2, p17, 2, lo1, hi1);
+                    accum_pair!(p17, 2, p21, 2, lo1, hi1);
                 }
                 {
-                    let p14 = ptr!(14);
                     let p18 = ptr!(18);
-                    let p15 = ptr!(15);
+                    let p22 = ptr!(22);
                     let p19 = ptr!(19);
-                    accum_pair!(p14, 1, p18, 1, lo0, hi0);
-                    accum_pair!(p15, 0, p19, 0, lo0, hi0);
-                    accum_pair!(p15, 3, p19, 3, lo1, hi1);
+                    let p23 = ptr!(23);
+                    accum_pair!(p18, 1, p22, 1, lo0, hi0);
+                    accum_pair!(p19, 0, p23, 0, lo0, hi0);
+                    accum_pair!(p19, 3, p23, 3, lo1, hi1);
                 }
                 barrier4!(lo0, hi0, lo1, hi1);
                 {
-                    let p22 = ptr!(22);
-                    let p23 = ptr!(23);
-                    let p25 = ptr!(25);
+                    let p14 = ptr!(14);
+                    let p15 = ptr!(15);
+                    let p26 = ptr!(26);
                     let p27 = ptr!(27);
-                    let p30 = ptr!(30);
+                    let p29 = ptr!(29);
                     let p31 = ptr!(31);
-                    accum_pair!(p22, 1, p23, 0, lo1, hi1);
-                    accum_pair!(p25, 0, p27, 1, lo1, hi1);
-                    accum_pair!(p30, 1, p31, 0, lo1, hi1);
+                    accum_pair!(p14, 1, p15, 0, lo1, hi1);
+                    accum_pair!(p29, 0, p31, 1, lo1, hi1);
+                    accum_pair!(p26, 1, p27, 0, lo1, hi1);
                 }
 
                 pool_pair!(lo0, hi0, lo1, hi1)
@@ -2280,7 +2306,7 @@ impl OrbitD4SmallTable {
                 let (mut lo2, mut hi2) = (b_lo, b_hi);
                 let (mut lo3, mut hi3) = (b_lo, b_hi);
 
-                // Phase 1: normal orientation (18 pairs, pre-swapping p24[1] & p25[1]).
+                // Phase 1: normal orientation (18 pairs, pre-swapping p28[1] & p29[1]).
                 {
                     let p0 = ptr!(0);
                     let p1 = ptr!(1);
@@ -2302,56 +2328,56 @@ impl OrbitD4SmallTable {
                 {
                     let p8 = ptr!(8);
                     let p9 = ptr!(9);
-                    let p12 = ptr!(12);
                     let p16 = ptr!(16);
+                    let p20 = ptr!(20);
                     accum_pair!(p8, 3, p9, 2, lo2, hi2);
                     accum_pair!(p8, 0, p9, 1, lo3, hi3);
-                    accum_pair!(p12, 2, p16, 2, lo3, hi3);
+                    accum_pair!(p16, 2, p20, 2, lo3, hi3);
                 }
                 barrier4!(lo2, hi2, lo3, hi3);
                 {
-                    let p14 = ptr!(14);
                     let p18 = ptr!(18);
-                    let p15 = ptr!(15);
-                    let p19 = ptr!(19);
-                    accum_pair!(p14, 0, p18, 0, lo2, hi2);
-                    accum_pair!(p14, 3, p18, 3, lo3, hi3);
-                    accum_pair!(p15, 1, p19, 1, lo2, hi2);
-                }
-                barrier4!(lo2, hi2, lo3, hi3);
-                {
-                    let p20 = ptr!(20);
-                    let p21 = ptr!(21);
                     let p22 = ptr!(22);
+                    let p19 = ptr!(19);
                     let p23 = ptr!(23);
-                    accum_pair!(p20, 1, p21, 0, lo2, hi2);
-                    accum_pair!(p20, 2, p21, 3, lo3, hi3);
-                    accum_pair!(p22, 0, p23, 1, lo3, hi3);
+                    accum_pair!(p18, 0, p22, 0, lo2, hi2);
+                    accum_pair!(p18, 3, p22, 3, lo3, hi3);
+                    accum_pair!(p19, 1, p23, 1, lo2, hi2);
                 }
                 barrier4!(lo2, hi2, lo3, hi3);
                 {
-                    let p24 = ptr!(24);
-                    let p25 = ptr!(25);
-                    let p26 = ptr!(26);
-                    let p27 = ptr!(27);
-                    let w24_1 = _mm256_load_si256(p24.add(1));
+                    let p12 = ptr!(12);
+                    let p13 = ptr!(13);
+                    let p14 = ptr!(14);
+                    let p15 = ptr!(15);
+                    accum_pair!(p12, 1, p13, 0, lo2, hi2);
+                    accum_pair!(p12, 2, p13, 3, lo3, hi3);
+                    accum_pair!(p14, 0, p15, 1, lo3, hi3);
+                }
+                barrier4!(lo2, hi2, lo3, hi3);
+                {
+                    let p28 = ptr!(28);
+                    let p29 = ptr!(29);
+                    let p30 = ptr!(30);
+                    let p31 = ptr!(31);
+                    let w28_1 = _mm256_load_si256(p28.add(1));
                     accum_vecs!(
-                        _mm256_load_si256(p26.add(1)),
-                        _mm256_permute2x128_si256::<0x01>(w24_1, w24_1),
+                        _mm256_load_si256(p30.add(1)),
+                        _mm256_permute2x128_si256::<0x01>(w28_1, w28_1),
                         lo2,
                         hi2
                     );
-                    accum_pair!(p24, 0, p26, 2, lo3, hi3);
-                    let w25_1 = _mm256_load_si256(p25.add(1));
+                    accum_pair!(p28, 0, p30, 2, lo3, hi3);
+                    let w29_1 = _mm256_load_si256(p29.add(1));
                     accum_vecs!(
-                        _mm256_load_si256(p27),
-                        _mm256_permute2x128_si256::<0x01>(w25_1, w25_1),
+                        _mm256_load_si256(p31),
+                        _mm256_permute2x128_si256::<0x01>(w29_1, w29_1),
                         lo3,
                         hi3
                     );
-                    let p28 = ptr!(28);
-                    let p29 = ptr!(29);
-                    accum_pair!(p28, 1, p29, 0, lo3, hi3);
+                    let p24 = ptr!(24);
+                    let p25 = ptr!(25);
+                    accum_pair!(p24, 1, p25, 0, lo3, hi3);
                 }
                 barrier4!(lo2, hi2, lo3, hi3);
 
@@ -2376,39 +2402,39 @@ impl OrbitD4SmallTable {
                     let p5 = ptr!(5);
                     let p6 = ptr!(6);
                     let p7 = ptr!(7);
-                    let p12 = ptr!(12);
                     let p16 = ptr!(16);
+                    let p20 = ptr!(20);
                     accum_pair!(p4, 1, p5, 0, lo2, hi2);
                     accum_pair!(p6, 3, p7, 2, lo3, hi3);
-                    accum_pair!(p12, 1, p16, 1, lo2, hi2);
+                    accum_pair!(p16, 1, p20, 1, lo2, hi2);
                 }
                 barrier4!(lo2, hi2, lo3, hi3);
                 {
-                    let p13 = ptr!(13);
                     let p17 = ptr!(17);
-                    let p15 = ptr!(15);
+                    let p21 = ptr!(21);
                     let p19 = ptr!(19);
-                    accum_pair!(p13, 0, p17, 0, lo2, hi2);
-                    accum_pair!(p13, 3, p17, 3, lo3, hi3);
-                    accum_pair!(p15, 2, p19, 2, lo3, hi3);
+                    let p23 = ptr!(23);
+                    accum_pair!(p17, 0, p21, 0, lo2, hi2);
+                    accum_pair!(p17, 3, p21, 3, lo3, hi3);
+                    accum_pair!(p19, 2, p23, 2, lo3, hi3);
                 }
                 barrier4!(lo2, hi2, lo3, hi3);
                 {
-                    let p22 = ptr!(22);
-                    let p23 = ptr!(23);
-                    let p25 = ptr!(25);
-                    let p27 = ptr!(27);
-                    accum_pair!(p22, 3, p23, 2, lo2, hi2);
-                    accum_pair!(p25, 0, p27, 3, lo2, hi2);
+                    let p14 = ptr!(14);
+                    let p15 = ptr!(15);
+                    let p29 = ptr!(29);
+                    let p31 = ptr!(31);
+                    accum_pair!(p14, 3, p15, 2, lo2, hi2);
+                    accum_pair!(p29, 0, p31, 3, lo2, hi2);
                 }
                 {
-                    let p28 = ptr!(28);
-                    let p29 = ptr!(29);
-                    let p30 = ptr!(30);
-                    let p31 = ptr!(31);
-                    accum_pair!(p28, 2, p29, 3, lo2, hi2);
-                    accum_pair!(p30, 0, p31, 1, lo2, hi2);
-                    accum_pair!(p30, 3, p31, 2, lo3, hi3);
+                    let p24 = ptr!(24);
+                    let p25 = ptr!(25);
+                    let p26 = ptr!(26);
+                    let p27 = ptr!(27);
+                    accum_pair!(p24, 2, p25, 3, lo2, hi2);
+                    accum_pair!(p26, 0, p27, 1, lo2, hi2);
+                    accum_pair!(p26, 3, p27, 2, lo3, hi3);
                 }
 
                 pool_pair!(lo2, hi2, lo3, hi3)
@@ -2511,6 +2537,7 @@ impl OrbitD4SmallTable {
             let g1 = w_ptr.add(small_layout::G1_SLOT * 32);
             let g2 = w_ptr.add(small_layout::G2_SLOT * 32);
             let g3 = w_ptr.add(small_layout::G3_SLOT * 32);
+            let g4 = w_ptr.add(small_layout::G4_SLOT * 32);
 
             // Prime coldest upcoming 10-square blocks (G0 & G1).
             let p0 = ptr4!(g0, 0);
@@ -2526,7 +2553,7 @@ impl OrbitD4SmallTable {
             pf!(p4);
             pf!(p5);
 
-            // G0: 0..4, G1: 4..12, G2: 12..16, G3: 16..20
+            // G0: 0..4, G1: 4..12, G2: 12..16, G3: 16..20, G4: 20..24
             {
                 let p6 = ptr4!(g1, 6);
                 let p7 = ptr4!(g1, 7);
@@ -2571,9 +2598,9 @@ impl OrbitD4SmallTable {
                 accum_slot!(p5, 3, v6, v7);
 
                 let p12 = ptr4!(g2, 12);
-                let p16 = ptr4!(g3, 16);
+                let p13 = ptr4!(g2, 13);
                 pf!(p12);
-                pf!(p16);
+                pf!(p13);
                 accum_slot!(p6, 0, v4, v5);
                 accum_slot!(p6, 1, v2, v0);
                 accum_slot!(p6, 2, v1, v3);
@@ -2584,10 +2611,10 @@ impl OrbitD4SmallTable {
                 accum_slot!(p7, 2, v7, v6);
                 accum_slot!(p7, 3, v1, v3);
 
-                let p13 = ptr4!(g2, 13);
-                let p17 = ptr4!(g3, 17);
-                pf!(p13);
-                pf!(p17);
+                let p14 = ptr4!(g2, 14);
+                let p15 = ptr4!(g2, 15);
+                pf!(p14);
+                pf!(p15);
                 accum_slot!(p8, 0, v6, v7);
                 accum_slot!(p8, 1, v1, v3);
                 accum_slot!(p8, 2, v0, v2);
@@ -2598,10 +2625,10 @@ impl OrbitD4SmallTable {
                 accum_slot!(p9, 2, v4, v5);
                 accum_slot!(p9, 3, v0, v2);
 
-                let p14 = ptr4!(g2, 14);
-                let p18 = ptr4!(g3, 18);
-                pf!(p14);
-                pf!(p18);
+                let p16 = ptr4!(g3, 16);
+                let p20 = ptr4!(g4, 20);
+                pf!(p16);
+                pf!(p20);
                 accum_slot!(p10, 0, v3, v1);
                 accum_slot!(p10, 1, v7, v6);
                 accum_slot!(p10, 2, v5, v4);
@@ -2612,175 +2639,174 @@ impl OrbitD4SmallTable {
                 accum_slot!(p11, 2, v2, v0);
                 accum_slot!(p11, 3, v5, v4);
 
-                let p15 = ptr4!(g2, 15);
-                let p19 = ptr4!(g3, 19);
-                pf!(p15);
-                pf!(p19);
+                let p17 = ptr4!(g3, 17);
+                let p21 = ptr4!(g4, 21);
+                pf!(p17);
+                pf!(p21);
                 accum_slot!(p12, 0, v0, v2);
-                accum_slot!(p12, 1, v5, v4);
+                accum_slot!(p12, 1, v4, v5);
                 accum_slot!(p12, 2, v6, v7);
                 accum_slot!(p12, 3, v1, v3);
 
+                accum_slot!(p13, 0, v4, v5);
+                accum_slot!(p13, 1, v0, v2);
+                accum_slot!(p13, 2, v1, v3);
+                accum_slot!(p13, 3, v6, v7);
+
+                let p18 = ptr4!(g3, 18);
+                let p22 = ptr4!(g4, 22);
+                pf!(p18);
+                pf!(p22);
+                accum_slot!(p14, 0, v6, v7);
+                accum_slot!(p14, 1, v3, v1);
+                accum_slot!(p14, 2, v0, v2);
+                accum_slot!(p14, 3, v5, v4);
+
+                accum_slot!(p15, 0, v3, v1);
+                accum_slot!(p15, 1, v6, v7);
+                accum_slot!(p15, 2, v5, v4);
+                accum_slot!(p15, 3, v0, v2);
+
+                let p19 = ptr4!(g3, 19);
+                let p23 = ptr4!(g4, 23);
+                pf!(p19);
+                pf!(p23);
                 accum_slot!(p16, 0, v0, v2);
                 accum_slot!(p16, 1, v5, v4);
                 accum_slot!(p16, 2, v6, v7);
                 accum_slot!(p16, 3, v1, v3);
 
-                accum_slot!(p13, 0, v5, v4);
-                accum_slot!(p13, 1, v0, v2);
-                accum_slot!(p13, 2, v3, v1);
-                accum_slot!(p13, 3, v7, v6);
+                accum_slot!(p20, 0, v0, v2);
+                accum_slot!(p20, 1, v5, v4);
+                accum_slot!(p20, 2, v6, v7);
+                accum_slot!(p20, 3, v1, v3);
 
                 accum_slot!(p17, 0, v5, v4);
                 accum_slot!(p17, 1, v0, v2);
                 accum_slot!(p17, 2, v3, v1);
                 accum_slot!(p17, 3, v7, v6);
 
-                accum_slot!(p14, 0, v4, v5);
-                accum_slot!(p14, 1, v2, v0);
-                accum_slot!(p14, 2, v1, v3);
-                accum_slot!(p14, 3, v6, v7);
+                accum_slot!(p21, 0, v5, v4);
+                accum_slot!(p21, 1, v0, v2);
+                accum_slot!(p21, 2, v3, v1);
+                accum_slot!(p21, 3, v7, v6);
 
                 accum_slot!(p18, 0, v4, v5);
                 accum_slot!(p18, 1, v2, v0);
                 accum_slot!(p18, 2, v1, v3);
                 accum_slot!(p18, 3, v6, v7);
 
-                accum_slot!(p15, 0, v2, v0);
-                accum_slot!(p15, 1, v4, v5);
-                accum_slot!(p15, 2, v7, v6);
-                accum_slot!(p15, 3, v3, v1);
+                accum_slot!(p22, 0, v4, v5);
+                accum_slot!(p22, 1, v2, v0);
+                accum_slot!(p22, 2, v1, v3);
+                accum_slot!(p22, 3, v6, v7);
 
                 accum_slot!(p19, 0, v2, v0);
                 accum_slot!(p19, 1, v4, v5);
                 accum_slot!(p19, 2, v7, v6);
                 accum_slot!(p19, 3, v3, v1);
+
+                accum_slot!(p23, 0, v2, v0);
+                accum_slot!(p23, 1, v4, v5);
+                accum_slot!(p23, 2, v7, v6);
+                accum_slot!(p23, 3, v3, v1);
             }
 
-            // G4: 20..24
-            {
-                let g4 = w_ptr.add(small_layout::G4_SLOT * 32);
-                let p20 = ptr4!(g4, 20);
-                let p21 = ptr4!(g4, 21);
-                let p22 = ptr4!(g4, 22);
-                let p23 = ptr4!(g4, 23);
-
-                accum_slot!(p20, 0, v0, v2);
-                accum_slot!(p20, 1, v4, v5);
-                accum_slot!(p20, 2, v6, v7);
-                accum_slot!(p20, 3, v1, v3);
-
-                accum_slot!(p21, 0, v4, v5);
-                accum_slot!(p21, 1, v0, v2);
-                accum_slot!(p21, 2, v1, v3);
-                accum_slot!(p21, 3, v6, v7);
-
-                accum_slot!(p22, 0, v6, v7);
-                accum_slot!(p22, 1, v3, v1);
-                accum_slot!(p22, 2, v0, v2);
-                accum_slot!(p22, 3, v5, v4);
-
-                accum_slot!(p23, 0, v3, v1);
-                accum_slot!(p23, 1, v6, v7);
-                accum_slot!(p23, 2, v5, v4);
-                accum_slot!(p23, 3, v0, v2);
-            }
-
-            // G5: 24..26 (2 slots/val, each reused across two view pairs)
+            // G5: 24..28 (adjacent diagonals + edge A-squares)
             {
                 let g5 = w_ptr.add(small_layout::G5_SLOT * 32);
-                let p24 = ptr2!(g5, 24);
-                let p25 = ptr2!(g5, 25);
+                let p24 = ptr4!(g5, 24);
+                let p25 = ptr4!(g5, 25);
+                let p26 = ptr4!(g5, 26);
+                let p27 = ptr4!(g5, 27);
 
-                let w24_0_lo = vld1q_s8(p24);
-                let w24_0_hi = vld1q_s8(p24.add(16));
-                v0.0 = vaddw_s8(v0.0, vget_low_s8(w24_0_lo));
-                v0.1 = vaddw_high_s8(v0.1, w24_0_lo);
-                v2.0 = vaddw_s8(v2.0, vget_low_s8(w24_0_hi));
-                v2.1 = vaddw_high_s8(v2.1, w24_0_hi);
-                v6.0 = vaddw_s8(v6.0, vget_low_s8(w24_0_lo));
-                v6.1 = vaddw_high_s8(v6.1, w24_0_lo);
-                v7.0 = vaddw_s8(v7.0, vget_low_s8(w24_0_hi));
-                v7.1 = vaddw_high_s8(v7.1, w24_0_hi);
+                accum_slot!(p24, 0, v0, v2);
+                accum_slot!(p24, 1, v6, v7);
+                accum_slot!(p24, 2, v5, v4);
+                accum_slot!(p24, 3, v1, v3);
 
-                let w24_1_lo = vld1q_s8(p24.add(32));
-                let w24_1_hi = vld1q_s8(p24.add(48));
-                v1.0 = vaddw_s8(v1.0, vget_low_s8(w24_1_lo));
-                v1.1 = vaddw_high_s8(v1.1, w24_1_lo);
-                v3.0 = vaddw_s8(v3.0, vget_low_s8(w24_1_hi));
-                v3.1 = vaddw_high_s8(v3.1, w24_1_hi);
-                v5.0 = vaddw_s8(v5.0, vget_low_s8(w24_1_lo));
-                v5.1 = vaddw_high_s8(v5.1, w24_1_lo);
-                v4.0 = vaddw_s8(v4.0, vget_low_s8(w24_1_hi));
-                v4.1 = vaddw_high_s8(v4.1, w24_1_hi);
+                accum_slot!(p25, 0, v6, v7);
+                accum_slot!(p25, 1, v0, v2);
+                accum_slot!(p25, 2, v1, v3);
+                accum_slot!(p25, 3, v5, v4);
 
-                let w25_0_lo = vld1q_s8(p25);
-                let w25_0_hi = vld1q_s8(p25.add(16));
-                v3.0 = vaddw_s8(v3.0, vget_low_s8(w25_0_lo));
-                v3.1 = vaddw_high_s8(v3.1, w25_0_lo);
-                v1.0 = vaddw_s8(v1.0, vget_low_s8(w25_0_hi));
-                v1.1 = vaddw_high_s8(v1.1, w25_0_hi);
-                v5.0 = vaddw_s8(v5.0, vget_low_s8(w25_0_lo));
-                v5.1 = vaddw_high_s8(v5.1, w25_0_lo);
-                v4.0 = vaddw_s8(v4.0, vget_low_s8(w25_0_hi));
-                v4.1 = vaddw_high_s8(v4.1, w25_0_hi);
+                accum_slot!(p26, 0, v5, v4);
+                accum_slot!(p26, 1, v3, v1);
+                accum_slot!(p26, 2, v0, v2);
+                accum_slot!(p26, 3, v7, v6);
 
-                let w25_1_lo = vld1q_s8(p25.add(32));
-                let w25_1_hi = vld1q_s8(p25.add(48));
-                v0.0 = vaddw_s8(v0.0, vget_low_s8(w25_1_lo));
-                v0.1 = vaddw_high_s8(v0.1, w25_1_lo);
-                v2.0 = vaddw_s8(v2.0, vget_low_s8(w25_1_hi));
-                v2.1 = vaddw_high_s8(v2.1, w25_1_hi);
-                v7.0 = vaddw_s8(v7.0, vget_low_s8(w25_1_lo));
-                v7.1 = vaddw_high_s8(v7.1, w25_1_lo);
-                v6.0 = vaddw_s8(v6.0, vget_low_s8(w25_1_hi));
-                v6.1 = vaddw_high_s8(v6.1, w25_1_hi);
+                accum_slot!(p27, 0, v3, v1);
+                accum_slot!(p27, 1, v5, v4);
+                accum_slot!(p27, 2, v7, v6);
+                accum_slot!(p27, 3, v0, v2);
             }
 
-            // G6: 26..28
+            // G6: 28..30 (2 slots/val, each reused across two view pairs)
             {
                 let g6 = w_ptr.add(small_layout::G6_SLOT * 32);
-                let p26 = ptr4!(g6, 26);
-                let p27 = ptr4!(g6, 27);
+                let p28 = ptr2!(g6, 28);
+                let p29 = ptr2!(g6, 29);
 
-                accum_slot!(p26, 0, v0, v2);
-                accum_slot!(p26, 1, v4, v5);
-                accum_slot!(p26, 2, v6, v7);
-                accum_slot!(p26, 3, v1, v3);
+                let w28_0_lo = vld1q_s8(p28);
+                let w28_0_hi = vld1q_s8(p28.add(16));
+                v0.0 = vaddw_s8(v0.0, vget_low_s8(w28_0_lo));
+                v0.1 = vaddw_high_s8(v0.1, w28_0_lo);
+                v2.0 = vaddw_s8(v2.0, vget_low_s8(w28_0_hi));
+                v2.1 = vaddw_high_s8(v2.1, w28_0_hi);
+                v6.0 = vaddw_s8(v6.0, vget_low_s8(w28_0_lo));
+                v6.1 = vaddw_high_s8(v6.1, w28_0_lo);
+                v7.0 = vaddw_s8(v7.0, vget_low_s8(w28_0_hi));
+                v7.1 = vaddw_high_s8(v7.1, w28_0_hi);
 
-                accum_slot!(p27, 0, v6, v7);
-                accum_slot!(p27, 1, v3, v1);
-                accum_slot!(p27, 2, v0, v2);
-                accum_slot!(p27, 3, v5, v4);
+                let w28_1_lo = vld1q_s8(p28.add(32));
+                let w28_1_hi = vld1q_s8(p28.add(48));
+                v1.0 = vaddw_s8(v1.0, vget_low_s8(w28_1_lo));
+                v1.1 = vaddw_high_s8(v1.1, w28_1_lo);
+                v3.0 = vaddw_s8(v3.0, vget_low_s8(w28_1_hi));
+                v3.1 = vaddw_high_s8(v3.1, w28_1_hi);
+                v5.0 = vaddw_s8(v5.0, vget_low_s8(w28_1_lo));
+                v5.1 = vaddw_high_s8(v5.1, w28_1_lo);
+                v4.0 = vaddw_s8(v4.0, vget_low_s8(w28_1_hi));
+                v4.1 = vaddw_high_s8(v4.1, w28_1_hi);
+
+                let w29_0_lo = vld1q_s8(p29);
+                let w29_0_hi = vld1q_s8(p29.add(16));
+                v3.0 = vaddw_s8(v3.0, vget_low_s8(w29_0_lo));
+                v3.1 = vaddw_high_s8(v3.1, w29_0_lo);
+                v1.0 = vaddw_s8(v1.0, vget_low_s8(w29_0_hi));
+                v1.1 = vaddw_high_s8(v1.1, w29_0_hi);
+                v5.0 = vaddw_s8(v5.0, vget_low_s8(w29_0_lo));
+                v5.1 = vaddw_high_s8(v5.1, w29_0_lo);
+                v4.0 = vaddw_s8(v4.0, vget_low_s8(w29_0_hi));
+                v4.1 = vaddw_high_s8(v4.1, w29_0_hi);
+
+                let w29_1_lo = vld1q_s8(p29.add(32));
+                let w29_1_hi = vld1q_s8(p29.add(48));
+                v0.0 = vaddw_s8(v0.0, vget_low_s8(w29_1_lo));
+                v0.1 = vaddw_high_s8(v0.1, w29_1_lo);
+                v2.0 = vaddw_s8(v2.0, vget_low_s8(w29_1_hi));
+                v2.1 = vaddw_high_s8(v2.1, w29_1_hi);
+                v7.0 = vaddw_s8(v7.0, vget_low_s8(w29_1_lo));
+                v7.1 = vaddw_high_s8(v7.1, w29_1_lo);
+                v6.0 = vaddw_s8(v6.0, vget_low_s8(w29_1_hi));
+                v6.1 = vaddw_high_s8(v6.1, w29_1_hi);
             }
 
-            // G7: 28..32
+            // G7: 30..32 (center 2x4)
             {
                 let g7 = w_ptr.add(small_layout::G7_SLOT * 32);
-                let p28 = ptr4!(g7, 28);
-                let p29 = ptr4!(g7, 29);
                 let p30 = ptr4!(g7, 30);
                 let p31 = ptr4!(g7, 31);
 
-                accum_slot!(p28, 0, v0, v2);
-                accum_slot!(p28, 1, v6, v7);
-                accum_slot!(p28, 2, v5, v4);
-                accum_slot!(p28, 3, v1, v3);
+                accum_slot!(p30, 0, v0, v2);
+                accum_slot!(p30, 1, v4, v5);
+                accum_slot!(p30, 2, v6, v7);
+                accum_slot!(p30, 3, v1, v3);
 
-                accum_slot!(p29, 0, v6, v7);
-                accum_slot!(p29, 1, v0, v2);
-                accum_slot!(p29, 2, v1, v3);
-                accum_slot!(p29, 3, v5, v4);
-
-                accum_slot!(p30, 0, v5, v4);
-                accum_slot!(p30, 1, v3, v1);
-                accum_slot!(p30, 2, v0, v2);
-                accum_slot!(p30, 3, v7, v6);
-
-                accum_slot!(p31, 0, v3, v1);
-                accum_slot!(p31, 1, v5, v4);
-                accum_slot!(p31, 2, v7, v6);
-                accum_slot!(p31, 3, v0, v2);
+                accum_slot!(p31, 0, v6, v7);
+                accum_slot!(p31, 1, v3, v1);
+                accum_slot!(p31, 2, v0, v2);
+                accum_slot!(p31, 3, v5, v4);
             }
 
             // Keep the four pairwise `ursra` sums independent so LLVM does not

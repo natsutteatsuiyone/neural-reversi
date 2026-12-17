@@ -647,15 +647,15 @@ const fn generate_eval_x2f() -> [CoordinateToFeature; BOARD_SQUARES] {
 ///
 /// Example: A1 sits at `squares[0]` of four 10-square patterns (0: row 1 + X,
 /// 2: column A + X, 4: top-left edge 2x5, 8: left-top edge 2x5) with place
-/// value `3^9 = 19683`, pattern 12 (corner A1 3x3) with `3^8 = 6561`, and
-/// pattern 24 (diagonal A1-H8) with `3^7 = 2187`:
+/// value `3^9 = 19683`, pattern 16 (corner A1 3x3) with `3^8 = 6561`, and
+/// pattern 28 (diagonal A1-H8) with `3^7 = 2187`:
 ///
 /// ```text
 /// EVAL_FEATURE[A1] = [
 ///     19683, 0, 19683, 0, 19683, 0, 0, 0,
-///     19683, 0, 0, 0, 6561, 0, 0, 0,
-///     0, 0, 0, 0, 0, 0, 0, 0,
-///     2187, 0, 0, 0, 0, 0, 0, 0,
+///     19683, 0, 0, 0, 0, 0, 0, 0,
+///     6561, 0, 0, 0, 0, 0, 0, 0,
+///     0, 0, 0, 0, 2187, 0, 0, 0,
 /// ];
 /// ```
 #[allow(dead_code)]
@@ -701,7 +701,7 @@ static EVAL_FEATURE_U16_SUM: EvalFeatureU16SumTable = {
 /// ```text
 /// EVAL_X2F[A1] = CoordinateToFeature {
 ///     n_features: 6,
-///     features: [[0, 19683], [2, 19683], [4, 19683], [8, 19683], [12, 6561], [24, 2187], [0, 0]],
+///     features: [[0, 19683], [2, 19683], [4, 19683], [8, 19683], [16, 6561], [28, 2187], [0, 0]],
 /// };
 /// ```
 static EVAL_X2F: [CoordinateToFeature; BOARD_SQUARES] = generate_eval_x2f();
@@ -1227,11 +1227,10 @@ mod tests {
         let mut max_feature = PatternFeature::new();
         let zero_feature = PatternFeature::new();
         let mut start = 0;
-        for (i, squares) in [10; 12]
+        for (i, squares) in [10; 16]
             .into_iter()
-            .chain([9; 8])
-            .chain([8; 8])
-            .chain([7; 4])
+            .chain([9; 12])
+            .chain([8; 4])
             .enumerate()
         {
             let size = 3usize.pow(squares);
@@ -1242,7 +1241,7 @@ mod tests {
             start += size;
         }
         assert_eq!(start, INPUT_FEATURE_DIMS);
-        assert_eq!(start, 927_288);
+        assert_eq!(start, 1_207_224);
     }
 
     #[derive(Clone, Copy)]

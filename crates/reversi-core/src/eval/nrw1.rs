@@ -340,23 +340,23 @@ fn apply_symmetry_to_square(square: u8, sym: usize) -> u8 {
 }
 
 pub(crate) const POW3_10: usize = 3usize.pow(10);
-pub(crate) const TRANSPOSE_3X3_LEN: usize = 3usize.pow(9);
+pub(crate) const POW3_9: usize = 3usize.pow(9);
 pub(crate) const POW3_8: usize = 3usize.pow(8);
-pub(crate) const REV_7_LEN: usize = 3usize.pow(7);
 
 pub(crate) const REV10_PAIRS: usize = (POW3_10 + 3usize.pow(5)) / 2;
-pub(crate) const TR9_PAIRS: usize = (TRANSPOSE_3X3_LEN + 3usize.pow(6)) / 2;
-pub(crate) const FLIP_H8_PAIRS: usize = (POW3_8 + 3usize.pow(4)) / 2;
+pub(crate) const FLIP_H10_PAIRS: usize = (POW3_10 + 3usize.pow(5)) / 2;
+pub(crate) const TR9_PAIRS: usize = (POW3_9 + 3usize.pow(6)) / 2;
+pub(crate) const REV9_ADJ_PAIRS: usize = (POW3_9 + 3usize.pow(5)) / 2;
 pub(crate) const REV8_PAIRS: usize = (POW3_8 + 3usize.pow(4)) / 2;
 pub(crate) const KLEIN8_ORBITS: usize = (POW3_8 + 3 * 3usize.pow(4)) / 4;
-pub(crate) const REV7_PAIRS: usize = (REV_7_LEN + 3usize.pow(4)) / 2;
 
 const REV_10_EDGE2X_POS: [usize; 10] = [7, 6, 5, 4, 3, 2, 1, 0, 9, 8];
+const FLIP_H_10_INNER_POS: [usize; 10] = [3, 2, 1, 0, 7, 6, 5, 4, 9, 8];
 const TRANSPOSE_3X3_POS: [usize; 9] = [0, 3, 6, 1, 4, 7, 2, 5, 8];
+const REV_9_ADJ_DIAG_POS: [usize; 9] = [6, 5, 4, 3, 2, 1, 0, 8, 7];
 const REV_8_POS: [usize; 8] = [7, 6, 5, 4, 3, 2, 1, 0];
 const FLIP_H_2X4_POS: [usize; 8] = [3, 2, 1, 0, 7, 6, 5, 4];
 const FLIP_V_2X4_POS: [usize; 8] = [4, 5, 6, 7, 0, 1, 2, 3];
-const REV_7_POS: [usize; 7] = [6, 5, 4, 3, 2, 1, 0];
 
 #[cfg(test)]
 fn pattern_masks() -> [u64; crate::eval::pattern_feature::NUM_PATTERN_FEATURES] {
@@ -423,36 +423,40 @@ fn fill_digit_remap_table(dst: &mut [u32], src_pos: &[usize]) {
 /// Raw base-3 digit remap tables used at weight-load time to build orbit-grouped tables.
 pub(crate) struct D4DigitRemaps {
     pub(crate) rev_10_edge2x: Vec<u32>,
+    pub(crate) flip_h_10_inner: Vec<u32>,
     pub(crate) transpose_3x3: Vec<u32>,
+    pub(crate) rev_9_adj_diag: Vec<u32>,
     pub(crate) rev_8: Vec<u32>,
     pub(crate) flip_h_2x4: Vec<u32>,
     pub(crate) flip_v_2x4: Vec<u32>,
-    pub(crate) rev_7: Vec<u32>,
 }
 
 impl D4DigitRemaps {
     pub(crate) fn build() -> Self {
         let mut rev_10_edge2x = vec![0u32; POW3_10];
-        let mut transpose_3x3 = vec![0u32; TRANSPOSE_3X3_LEN];
+        let mut flip_h_10_inner = vec![0u32; POW3_10];
+        let mut transpose_3x3 = vec![0u32; POW3_9];
+        let mut rev_9_adj_diag = vec![0u32; POW3_9];
         let mut rev_8 = vec![0u32; POW3_8];
         let mut flip_h_2x4 = vec![0u32; POW3_8];
         let mut flip_v_2x4 = vec![0u32; POW3_8];
-        let mut rev_7 = vec![0u32; REV_7_LEN];
 
         fill_digit_remap_table(&mut rev_10_edge2x, &REV_10_EDGE2X_POS);
+        fill_digit_remap_table(&mut flip_h_10_inner, &FLIP_H_10_INNER_POS);
         fill_digit_remap_table(&mut transpose_3x3, &TRANSPOSE_3X3_POS);
+        fill_digit_remap_table(&mut rev_9_adj_diag, &REV_9_ADJ_DIAG_POS);
         fill_digit_remap_table(&mut rev_8, &REV_8_POS);
         fill_digit_remap_table(&mut flip_h_2x4, &FLIP_H_2X4_POS);
         fill_digit_remap_table(&mut flip_v_2x4, &FLIP_V_2X4_POS);
-        fill_digit_remap_table(&mut rev_7, &REV_7_POS);
 
         Self {
             rev_10_edge2x,
+            flip_h_10_inner,
             transpose_3x3,
+            rev_9_adj_diag,
             rev_8,
             flip_h_2x4,
             flip_v_2x4,
-            rev_7,
         }
     }
 }
@@ -496,7 +500,7 @@ fn build_klein4_canon(flip_h: &[u32], flip_v: &[u32], rev: &[u32], dst: &mut [u1
     orbit_id as usize
 }
 
-/// Compact L2-resident (~196 KB) canonical orbit-index tables for the D4-grouped main input table.
+/// Compact L2-resident (~340 KB) canonical orbit-index tables for the D4-grouped main input table.
 ///
 /// Each entry packs `(orbit_id << k) | orientation` into a single `u16` so that:
 /// - Involution groups (`k = 1`): `entry` addresses the `same` half and `entry ^ 1` addresses
@@ -509,11 +513,11 @@ fn build_klein4_canon(flip_h: &[u32], flip_v: &[u32], rev: &[u32], dst: &mut [u1
 #[repr(C, align(64))]
 pub(crate) struct D4OrbitCanon {
     rev_10_edge2x: [u16; POW3_10],
-    transpose_3x3: [u16; TRANSPOSE_3X3_LEN],
-    flip_h_2x4: [u16; POW3_8],
+    flip_h_10_inner: [u16; POW3_10],
+    transpose_3x3: [u16; POW3_9],
+    rev_9_adj_diag: [u16; POW3_9],
     rev_8: [u16; POW3_8],
     klein_2x4: [u16; POW3_8],
-    rev_7: [u16; REV_7_LEN],
 }
 
 impl D4OrbitCanon {
@@ -527,12 +531,16 @@ impl D4OrbitCanon {
             REV10_PAIRS
         );
         assert_eq!(
+            build_involution_canon(&remaps.flip_h_10_inner, &mut canon.flip_h_10_inner),
+            FLIP_H10_PAIRS
+        );
+        assert_eq!(
             build_involution_canon(&remaps.transpose_3x3, &mut canon.transpose_3x3),
             TR9_PAIRS
         );
         assert_eq!(
-            build_involution_canon(&remaps.flip_h_2x4, &mut canon.flip_h_2x4),
-            FLIP_H8_PAIRS
+            build_involution_canon(&remaps.rev_9_adj_diag, &mut canon.rev_9_adj_diag),
+            REV9_ADJ_PAIRS
         );
         assert_eq!(
             build_involution_canon(&remaps.rev_8, &mut canon.rev_8),
@@ -547,10 +555,6 @@ impl D4OrbitCanon {
             ),
             KLEIN8_ORBITS
         );
-        assert_eq!(
-            build_involution_canon(&remaps.rev_7, &mut canon.rev_7),
-            REV7_PAIRS
-        );
 
         canon
     }
@@ -561,13 +565,18 @@ impl D4OrbitCanon {
     }
 
     #[inline]
-    pub(super) fn transpose_3x3(&self) -> &[u16; TRANSPOSE_3X3_LEN] {
+    pub(super) fn flip_h_10_inner(&self) -> &[u16; POW3_10] {
+        &self.flip_h_10_inner
+    }
+
+    #[inline]
+    pub(super) fn transpose_3x3(&self) -> &[u16; POW3_9] {
         &self.transpose_3x3
     }
 
     #[inline]
-    pub(super) fn flip_h_2x4(&self) -> &[u16; POW3_8] {
-        &self.flip_h_2x4
+    pub(super) fn rev_9_adj_diag(&self) -> &[u16; POW3_9] {
+        &self.rev_9_adj_diag
     }
 
     #[inline]
@@ -579,14 +588,9 @@ impl D4OrbitCanon {
     pub(super) fn klein_2x4(&self) -> &[u16; POW3_8] {
         &self.klein_2x4
     }
-
-    #[inline]
-    pub(super) fn rev_7(&self) -> &[u16; REV_7_LEN] {
-        &self.rev_7
-    }
 }
 
-/// Returns the cached compact L2-resident D4 canonical orbit table (~196 KB).
+/// Returns the cached compact L2-resident D4 canonical orbit table (~340 KB).
 pub(crate) fn d4_orbit_canon() -> &'static D4OrbitCanon {
     static CANON: OnceLock<Box<D4OrbitCanon>> = OnceLock::new();
     CANON.get_or_init(D4OrbitCanon::build)
@@ -914,17 +918,21 @@ mod tests {
                 REV10_PAIRS,
             ),
             (
+                &canon.flip_h_10_inner()[..],
+                &remaps.flip_h_10_inner[..],
+                FLIP_H10_PAIRS,
+            ),
+            (
                 &canon.transpose_3x3()[..],
                 &remaps.transpose_3x3[..],
                 TR9_PAIRS,
             ),
             (
-                &canon.flip_h_2x4()[..],
-                &remaps.flip_h_2x4[..],
-                FLIP_H8_PAIRS,
+                &canon.rev_9_adj_diag()[..],
+                &remaps.rev_9_adj_diag[..],
+                REV9_ADJ_PAIRS,
             ),
             (&canon.rev_8()[..], &remaps.rev_8[..], REV8_PAIRS),
-            (&canon.rev_7()[..], &remaps.rev_7[..], REV7_PAIRS),
         ] {
             for (val, &entry) in table.iter().enumerate() {
                 let alt = remap[val] as usize;
