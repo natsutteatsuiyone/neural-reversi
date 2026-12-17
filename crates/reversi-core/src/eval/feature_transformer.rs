@@ -711,19 +711,37 @@ impl CompactD4PairTable {
             let (mut lo6, mut hi6) = (b_lo, b_hi);
             let (mut lo7, mut hi7) = (b_lo, b_hi);
 
-            for pair in 0..16 {
-                let b0 = *base_off.get_unchecked(pair * 2);
-                let b1 = *base_off.get_unchecked(pair * 2 + 1);
-                let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2);
-                let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked(pair * 2 + 1);
-                accum_view!(b0, b1, s0, s1, 0, lo0, hi0);
-                accum_view!(b0, b1, s0, s1, 1, lo1, hi1);
-                accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
-                accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
-                accum_view!(b0, b1, s0, s1, 4, lo4, hi4);
-                accum_view!(b0, b1, s0, s1, 5, lo5, hi5);
-                accum_view!(b0, b1, s0, s1, 6, lo6, hi6);
-                accum_view!(b0, b1, s0, s1, 7, lo7, hi7);
+            macro_rules! accum_pair {
+                ($pair:expr) => {{
+                    let b0 = *base_off.get_unchecked($pair * 2);
+                    let b1 = *base_off.get_unchecked($pair * 2 + 1);
+                    let s0 = pair_layout::VIEW_SLOT_BYTES.get_unchecked($pair * 2);
+                    let s1 = pair_layout::VIEW_SLOT_BYTES.get_unchecked($pair * 2 + 1);
+                    accum_view!(b0, b1, s0, s1, 0, lo0, hi0);
+                    accum_view!(b0, b1, s0, s1, 1, lo1, hi1);
+                    accum_view!(b0, b1, s0, s1, 2, lo2, hi2);
+                    accum_view!(b0, b1, s0, s1, 3, lo3, hi3);
+                    accum_view!(b0, b1, s0, s1, 4, lo4, hi4);
+                    accum_view!(b0, b1, s0, s1, 5, lo5, hi5);
+                    accum_view!(b0, b1, s0, s1, 6, lo6, hi6);
+                    accum_view!(b0, b1, s0, s1, 7, lo7, hi7);
+                }};
+            }
+
+            // Consume the hot 8-square blocks (G6..G7) first so the upfront G0..G2 prefetches
+            // have time to arrive, then roll prefetches for the 9-square blocks (G3..G5).
+            for pair in 14..16 {
+                accum_pair!(pair);
+            }
+            for pair in 0..6 {
+                let nb0 = *base_off.get_unchecked((pair + 8) * 2);
+                let nb1 = *base_off.get_unchecked((pair + 8) * 2 + 1);
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(nb0 as usize));
+                _mm_prefetch::<_MM_HINT_T0>(w_ptr.add(nb1 as usize));
+                accum_pair!(pair);
+            }
+            for pair in 6..14 {
+                accum_pair!(pair);
             }
 
             let sum_lo0 = _mm512_add_epi16(
@@ -1758,12 +1776,42 @@ impl OrbitD4SmallTable {
                 }};
             }
 
-            // Prime coldest upcoming 10-square blocks (G0 & G1).
+            // Prime coldest upcoming 10-square blocks (G0) and hide their latency behind the
+            // hot 8-square blocks (G6 & G7).
+            pf!(ptr4!(small_layout::G0_SLOT, 0));
+            pf!(ptr4!(small_layout::G0_SLOT, 1));
             pf!(ptr4!(small_layout::G0_SLOT, 2));
             pf!(ptr4!(small_layout::G0_SLOT, 3));
-            pf!(ptr4!(small_layout::G1_SLOT, 4));
-            pf!(ptr4!(small_layout::G1_SLOT, 5));
 
+            {
+                let p28 = ptr2!(small_layout::G6_SLOT, 28);
+                let p29 = ptr2!(small_layout::G6_SLOT, 29);
+                let p30 = ptr4!(small_layout::G7_SLOT, 30);
+                let p31 = ptr4!(small_layout::G7_SLOT, 31);
+                pf!(ptr4!(small_layout::G1_SLOT, 4));
+                pf!(ptr4!(small_layout::G1_SLOT, 5));
+                let w28_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28));
+                let w28_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28.add(1)));
+                v0_n = _mm512_add_epi16(v0_n, w28_0);
+                v3_n = _mm512_add_epi16(v3_n, w28_0);
+                v1_n = _mm512_add_epi16(v1_n, w28_1);
+                v2_s = _mm512_add_epi16(v2_s, w28_1);
+                let w29_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29));
+                let w29_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29.add(1)));
+                v1_s = _mm512_add_epi16(v1_s, w29_0);
+                v2_s = _mm512_add_epi16(v2_s, w29_0);
+                v0_n = _mm512_add_epi16(v0_n, w29_1);
+                v3_s = _mm512_add_epi16(v3_s, w29_1);
+                accum!(p30, 0, v0_n);
+                accum!(p30, 1, v2_n);
+                accum!(p30, 2, v3_n);
+                accum!(p30, 3, v1_n);
+                accum!(p31, 0, v3_n);
+                accum!(p31, 1, v1_s);
+                accum!(p31, 2, v0_n);
+                accum!(p31, 3, v2_s);
+            }
+            sched_barrier!();
             {
                 let p0 = ptr4!(small_layout::G0_SLOT, 0);
                 let p1 = ptr4!(small_layout::G0_SLOT, 1);
@@ -1960,32 +2008,6 @@ impl OrbitD4SmallTable {
                 accum!(p27, 1, v2_s);
                 accum!(p27, 2, v3_s);
                 accum!(p27, 3, v0_n);
-            }
-            {
-                let p28 = ptr2!(small_layout::G6_SLOT, 28);
-                let p29 = ptr2!(small_layout::G6_SLOT, 29);
-                let p30 = ptr4!(small_layout::G7_SLOT, 30);
-                let p31 = ptr4!(small_layout::G7_SLOT, 31);
-                let w28_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28));
-                let w28_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p28.add(1)));
-                v0_n = _mm512_add_epi16(v0_n, w28_0);
-                v3_n = _mm512_add_epi16(v3_n, w28_0);
-                v1_n = _mm512_add_epi16(v1_n, w28_1);
-                v2_s = _mm512_add_epi16(v2_s, w28_1);
-                let w29_0 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29));
-                let w29_1 = _mm512_cvtepi8_epi16(_mm256_load_si256(p29.add(1)));
-                v1_s = _mm512_add_epi16(v1_s, w29_0);
-                v2_s = _mm512_add_epi16(v2_s, w29_0);
-                v0_n = _mm512_add_epi16(v0_n, w29_1);
-                v3_s = _mm512_add_epi16(v3_s, w29_1);
-                accum!(p30, 0, v0_n);
-                accum!(p30, 1, v2_n);
-                accum!(p30, 2, v3_n);
-                accum!(p30, 3, v1_n);
-                accum!(p31, 0, v3_n);
-                accum!(p31, 1, v1_s);
-                accum!(p31, 2, v0_n);
-                accum!(p31, 3, v2_s);
             }
 
             let v0 = _mm512_add_epi16(v0_n, _mm512_shuffle_i64x2::<0x4E>(v0_s, v0_s));
