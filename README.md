@@ -9,7 +9,7 @@ This is an experimental project to develop a highly accurate neural network eval
 
 ## Features
 
-- Neural network-based position evaluation
+- Neural network-based position evaluation (D4-GPPN)
 - High-performance multi-threaded search
 - Supports CLI and a native desktop GUI (NSH)
 
@@ -98,6 +98,8 @@ allows `madvise` requests.
 ## Neural Network
 
 ### Architecture
+
+Neural Reversi evaluates positions using a D₄ Group-Pooled Pattern Network. The network extracts pattern features using shared weights across all eight symmetries of the dihedral group D₄. It then applies SCReLU and averages the resulting feature vectors to obtain a D₄-invariant representation.
 
 ![Neural network architecture](docs/7.0.0/nn_architecture_7.0.0.svg)
 
