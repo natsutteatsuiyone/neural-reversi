@@ -60,8 +60,8 @@ const STABILITY_SCALE: [f64; 5] = [1.0, 1.0, 0.90, 0.85, 0.80];
 
 /// Midgame-speed nodes the endgame solve needs to finish Level2
 /// (`ENDGAME_TRACKING_MIN_SELECTIVITY`) at the base empty count.
-const ENDGAME_ENTER_WORK: f64 = 1.35e9;
-const ENDGAME_ENTER_WORK_GROWTH: f64 = 1.79;
+const ENDGAME_ENTER_WORK: f64 = 2.00e9;
+const ENDGAME_ENTER_WORK_GROWTH: f64 = 1.92;
 const ENDGAME_ENTER_WORK_BASE_EMPTIES: i32 = 38;
 
 // Time allocation percentages (0-100)
