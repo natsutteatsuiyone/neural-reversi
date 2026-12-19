@@ -1,5 +1,6 @@
 //! Move evaluation and ordering.
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::constants::INITIAL_EMPTY_COUNT;
 use crate::flip;
@@ -105,6 +106,7 @@ impl MoveList {
         cut_node: bool,
     ) {
         const SKIP_MARGIN: Score = Score::from_disc_diff(DiscScore::new(10));
+        const SHALLOW_CUT_MARGIN: Score = Score::from_disc_diff(DiscScore::new(6));
         const MOBILITY_SCALE_SEARCH_SELECTIVE: i32 = Score::SCALE * 10 / 8;
         const MOBILITY_SCALE_SEARCH_EXACT: i32 = Score::SCALE * 20 / 8;
         const MOBILITY_SCALE_SEARCH_EXACT_STATIC: i32 = Score::SCALE * 25 / 8;
@@ -114,7 +116,6 @@ impl MoveList {
         let sort_depth: i32 = if SS::IS_ENDGAME {
             match depth {
                 0..=19 => 0,
-                29.. if !ctx.selectivity.is_enabled() => 2,
                 _ => 1,
             }
         } else {
@@ -171,6 +172,11 @@ impl MoveList {
         let use_cached_child_eval = sort_depth == 0 && ctx.eval_mode.uses_main_network(child_ply);
         let use_small_child_eval =
             sort_depth == 0 && !use_cached_child_eval && child_ply < INITIAL_EMPTY_COUNT;
+        let opp_beta = if SS::IS_ENDGAME && !NT::PV_NODE {
+            Score::from_raw(((-alpha.value()) + SHALLOW_CUT_MARGIN.value()).min(Score::INF.value()))
+        } else {
+            Score::INF
+        };
 
         // Wipeout moves are filtered out by callers via `wipeout_move()` before
         // reaching this loop, so `mv.flipped == board.opponent()` cannot occur here.
@@ -185,7 +191,7 @@ impl MoveList {
                     (-ctx.evaluate_child_main_prefetched(&next, mv.sq, mv.flipped)).value()
                 } else {
                     ctx.update(mv.sq, mv.flipped);
-                    let score = shallow_search_score(ctx, &next, sort_depth).value();
+                    let score = shallow_search_score(ctx, &next, sort_depth, opp_beta).value();
                     ctx.undo();
                     score
                 };
@@ -238,35 +244,55 @@ impl MoveList {
 
 /// Evaluates a position using a shallow search at the specified depth.
 #[inline(always)]
-fn shallow_search_score(ctx: &mut SearchContext, next: &Board, sort_depth: i32) -> Score {
+fn shallow_search_score(
+    ctx: &mut SearchContext,
+    next: &Board,
+    sort_depth: i32,
+    opp_beta: Score,
+) -> Score {
     match sort_depth {
         0 => -midgame::evaluate(ctx, next),
         1 => {
             let leaf_ply = ctx.ply() + 1;
             if leaf_ply < INITIAL_EMPTY_COUNT && !ctx.eval_mode.uses_main_network(leaf_ply) {
-                -evaluate_depth1_small(ctx, next)
+                -evaluate_depth1_small_bounded(ctx, next, opp_beta)
             } else {
-                -midgame::evaluate_depth1(ctx, next, -Score::INF, Score::INF)
+                -midgame::evaluate_depth1(ctx, next, -Score::INF, opp_beta)
             }
         }
-        2 => -midgame::evaluate_depth2(ctx, next, -Score::INF, Score::INF),
+        2 => -midgame::evaluate_depth2(ctx, next, -Score::INF, opp_beta),
         _ => unreachable!(),
     }
 }
 
+/// 3-tier move-order partition for bounded depth-1 small-network ordering:
+/// corners first, then non-C/X squares, then C/X squares last.
+const DEPTH1_SMALL_TIERS: [Bitboard; 3] = [
+    Bitboard::new(0x8100_0000_0000_0081),
+    Bitboard::new(0x3c3c_ffff_ffff_3c3c),
+    Bitboard::new(0x42c3_0000_0000_c342),
+];
+
 /// Full-window depth-1 evaluation for small-network endgame move ordering.
-///
-/// Because move ordering uses an infinite window (no beta cutoffs), all legal
-/// moves must be scored regardless of order, so a single pass over `moves`
-/// avoids the 10-mask tier loop and mutating `PatternFeatures`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> Score {
+    evaluate_depth1_small_bounded(ctx, board, Score::INF)
+}
+
+/// Depth-1 evaluation for small-network endgame move ordering with an optional
+/// upper cutoff `beta`.
+///
+/// When `beta == Score::INF`, all legal moves must be scored regardless of
+/// order, so a single pass over `moves` avoids the tier masks.
+#[inline]
+fn evaluate_depth1_small_bounded(ctx: &mut SearchContext, board: &Board, beta: Score) -> Score {
     let moves = board.legal_moves();
     if moves.is_empty() {
         let next = board.switch_players();
         if next.has_legal_moves() {
             ctx.update_pass();
-            let score = -evaluate_depth1_small(ctx, &next);
+            let score = -evaluate_depth1_small_bounded(ctx, &next, Score::INF);
             ctx.undo_pass();
             return score;
         }
@@ -276,13 +302,29 @@ pub(crate) fn evaluate_depth1_small(ctx: &mut SearchContext, board: &Board) -> S
     let mut best_score = -Score::INF;
     let player = board.player();
     let opponent = board.opponent();
-    for sq in moves.iter() {
-        let flipped = flip::flip(sq, player, opponent);
-        if flipped == opponent {
-            return Score::MAX;
+    if beta < Score::INF {
+        for &mask in &DEPTH1_SMALL_TIERS {
+            for sq in (moves & mask).iter() {
+                let flipped = flip::flip(sq, player, opponent);
+                if flipped == opponent {
+                    return Score::MAX;
+                }
+                let score = -ctx.evaluate_child_small(sq, flipped);
+                if score >= beta {
+                    return score;
+                }
+                best_score = best_score.max(score);
+            }
         }
-        let score = -ctx.evaluate_child_small(sq, flipped);
-        best_score = best_score.max(score);
+    } else {
+        for sq in moves.iter() {
+            let flipped = flip::flip(sq, player, opponent);
+            if flipped == opponent {
+                return Score::MAX;
+            }
+            let score = -ctx.evaluate_child_small(sq, flipped);
+            best_score = best_score.max(score);
+        }
     }
     best_score
 }
