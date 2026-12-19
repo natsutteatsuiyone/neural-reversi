@@ -9,6 +9,9 @@ mod midgame;
 
 #[cfg(feature = "probcut-trace")]
 pub use endgame::trace;
+pub(crate) use endgame::{
+    ENDGAME_COMPLEXITY, EndgameComplexity, endgame_fast_screen, endgame_probcut_window_with_risk,
+};
 pub use endgame::{
     ENDGAME_LEVELS, ENDGAME_PROBCUT_SMALL_WEIGHTS, ENDGAME_PROBCUT_WEIGHTS, EndgameNodeFeatures,
     EndgameWindow, SCREEN_RATES, VERIFY_DEPTH, VERIFY_FIT_T_MAX, VOLATILITY, VerifyModel,

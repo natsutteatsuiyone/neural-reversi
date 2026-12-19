@@ -100,6 +100,167 @@ impl NetworkSmall {
         }
     }
 
+    /// Evaluates the position and computes an auxiliary `i16` dot-product risk
+    /// score from the same 16 pooled hidden activations (with no extra table lookups).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ply` is outside the endgame range `[30, 50)`.
+    #[inline(always)]
+    pub fn evaluate_with_complexity(
+        &self,
+        pattern_feature: &PatternFeature,
+        ply: usize,
+        complexity_weights: &Align64<[i16; SHARED_OUTPUT_DIMS]>,
+        complexity_bias: i32,
+    ) -> (Score, i32) {
+        debug_assert!(ply >= ENDGAME_START_PLY);
+        debug_assert!(ply < ENDGAME_END_PLY);
+
+        cfg_select! {
+            all(target_arch = "x86_64", target_feature = "avx512bw") => self
+                .evaluate_with_complexity_avx512(
+                    pattern_feature,
+                    ply,
+                    complexity_weights,
+                    complexity_bias,
+                ),
+            all(target_arch = "x86_64", target_feature = "avx2") => self
+                .evaluate_with_complexity_avx2(
+                    pattern_feature,
+                    ply,
+                    complexity_weights,
+                    complexity_bias,
+                ),
+            all(target_arch = "aarch64", target_feature = "neon") => self
+                .evaluate_with_complexity_neon(
+                    pattern_feature,
+                    ply,
+                    complexity_weights,
+                    complexity_bias,
+                ),
+            _ => {
+                let ply_offset = ply - ENDGAME_START_PLY;
+                let x_shared = self.input_layer.forward_scalar(pattern_feature);
+                let mut sum = 0i32;
+                let mut csum = complexity_bias;
+                for ((&x, &w), &cw) in x_shared
+                    .iter()
+                    .zip(&self.output_weights.0[ply_offset])
+                    .zip(&complexity_weights.0)
+                {
+                    let xi = i32::from(x);
+                    sum = sum.wrapping_add(xi * i32::from(w));
+                    csum = csum.wrapping_add(xi * i32::from(cw));
+                }
+                (
+                    Self::finalize_score(sum, self.output_biases[ply_offset]),
+                    csum,
+                )
+            }
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(never)]
+    fn evaluate_with_complexity_avx512(
+        &self,
+        pattern_feature: &PatternFeature,
+        ply: usize,
+        complexity_weights: &Align64<[i16; SHARED_OUTPUT_DIMS]>,
+        complexity_bias: i32,
+    ) -> (Score, i32) {
+        use crate::eval::util::m256_hadd;
+        use std::arch::x86_64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let weights = &self.output_weights.0[ply_offset];
+        unsafe {
+            let x_i16 = self.input_layer.forward_avx512_16_i16_reg(pattern_feature);
+            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
+            let cw_i16 = _mm256_load_si256(complexity_weights.0.as_ptr().cast::<__m256i>());
+            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
+            let csum = m256_hadd(_mm256_madd_epi16(x_i16, cw_i16)).wrapping_add(complexity_bias);
+            (
+                Self::finalize_score(sum, self.output_biases[ply_offset]),
+                csum,
+            )
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(target_feature = "avx512bw")
+    ))]
+    #[inline(never)]
+    fn evaluate_with_complexity_avx2(
+        &self,
+        pattern_feature: &PatternFeature,
+        ply: usize,
+        complexity_weights: &Align64<[i16; SHARED_OUTPUT_DIMS]>,
+        complexity_bias: i32,
+    ) -> (Score, i32) {
+        use crate::eval::util::m256_hadd;
+        use std::arch::x86_64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let weights = &self.output_weights.0[ply_offset];
+        unsafe {
+            let x_i16 = self.input_layer.forward_avx2_16_i16_reg(pattern_feature);
+            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
+            let cw_i16 = _mm256_load_si256(complexity_weights.0.as_ptr().cast::<__m256i>());
+            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
+            let csum = m256_hadd(_mm256_madd_epi16(x_i16, cw_i16)).wrapping_add(complexity_bias);
+            (
+                Self::finalize_score(sum, self.output_biases[ply_offset]),
+                csum,
+            )
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(never)]
+    fn evaluate_with_complexity_neon(
+        &self,
+        pattern_feature: &PatternFeature,
+        ply: usize,
+        complexity_weights: &Align64<[i16; SHARED_OUTPUT_DIMS]>,
+        complexity_bias: i32,
+    ) -> (Score, i32) {
+        use std::arch::aarch64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let w_ptr = self.output_weights.0[ply_offset].as_ptr();
+        let cw_ptr = complexity_weights.0.as_ptr();
+        unsafe {
+            let [s0, s1] = self
+                .input_layer
+                .forward_neon_16_pooled_u16_regs(pattern_feature);
+            let x0 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s0));
+            let x1 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s1));
+
+            let w0 = vld1q_s16(w_ptr);
+            let w1 = vld1q_s16(w_ptr.add(8));
+            let acc0 = vmlal_high_s16(vmull_s16(vget_low_s16(x0), vget_low_s16(w0)), x0, w0);
+            let acc1 = vmlal_high_s16(vmull_s16(vget_low_s16(x1), vget_low_s16(w1)), x1, w1);
+            let sum = vaddvq_s32(acc0).wrapping_add(vaddvq_s32(acc1));
+
+            let cw0 = vld1q_s16(cw_ptr);
+            let cw1 = vld1q_s16(cw_ptr.add(8));
+            let cacc0 = vmlal_high_s16(vmull_s16(vget_low_s16(x0), vget_low_s16(cw0)), x0, cw0);
+            let cacc1 = vmlal_high_s16(vmull_s16(vget_low_s16(x1), vget_low_s16(cw1)), x1, cw1);
+            let csum = vaddvq_s32(cacc0)
+                .wrapping_add(vaddvq_s32(cacc1))
+                .wrapping_add(complexity_bias);
+
+            (
+                Self::finalize_score(sum, self.output_biases[ply_offset]),
+                csum,
+            )
+        }
+    }
+
     #[inline(always)]
     fn finalize_score(sum: i32, bias: i32) -> Score {
         let score = (sum.wrapping_add(bias) >> OUTPUT_WEIGHT_SCALE_BITS)
@@ -251,6 +412,20 @@ mod tests {
         let activations = net.input_layer.forward_scalar(&pf);
         assert_eq!([0, 1, 2, 15].map(|u| activations[u]), [40, 254, 1, 24]);
         assert_scores(&net, &pf, std::array::from_fn(|off| 255 + off as i32));
+
+        let cw = Align64([
+            48, -8, -1, -14, -2, 4, 37, 24, 18, -1, -2, 80, 20, -1, 43, 15,
+        ]);
+        let cbias = -5602;
+        let expected_risk: i32 = activations
+            .iter()
+            .zip(&cw.0)
+            .fold(cbias, |acc, (&x, &w)| acc + i32::from(x) * i32::from(w));
+        for ply in [30, 40, 49] {
+            let (score, risk) = net.evaluate_with_complexity(&pf, ply, &cw, cbias);
+            assert_eq!(score, net.evaluate(&pf, ply));
+            assert_eq!(risk, expected_risk);
+        }
 
         for ply in [29, 50] {
             let result = std::panic::catch_unwind(|| net.evaluate(&pf, ply));

@@ -100,7 +100,7 @@ pub const MIDGAME_VERIFY_FIT_T_MAX: f64 = 32.0;
 const MIDGAME_PLY_CAP: usize = 44;
 
 /// Tail multiplier at [`Selectivity::Mid`].
-const MIDGAME_TAIL_BASE: f64 = 1.46;
+const MIDGAME_TAIL_BASE: f64 = 1.36;
 
 /// Fraction of the fitted odd-depth horizon shift credited when computing cut
 /// margins. Crediting the full shift over-prunes odd depths.
@@ -443,9 +443,9 @@ pub const MIDGAME_PROBCUT_WEIGHTS: &str = "eval-9c7b9796.nrw";
 
 /// Midgame verification model at `probcut_depth(depth) = 2 * (depth / 6)`.
 const MIDGAME_VERIFY_MODEL: MidgameVerifyModel = MidgameVerifyModel {
-    mean: [-1.828131, 1.295903, 1.622262, 0.400157],
+    mean: [-1.912006, 1.304696, 1.712716, 0.434022],
     ln_sigma: [
-        0.908876, -0.234673, 0.099616, 0.512297, 0.342113, -0.592344, 0.434522,
+        0.973748, -0.185064, 0.134732, 0.599240, 0.196081, -0.580571, 0.402741,
     ],
 };
 

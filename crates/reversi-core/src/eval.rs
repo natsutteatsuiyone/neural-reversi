@@ -137,6 +137,20 @@ impl Eval {
         self.network_sm.evaluate(feature, ply)
     }
 
+    /// Evaluates the position with the small network (no cache) and computes an
+    /// auxiliary complexity risk score from its 16 pooled hidden activations.
+    #[inline(always)]
+    pub(crate) fn evaluate_small_with_complexity(
+        &self,
+        feature: &PatternFeature,
+        ply: usize,
+        complexity_weights: &crate::util::align::Align64<[i16; 16]>,
+        complexity_bias: i32,
+    ) -> (Score, i32) {
+        self.network_sm
+            .evaluate_with_complexity(feature, ply, complexity_weights, complexity_bias)
+    }
+
     /// Evaluates a position without using the cache.
     ///
     /// Positions with fewer than four discs use ply zero. Full boards return

@@ -12,6 +12,7 @@ use crate::bitboard::Bitboard;
 use crate::probcut::{Selectivity, screen_threshold, verification_threshold};
 use crate::score::Score;
 use crate::search::Depth;
+use crate::util::align::Align64;
 
 /// Depth of the verification search.
 pub const VERIFY_DEPTH: Depth = 2;
@@ -36,7 +37,7 @@ pub const ENDGAME_LEVELS: [Selectivity; 4] = {
 /// Level4 sits above its bare 99% calibration point so the exact solve reuses
 /// its transposition-table work and avoids aspiration re-searches on deep
 /// positions.
-const TAIL_LEVELS: [f64; 6] = [f64::INFINITY, 1.35, 2.08, 3.18, 5.50, f64::INFINITY];
+const TAIL_LEVELS: [f64; 6] = [f64::INFINITY, 1.18, 1.94, 2.98, 5.40, f64::INFINITY];
 
 /// Relative decrease of the tail multiplier per empty square below 20.
 const TAIL_EMPTY_SLOPE_LOW: f64 = 0.045;
@@ -44,8 +45,11 @@ const TAIL_EMPTY_SLOPE_LOW: f64 = 0.045;
 /// Relative increase of the tail multiplier per empty square above 20.
 const TAIL_EMPTY_SLOPE_HIGH: f64 = 0.095;
 
-/// Relative odd-empty parity bump on the tail multiplier.
-const TAIL_PARITY_BUMP: f64 = 0.09;
+/// Relative odd-empty parity adjustment on the tail multiplier.
+///
+/// Odd-empty nodes (where the side to move holds last-move parity) have lower
+/// `exact − s2` residual variance than even-empty nodes, so this term is negative.
+const TAIL_PARITY_BUMP: f64 = -0.06;
 
 /// Minimum factor applied to [`TAIL_LEVELS`] at very small empty counts.
 const MIN_TAIL_FACTOR: f64 = 0.25;
@@ -146,9 +150,69 @@ pub struct EndgameWindow {
     pub screen_beta: Score,
 }
 
+/// Quantized linear risk adjustment derived from [`crate::eval::NetworkSmall`]'s
+/// 16 pooled hidden activations.
+///
+/// Positive outputs widen the verification margin on tactically volatile
+/// positions; negative outputs tighten it on quiet positions.
+pub(crate) struct EndgameComplexity {
+    /// Quantized weights scaled by `1 / SCALE_DENOM`.
+    pub(crate) weights: Align64<[i16; 16]>,
+    /// Quantized bias scaled by `1 / SCALE_DENOM`.
+    pub(crate) bias: i32,
+}
+
+impl EndgameComplexity {
+    /// Fixed-point denominator for `weights` and `bias`.
+    const SCALE_DENOM: f64 = 16384.0;
+
+    /// Maximum fractional margin adjustment (`±37.5%`).
+    pub(crate) const MAX_ADJ: f64 = 0.375;
+
+    /// Converts a raw `dot(x16, weights) + bias` sum into a bounded margin multiplier.
+    #[inline(always)]
+    pub(crate) fn multiplier(raw: i32) -> f64 {
+        1.0 + (raw as f64 * (1.0 / Self::SCALE_DENOM)).clamp(-Self::MAX_ADJ, Self::MAX_ADJ)
+    }
+}
+
+/// Fitted 16-unit risk weights for `eval_sm-9c7b9796.nrw` (`0.125 / sd` per unit,
+/// `SCALE_DENOM = 16384`).
+pub(crate) const ENDGAME_COMPLEXITY: EndgameComplexity = EndgameComplexity {
+    weights: Align64([
+        48, -8, -1, -14, -2, 4, 37, 24, 18, -1, -2, 80, 20, -1, 43, 15,
+    ]),
+    bias: -5602,
+};
+
 impl EndgameWindow {
     /// Computes `(verification_margin, screen_margin)` scaled by [`Score::SCALE`]
-    /// for the given board features.
+    /// for the given board features and risk multiplier.
+    #[inline(always)]
+    pub(crate) fn scaled_margins_with_risk(
+        empties: Depth,
+        selectivity: Selectivity,
+        cut_node: bool,
+        beta: Score,
+        s0: Score,
+        features: EndgameNodeFeatures,
+        risk_mult: f64,
+    ) -> (f64, f64) {
+        let scale = Score::SCALE as f64;
+        let inv_scale = 1.0 / scale;
+        let base_margin = ENDGAME_VERIFY_MODEL.margin(
+            beta.value() as f64 * inv_scale,
+            s0.value() as f64 * inv_scale,
+            features,
+            endgame_tail_multiplier(selectivity, empties),
+        );
+        let margin = base_margin * risk_mult;
+        let screen = margin - SCREEN_MARGINS[usize::from(cut_node)];
+        (margin * scale, screen * scale)
+    }
+
+    /// Computes `(verification_margin, screen_margin)` scaled by [`Score::SCALE`]
+    /// for the given board features without complexity risk adjustment.
     #[inline(always)]
     pub(crate) fn scaled_margins_with_features(
         empties: Depth,
@@ -158,16 +222,7 @@ impl EndgameWindow {
         s0: Score,
         features: EndgameNodeFeatures,
     ) -> (f64, f64) {
-        let scale = Score::SCALE as f64;
-        let inv_scale = 1.0 / scale;
-        let margin = ENDGAME_VERIFY_MODEL.margin(
-            beta.value() as f64 * inv_scale,
-            s0.value() as f64 * inv_scale,
-            features,
-            endgame_tail_multiplier(selectivity, empties),
-        );
-        let screen = margin - SCREEN_MARGINS[usize::from(cut_node)];
-        (margin * scale, screen * scale)
+        Self::scaled_margins_with_risk(empties, selectivity, cut_node, beta, s0, features, 1.0)
     }
 
     /// Converts scaled margins into clamped raw score thresholds.
@@ -179,6 +234,53 @@ impl EndgameWindow {
     }
 }
 
+/// Sound pre-screen for [`endgame_probcut_window_with_risk`] before
+/// evaluating `s0` or computing opponent legal moves.
+///
+/// Uses `opponent_moves <= board_empties` (every legal move occupies an empty
+/// square), the exact `empty_corners` count, and the minimum complexity risk
+/// multiplier (`1 - MAX_ADJ`) to bound `margin` from below. Returns `None` when
+/// `pc_beta >= Score::MAX` is guaranteed, or `Some(floor)` with
+/// `floor <= window.screen_beta`.
+#[inline(always)]
+pub(crate) fn endgame_fast_screen(
+    empties: Depth,
+    selectivity: Selectivity,
+    cut_node: bool,
+    beta: Score,
+    max_total_mobility: u32,
+    empty_corners: u32,
+) -> Option<Score> {
+    const _: () = assert!(ENDGAME_VERIFY_MODEL.sigma0 >= 0.0);
+    const _: () = assert!(ENDGAME_VERIFY_MODEL.mean[2] >= 0.0);
+    const _: () = assert!(VOLATILITY[0] <= 0.0);
+
+    let scale = Score::SCALE as f64;
+    let u = (beta.value() as f64 * (1.0 / (scale * 32.0))).clamp(-2.0, 2.0);
+    let mu_max = ENDGAME_VERIFY_MODEL.mean[0]
+        + ENDGAME_VERIFY_MODEL.mean[1] * u
+        + ENDGAME_VERIFY_MODEL.mean[2];
+    let vol_min = volatility(
+        u,
+        EndgameNodeFeatures {
+            total_mobility: max_total_mobility,
+            empty_corners,
+        },
+    );
+    let w = endgame_tail_multiplier(selectivity, empties);
+    let min_margin = (w * ENDGAME_VERIFY_MODEL.sigma0 * vol_min - mu_max).max(0.0)
+        * (1.0 - EndgameComplexity::MAX_ADJ);
+
+    if verification_threshold(beta, min_margin * scale) >= Score::MAX {
+        return None;
+    }
+
+    Some(screen_threshold(
+        beta,
+        (min_margin - SCREEN_MARGINS[usize::from(cut_node)]) * scale,
+    ))
+}
+
 /// Sound lower bound on `screen_beta` before extracting board features.
 ///
 /// A zero verification margin gives the lowest possible clamped screen threshold.
@@ -188,6 +290,30 @@ pub fn endgame_fast_screen_floor(cut_node: bool, beta: Score) -> Score {
         beta,
         -SCREEN_MARGINS[usize::from(cut_node)] * Score::SCALE as f64,
     )
+}
+
+/// Returns the ProbCut window of a node with its board features and
+/// complexity risk multiplier.
+#[inline(always)]
+pub(crate) fn endgame_probcut_window_with_risk(
+    empties: Depth,
+    selectivity: Selectivity,
+    cut_node: bool,
+    beta: Score,
+    s0: Score,
+    features: EndgameNodeFeatures,
+    risk_mult: f64,
+) -> EndgameWindow {
+    let (verification, screen) = EndgameWindow::scaled_margins_with_risk(
+        empties,
+        selectivity,
+        cut_node,
+        beta,
+        s0,
+        features,
+        risk_mult,
+    );
+    EndgameWindow::from_scaled_margins(beta, verification, screen)
 }
 
 /// Returns the ProbCut window of a node with its board features.
@@ -329,8 +455,8 @@ pub const ENDGAME_PROBCUT_SMALL_WEIGHTS: &str = "eval_sm-9c7b9796.nrw";
 
 /// Main-network depth-2 verification model.
 const ENDGAME_VERIFY_MODEL: VerifyModel = VerifyModel {
-    mean: [0.085103, 0.613878, 1.867550],
-    sigma0: 3.624621,
+    mean: [-0.654536, 0.577528, 2.330261],
+    sigma0: 3.622076,
 };
 
 /// Screen margins (`s2 − s0`) in discs, indexed by `cut_node`: `[all_node, cut_node]`.
@@ -410,25 +536,57 @@ mod tests {
                 total_mobility: 4,
                 empty_corners: 4,
             },
+            EndgameNodeFeatures {
+                total_mobility: 70,
+                empty_corners: 0,
+            },
         ];
         for empties in 13..=36 {
             for level in ENDGAME_LEVELS {
                 for cut_node in [false, true] {
-                    for b in [-40, -12, 0, 12, 40] {
+                    for b in [-63, -40, -12, 0, 12, 40, 58, 63] {
                         let beta = Score::from_disc_diff(DiscScore::new(b));
                         let floor = endgame_fast_screen_floor(cut_node, beta);
                         for &nf in &features {
-                            for delta in [-12, 0, 12] {
-                                let s0 = beta + Score::from_disc_diff(DiscScore::new(delta));
-                                let win = endgame_probcut_window_with_features(
-                                    empties, level, cut_node, beta, s0, nf,
-                                );
-                                assert!(
-                                    floor <= win.screen_beta,
-                                    "fast screen rejected valid candidate at E={empties} {level:?} cut={cut_node}: {} > {}",
-                                    floor.value(),
-                                    win.screen_beta.value()
-                                );
+                            let tight = endgame_fast_screen(
+                                empties,
+                                level,
+                                cut_node,
+                                beta,
+                                nf.total_mobility + empties,
+                                nf.empty_corners,
+                            );
+                            for delta in [-12, 0, 12, 24] {
+                                let s0 = (beta + Score::from_disc_diff(DiscScore::new(delta)))
+                                    .clamp(Score::MIN, Score::MAX);
+                                for risk_mult in [
+                                    1.0 - EndgameComplexity::MAX_ADJ,
+                                    1.0,
+                                    1.0 + EndgameComplexity::MAX_ADJ,
+                                ] {
+                                    let win = endgame_probcut_window_with_risk(
+                                        empties, level, cut_node, beta, s0, nf, risk_mult,
+                                    );
+                                    assert!(
+                                        floor <= win.screen_beta,
+                                        "fast screen rejected valid candidate at E={empties} {level:?} cut={cut_node}: {} > {}",
+                                        floor.value(),
+                                        win.screen_beta.value()
+                                    );
+                                    match tight {
+                                        None => assert!(
+                                            win.pc_beta >= Score::MAX,
+                                            "fast pre-screen skipped live candidate at E={empties} {level:?} b={b}: pc_beta={}",
+                                            win.pc_beta.value()
+                                        ),
+                                        Some(tight_floor) => assert!(
+                                            tight_floor <= win.screen_beta,
+                                            "tight fast screen rejected valid candidate at E={empties} {level:?} cut={cut_node} b={b}: {} > {}",
+                                            tight_floor.value(),
+                                            win.screen_beta.value()
+                                        ),
+                                    }
+                                }
                             }
                         }
                     }
