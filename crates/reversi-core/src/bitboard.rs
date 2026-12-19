@@ -682,19 +682,22 @@ fn finish_legal_moves_neon(player: u64, opponent: u64, h_opp: u64, diag: u64) ->
     let mut moves = h_opp.wrapping_add(h_opp & (player << 1));
     moves |= rh.wrapping_add(rh & (rp << 1)).reverse_bits();
 
-    // Vertical runs use a parallel-prefix fill.
+    // Vertical runs use a parallel-prefix fill; feeding `t2` directly into `t4`
+    // takes the first OR off the critical path.
     let mut flip8 = opponent & (player << 8);
     flip8 |= opponent & (flip8 << 8);
     let mut pre8 = opponent & (opponent << 8);
-    flip8 |= pre8 & (flip8 << 16);
-    flip8 |= pre8 & (flip8 << 16);
+    let t2 = pre8 & (flip8 << 16);
+    let t4 = pre8 & (t2 << 16);
+    flip8 |= t2 | t4;
     moves |= flip8 << 8;
 
     flip8 = opponent & (player >> 8);
     flip8 |= opponent & (flip8 >> 8);
     pre8 >>= 8;
-    flip8 |= pre8 & (flip8 >> 16);
-    flip8 |= pre8 & (flip8 >> 16);
+    let t2 = pre8 & (flip8 >> 16);
+    let t4 = pre8 & (t2 >> 16);
+    flip8 |= t2 | t4;
     moves |= flip8 >> 8;
 
     (moves | diag) & empty
@@ -731,11 +734,15 @@ fn legal_moves_neon(player: u64, opponent: u64) -> u64 {
     fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
     fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
 
-    // Each step extends the run by up to two discs, from two to four to six.
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
+    // Each step extends the run by up to two discs, from two to four to six;
+    // chaining `fl2 -> fl4` directly removes an OR from the critical path.
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
 
     let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
     let diag = vgetq_lane_u64::<0>(md) | vgetq_lane_u64::<1>(md);
@@ -743,7 +750,7 @@ fn legal_moves_neon(player: u64, opponent: u64) -> u64 {
     finish_legal_moves_neon(player, opponent, h_opp, diag)
 }
 
-/// AArch64 NEON implementation of `legal_moves` using SHA3 `bcax`.
+/// AArch64 NEON implementation of `legal_moves` using SHA3 `bcax` and `eor3`.
 ///
 /// Uses NEON for the two diagonal directions and scalar code for horizontal and
 /// vertical scans.
@@ -779,11 +786,16 @@ fn legal_moves_neon_sha3(player: u64, opponent: u64) -> u64 {
     fl = vbcaxq_u64(fl, vshlq_u64(fl, sh), nmv);
     fr = vbcaxq_u64(fr, vshlq_u64(fr, sh_neg), nmv);
 
-    // The two-disc extensions can overlap earlier results, so they require OR.
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
+    // When `player & opponent == 0`, distances {1,2} (`fl`), {3,4} (`fl2`), and
+    // {5,6} (`fl4`) are pairwise disjoint (each bit in `fl2`/`fl4` has only
+    // opponent discs at the preceding 2/4 steps), so one `eor3` combines all three.
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = veor3q_u64(fl, fl2, fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = veor3q_u64(fr, fr2, fr4);
 
     let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
     let diag = vgetq_lane_u64::<0>(md) | vgetq_lane_u64::<1>(md);
@@ -983,10 +995,13 @@ fn legal_moves_and_potential_neon(player: u64, opponent: u64) -> (u64, u64) {
     fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
     fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
 
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
 
     let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
     let pd = vorrq_u64(vshlq_u64(dd, sh), vshlq_u64(dd, sh_neg));
@@ -1000,7 +1015,7 @@ fn legal_moves_and_potential_neon(player: u64, opponent: u64) -> (u64, u64) {
     finish_legal_moves_and_potential_neon(player, opponent, h_opp, diag, pot_diag)
 }
 
-/// AArch64 NEON implementation of `legal_moves_and_potential` using SHA3 `bcax`.
+/// AArch64 NEON implementation of `legal_moves_and_potential` using SHA3 `bcax` and `eor3`.
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
@@ -1035,10 +1050,14 @@ fn legal_moves_and_potential_neon_sha3(player: u64, opponent: u64) -> (u64, u64)
     fl = vbcaxq_u64(fl, vshlq_u64(fl, sh), nmv);
     fr = vbcaxq_u64(fr, vshlq_u64(fr, sh_neg), nmv);
 
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fl = vorrq_u64(fl, vandq_u64(pre, vshlq_u64(fl, sh2)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
-    fr = vorrq_u64(fr, vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg)));
+    // Distances {1,2}, {3,4}, and {5,6} are pairwise disjoint when `player & opponent == 0`.
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = veor3q_u64(fl, fl2, fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = veor3q_u64(fr, fr2, fr4);
 
     let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
     let pd = vorrq_u64(vshlq_u64(dd, sh), vshlq_u64(dd, sh_neg));

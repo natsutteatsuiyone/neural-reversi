@@ -402,21 +402,15 @@ fn get_full_lines_neon(disc: u64) -> LineMasks {
                 vld1q_u64(c.m2_r.as_ptr()),
             ),
         );
-        l = vandq_u64(
-            l,
-            vorrq_u64(
-                vshlq_u64(l, vld1q_s64(c.s4_l.as_ptr())),
-                vld1q_u64(c.m4_l.as_ptr()),
-            ),
+        let lr = vandq_u64(l, r);
+        let l4 = vshlq_u64(l, vld1q_s64(c.s4_l.as_ptr()));
+        let r4 = vorrq_u64(
+            vshlq_u64(r, vld1q_s64(c.s4_r.as_ptr())),
+            vld1q_u64(c.m4_r.as_ptr()),
         );
-        r = vandq_u64(
-            r,
-            vorrq_u64(
-                vshlq_u64(r, vld1q_s64(c.s4_r.as_ptr())),
-                vld1q_u64(c.m4_r.as_ptr()),
-            ),
-        );
-        let diag = vandq_u64(l, r);
+        // Every square on an 8x8 board satisfies `m4_l | m4_r == !0`, so
+        // `m4_l` selects between `r4` (1 when both wrap) and `l4`.
+        let diag = vandq_u64(lr, vbslq_u64(vld1q_u64(c.m4_l.as_ptr()), r4, l4));
 
         LineMasks {
             horizontal,
@@ -1196,13 +1190,33 @@ fn propagate_neon(
 fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64 {
     use std::arch::aarch64::*;
 
-    let c = &SINGLE_EMPTY_NEON_CONSTS;
+    // Re-anchoring the base pointer per phase prevents LLVM from CSEing all 24
+    // constant vectors across the whole function and spilling them to the stack
+    // instead of rematerializing `ldp q, q [base, #imm]` from L1-hot `.rodata`.
+    #[inline(always)]
+    unsafe fn phase_consts(
+        mut ptr: *const SingleEmptyNeonConsts,
+    ) -> &'static SingleEmptyNeonConsts {
+        unsafe {
+            std::arch::asm!(
+                "/* {0} */",
+                inout(reg) ptr,
+                options(nostack, readonly),
+            );
+            &*ptr
+        }
+    }
+
+    let base: *const SingleEmptyNeonConsts = &SINGLE_EMPTY_NEON_CONSTS;
+    let c_scan = unsafe { phase_consts(base) };
     let occ = player | opponent;
     let empties = vdupq_n_u64(!occ);
-    let (l1, r1, one_l, one_r) = scan_empties_neon(empties, c);
-    let prev_touch = adjacent_lanes_neon(vdupq_n_u64(stable), c);
+    let (l1, r1, one_l, one_r) = scan_empties_neon(empties, c_scan);
+
+    let c_adj = unsafe { phase_consts(c_scan) };
+    let prev_touch = adjacent_lanes_neon(vdupq_n_u64(stable), c_adj);
     let opp_edge = get_stable_edge(opponent, occ);
-    let opp_edge_touch = adjacent_lanes_neon(vdupq_n_u64(opp_edge), c);
+    let opp_edge_touch = adjacent_lanes_neon(vdupq_n_u64(opp_edge), c_adj);
 
     let has = NeonAxes {
         hv: vorrq_u64(l1.hv, r1.hv),
@@ -1218,14 +1232,16 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
     };
 
     let p_locked = lock_other_axes_neon(vdupq_n_u64(player), p_unsafe);
-    let (pl, pr) = propagate_neon(p_locked, one_l, one_r, c);
+    let c_prop_p = unsafe { phase_consts(c_adj) };
+    let (pl, pr) = propagate_neon(p_locked, one_l, one_r, c_prop_p);
 
     let opp_unsafe = NeonAxes {
         hv: vbicq_u64(vbicq_u64(opp_u0.hv, pl.hv), pr.hv),
         diag: vbicq_u64(vbicq_u64(opp_u0.diag, pl.diag), pr.diag),
     };
     let opp_locked = lock_other_axes_neon(vdupq_n_u64(opponent), opp_unsafe);
-    let (bl, br) = propagate_neon(opp_locked, one_l, one_r, c);
+    let c_prop_opp = unsafe { phase_consts(c_prop_p) };
+    let (bl, br) = propagate_neon(opp_locked, one_l, one_r, c_prop_opp);
 
     let safe_hv = vornq_u64(vorrq_u64(bl.hv, br.hv), p_unsafe.hv);
     let safe_diag = vornq_u64(vorrq_u64(bl.diag, br.diag), p_unsafe.diag);
