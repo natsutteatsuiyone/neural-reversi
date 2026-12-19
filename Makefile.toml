@@ -399,7 +399,7 @@ script = [
     "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-profile-summary-cutoff-hot=900000\"",
     "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-hot-callsite-threshold=300\"",
     "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-tail-dup-placement-aggressive-threshold=6\"",
-    "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-unroll-threshold=100\"",
+    "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-unroll-threshold=160\"",
     "            rustflags = concat ${rustflags} \"\u001f-Cllvm-args=-align-all-functions=5\"",
     "            filename_suffix = concat ${filename_suffix} \"-pgo\"",
     "        end",

@@ -33,7 +33,7 @@ pub const EVAL_FILE_NAME: &str = eval_weights::MAIN_FILE_NAME;
 pub const EVAL_SM_FILE_NAME: &str = eval_weights::SMALL_FILE_NAME;
 
 /// Log2 of the number of evaluation cache entries.
-const EVAL_CACHE_SIZE_LOG2: u32 = 18;
+const EVAL_CACHE_SIZE_LOG2: u32 = 20;
 
 /// Which neural network to use for evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
