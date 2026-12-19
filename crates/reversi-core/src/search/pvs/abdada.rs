@@ -146,14 +146,18 @@ pub(super) fn with_contended_split<R>(
     result
 }
 
-/// Returns whether an exact endgame node at `depth` can skip pattern-feature
+/// Returns whether an endgame node at `depth` can skip pattern-feature
 /// updates because no descendant evaluates the neural network.
 #[inline(always)]
-pub(super) fn skip_endgame_features<SS: SearchStrategy>(ctx: &SearchContext, depth: Depth) -> bool {
+pub(super) fn skip_endgame_features<NT: NodeType, SS: SearchStrategy>(
+    ctx: &SearchContext,
+    depth: Depth,
+) -> bool {
     SS::IS_ENDGAME
-        && !ctx.selectivity.is_enabled()
-        && depth <= endgame::DEPTH_TO_NWS + 2
-        && ctx.n_empties <= endgame::DEPTH_TO_NWS + 2
+        && ((!NT::PV_NODE && depth <= ctx.abdada.leaf_depth + 1)
+            || (!ctx.selectivity.is_enabled()
+                && depth <= endgame::DEPTH_TO_NWS + 2
+                && ctx.n_empties <= endgame::DEPTH_TO_NWS + 2))
 }
 
 /// Returns the maximum number of threads that enter a PV node's first child
@@ -736,7 +740,7 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
         && child_depth < ctx.abdada.defer_depth
         && child_depth > ctx.abdada.leaf_depth
         && thread.active_count_hash(entry.hash) != 0;
-    let skip_features = skip_endgame_features::<SS>(ctx, frame.depth);
+    let skip_features = skip_endgame_features::<NT, SS>(ctx, frame.depth);
 
     let score = with_contended_split(ctx, split_contended, child_depth, |ctx| {
         let mut claim = thread.as_thread().enter_hash(entry.hash);

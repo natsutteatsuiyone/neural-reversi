@@ -555,7 +555,7 @@ fn search_moves<NT: NodeType, SS: SearchStrategy>(
     let all_node = !NT::PV_NODE && !frame.cut_node;
     let joined_contended =
         SS::IS_ENDGAME && !NT::PV_NODE && ctx.abdada.take_defer_first_once() && all_node;
-    let skip_features = skip_endgame_features::<SS>(ctx, frame.depth);
+    let skip_features = skip_endgame_features::<NT, SS>(ctx, frame.depth);
     let defer_all_tt_move = use_abdada
         && all_node
         && frame.depth >= EndGameStrategy::MIN_ETC_DEPTH
