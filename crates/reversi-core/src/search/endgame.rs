@@ -46,7 +46,7 @@ use self::solve::{solve1, solve2, solve3, solve4, sort_last4};
 pub const DEPTH_TO_NWS: Depth = 12;
 
 /// Deepest leaf searched by the dedicated exact solver.
-const MAX_NWS_EMPTIES: Depth = DEPTH_TO_NWS + 1;
+const MAX_NWS_EMPTIES: Depth = DEPTH_TO_NWS + 3;
 
 /// Depth threshold for switching to specialized shallow search.
 const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
@@ -55,9 +55,9 @@ const DEPTH_TO_SHALLOW_SEARCH: Depth = 6;
 const BOUNDARY_STORE_MIN_SUBTREE_NODES: u64 = 64;
 
 /// Minimum empties for enhanced transposition cutoff via child EC entries.
-const MIN_EC_ETC_EMPTIES: u32 = 12;
+const MIN_EC_ETC_EMPTIES: u32 = 13;
 
-const EC_SHARED_PARTITION_MAX_EMPTIES: u32 = 10;
+const EC_SHARED_PARTITION_MAX_EMPTIES: u32 = 11;
 
 /// Total EC cache budget distributed across endgame search threads, in bytes.
 const TOTAL_EC_CACHE_BYTES: usize = 2 * 1024 * 1024;
@@ -66,7 +66,7 @@ const TOTAL_EC_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TOTAL_SHALLOW_CACHE_BYTES: usize = 256 * 1024;
 
 /// Minimum per-thread EC cache budget, in bytes.
-const MIN_EC_CACHE_BYTES: usize = 128 * 1024;
+const MIN_EC_CACHE_BYTES: usize = 512 * 1024;
 
 /// Minimum per-thread shallow cache budget, in bytes.
 const MIN_SHALLOW_CACHE_BYTES: usize = 32 * 1024;
@@ -668,6 +668,151 @@ fn run_nws(
     }
 }
 
+/// Runs a boundary null-window search at `leaf_depth`, trying `tt_move` before
+/// generating the move list and returning the cutting move (if any) for TT storage.
+#[expect(clippy::too_many_arguments)]
+#[inline(always)]
+fn run_nws_boundary(
+    ctx: &mut SearchContext,
+    board: &Board,
+    hash: u64,
+    alpha: DiscScore,
+    caches: &mut EndGameCaches,
+    moves: LegalMoves,
+    empties: Empties,
+    tt_move: Option<Square>,
+    thread: &Thread,
+) -> (DiscScore, Option<Square>) {
+    if let Some(stop) = RootEpochStop::for_thread(thread) {
+        null_window_search_boundary(
+            ctx, *board, hash, alpha, caches, &stop, moves, empties, tt_move,
+        )
+    } else {
+        null_window_search_boundary(
+            ctx, *board, hash, alpha, caches, &NeverStop, moves, empties, tt_move,
+        )
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+#[inline(never)]
+fn null_window_search_boundary<C: StopCheck>(
+    ctx: &mut SearchContext,
+    board: Board,
+    hash: u64,
+    alpha: DiscScore,
+    caches: &mut EndGameCaches,
+    stop: &C,
+    moves: LegalMoves,
+    empties: Empties,
+    tt_move: Option<Square>,
+) -> (DiscScore, Option<Square>) {
+    let n_empties = empties.count();
+    let beta = alpha + 1;
+
+    if moves.is_empty() {
+        let next = board.switch_players();
+        let next_moves = next.legal_moves();
+        if next_moves.is_empty() {
+            return (board.terminal_disc_diff(n_empties), None);
+        }
+        ctx.increment_nodes();
+        return (
+            -null_window_search(ctx, next, -beta, caches, stop, next_moves, empties),
+            None,
+        );
+    }
+
+    let cache_idx = caches.ec_slot(hash, n_empties);
+    if let Some(score) = stability_cutoff(&board, n_empties, alpha) {
+        ctx.stats.increment_stability_cut();
+        return (score, None);
+    }
+
+    if let Some(sq) = moves.only_move() {
+        let flipped = flip::flip(sq, board.player(), board.opponent());
+        if flipped == board.opponent() {
+            return (DISC_SCORE_MAX, Some(sq));
+        }
+        let next = board.make_move_with_flipped(flipped, sq);
+        let next_moves = next.legal_moves();
+        let next_empties = empties.without(sq);
+        let score = search_move_nws_ec(ctx, next, next_moves, next_empties, beta, caches, stop);
+        if stop.should_stop() {
+            return (ABORT_SCORE, None);
+        }
+        caches.ec.store(cache_idx, &board, alpha, score);
+        return (score, (score >= beta).then_some(sq));
+    }
+
+    let mut best_score = -DISC_SCORE_INF;
+    let mut remaining_moves = moves;
+
+    if let Some(tt_sq) = tt_move
+        && moves.contains(tt_sq)
+    {
+        let flipped = flip::flip(tt_sq, board.player(), board.opponent());
+        if flipped == board.opponent() {
+            return (DISC_SCORE_MAX, Some(tt_sq));
+        }
+        let next = board.make_move_with_flipped(flipped, tt_sq);
+        let next_moves = next.legal_moves();
+        let next_empties = empties.without(tt_sq);
+        let score = search_move_nws_ec(ctx, next, next_moves, next_empties, beta, caches, stop);
+        if stop.should_stop() {
+            return (ABORT_SCORE, None);
+        }
+        if score >= beta {
+            caches.ec.store(cache_idx, &board, alpha, score);
+            return (score, Some(tt_sq));
+        }
+        best_score = score;
+        remaining_moves = moves & !tt_sq.bitboard();
+    }
+
+    let mut move_list = SmallMoveList::new();
+    if move_list.generate(&board, remaining_moves) == GenerateOutcome::Wipeout {
+        return (DISC_SCORE_MAX, None);
+    }
+
+    if n_empties >= MIN_EC_ETC_EMPTIES {
+        for mv in move_list.iter() {
+            if let Some(score) = caches.fail_low_score_with_hash(&mv.next, mv.next.hash(), -beta) {
+                return (-score, Some(mv.sq));
+            }
+        }
+    }
+
+    let mut best_move = None;
+    for mv in move_list.evaluate_and_iter(ctx) {
+        let next_empties = empties.without(mv.sq);
+        let score = search_move_nws_ec(
+            ctx,
+            mv.next,
+            mv.next_moves,
+            next_empties,
+            beta,
+            caches,
+            stop,
+        );
+
+        if score >= beta {
+            best_score = score;
+            best_move = Some(mv.sq);
+            break;
+        }
+        best_score = best_score.max(score);
+    }
+
+    if stop.should_stop() {
+        return (ABORT_SCORE, None);
+    }
+
+    caches.ec.store(cache_idx, &board, alpha, best_score);
+
+    (best_score, best_move)
+}
+
 /// Solves positions with at most [`DEPTH_TO_SHALLOW_SEARCH`] empty squares.
 #[inline(always)]
 fn evaluate_very_shallow(
@@ -725,6 +870,7 @@ fn store_boundary_tt(
     alpha: Score,
     beta: Score,
     depth: Depth,
+    best_move: Option<Square>,
     nodes_before: u64,
     thread: &Thread,
 ) {
@@ -735,7 +881,7 @@ fn store_boundary_tt(
             score,
             Bound::classify::<NonPV>(score, alpha, beta),
             depth,
-            None,
+            best_move,
             EndGameStrategy::result_selectivity::<NonPV>(depth, ctx.selectivity),
             true,
             false,
@@ -754,9 +900,14 @@ pub(super) fn evaluate_shallow(
     thread: &mut SearchThread<'_>,
 ) -> Score {
     let alpha_d = alpha.to_disc_diff();
+    let (raw_thread, caches) = thread.split();
 
-    let tt_slot = if depth == ctx.abdada.leaf_depth {
-        let probe = ctx.tt.probe(board, board.hash());
+    let tt_info = if depth == ctx.abdada.leaf_depth {
+        let hash = board.hash();
+        if let Some(score_d) = caches.probe_ec_with_hash(board, hash, alpha_d) {
+            return Score::from_disc_diff(score_d);
+        }
+        let probe = ctx.tt.probe(board, hash);
         if let Some(tt_data) = probe.data()
             && tt_data.can_cut(beta, depth, ctx.selectivity, true)
         {
@@ -765,31 +916,50 @@ pub(super) fn evaluate_shallow(
             }
             return tt_data.score();
         }
-        Some(probe.slot())
+        Some((probe.slot(), probe.best_move(), hash))
     } else {
         None
     };
 
     let nodes_before = ctx.n_nodes;
-    let (raw_thread, caches) = thread.split();
     let empties = Empties::new(board);
-    let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
-        run_nws(
-            ctx,
-            board,
-            alpha_d,
-            caches,
-            board.legal_moves(),
-            empties,
-            raw_thread,
-        )
+    let (score_d, best_move) = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
+        if let Some((_, tt_move, hash)) = tt_info {
+            run_nws_boundary(
+                ctx,
+                board,
+                hash,
+                alpha_d,
+                caches,
+                board.legal_moves(),
+                empties,
+                tt_move,
+                raw_thread,
+            )
+        } else {
+            (
+                run_nws(
+                    ctx,
+                    board,
+                    alpha_d,
+                    caches,
+                    board.legal_moves(),
+                    empties,
+                    raw_thread,
+                ),
+                None,
+            )
+        }
     } else {
-        evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
+        (
+            evaluate_very_shallow(ctx, board, alpha_d, caches, empties),
+            None,
+        )
     };
 
     let score = Score::from_disc_diff(score_d);
 
-    if let Some(slot) = tt_slot {
+    if let Some((slot, _, _)) = tt_info {
         store_boundary_tt(
             ctx,
             slot,
@@ -798,6 +968,7 @@ pub(super) fn evaluate_shallow(
             alpha,
             beta,
             depth,
+            best_move,
             nodes_before,
             raw_thread,
         );
@@ -832,14 +1003,20 @@ pub(super) fn evaluate_shallow_leaf(
         return tt_data.score();
     }
     let slot = probe.slot();
+    let tt_move = probe.best_move();
 
     let nodes_before = ctx.n_nodes;
     let empties = Empties::new(board);
-    let score_d = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
+    let (score_d, best_move) = if empties.count() > DEPTH_TO_SHALLOW_SEARCH {
         let moves = precomputed_moves.unwrap_or_else(|| board.legal_moves());
-        run_nws(ctx, board, alpha_d, caches, moves, empties, raw_thread)
+        run_nws_boundary(
+            ctx, board, tt_key, alpha_d, caches, moves, empties, tt_move, raw_thread,
+        )
     } else {
-        evaluate_very_shallow(ctx, board, alpha_d, caches, empties)
+        (
+            evaluate_very_shallow(ctx, board, alpha_d, caches, empties),
+            None,
+        )
     };
 
     let score = Score::from_disc_diff(score_d);
@@ -851,6 +1028,7 @@ pub(super) fn evaluate_shallow_leaf(
         alpha,
         beta,
         depth,
+        best_move,
         nodes_before,
         raw_thread,
     );

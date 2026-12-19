@@ -52,8 +52,8 @@ def check_proof_depths(dump, repo):
     maximum = const_value(dump, "search-endgame-MAX_NWS_EMPTIES")
     capacity_stem = referenced_const(dump, "search::endgame::small_move_list::SmallMoveList::CAPACITY")
     storage = const_value(dump, capacity_stem)
-    if maximum != 13 or storage != maximum:
-        raise SystemExit(f"the NWS proof covers 13 empties, compiled limit {maximum}, SmallMoveList capacity {storage}")
+    if maximum != 15 or storage != maximum:
+        raise SystemExit(f"the NWS proof covers 15 empties, compiled limit {maximum}, SmallMoveList capacity {storage}")
     ctor_stem = capacity_stem.removesuffix("-CAPACITY") + "-new"
     ctor = blocks((dump / f"reversi_core.{ctor_stem}.{PASS}.after.mir").read_text(encoding="utf-8"))
     if (set(ctor) != {0, 1}

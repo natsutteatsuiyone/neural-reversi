@@ -23,8 +23,8 @@ def minProbcutDepth : Nat := depthToNws + 1
 def minEtcDepth : Nat := depthToNws + 2
 /-- `ancestors::ANCESTOR_MIN_DEPTH`. -/
 def ancestorMinDepth : Nat := 16
-/-- `endgame::MAX_NWS_EMPTIES`, the leaf depth of a wide exact search. -/
-def maxNwsEmpties : Nat := depthToNws + 1
+/-- `endgame::MAX_NWS_EMPTIES`, the deepest leaf depth of a wide exact search. -/
+def maxNwsEmpties : Nat := depthToNws + 3
 
 structure Entry where
   depth : Nat
@@ -50,9 +50,9 @@ def nodeStoreSel (pv : Bool) (depth sel : Nat) (events lowerExactCutoff : Bool) 
   else resultSel pv depth sel
 
 /-- `ctx.abdada.leaf_depth`: `leaf_depth()` is at most `DEPTH_TO_NWS`, and
-`search_root_with_leaf` widens it to `MAX_NWS_EMPTIES` only for an exact search. -/
+`search_root_with_leaf` widens it up to `MAX_NWS_EMPTIES` only for an exact search. -/
 def LeafConfig (leaf sel : Nat) : Prop :=
-  leaf ≤ depthToNws ∨ (leaf = maxNwsEmpties ∧ sel = exact)
+  leaf ≤ depthToNws ∨ (leaf ≤ maxNwsEmpties ∧ sel = exact)
 
 /-- A `mark_selective_event` call in the subtree of a node at `depth`, searched
 at selectivity `sel`. -/
@@ -186,31 +186,33 @@ theorem leaf_hit_fix_adds_no_marks {h : History} (r : Reachable h) {leaf sel : N
     (atLeaf : e.depth = leaf) (eligible : sel ≤ e.sel) : leafHitMarks e = 0 := by
   simp [leafHitMarks, leaf_hit_is_exact r config e mem endgame atLeaf eligible]
 
-/-- No mark can occur below a pre-leaf node: in its children at `leaf` empties
+/-- No mark can occur below a pre-leaf node (`search_pre_leaf` only runs when
+`frame.depth = leaf + 1 < MIN_ETC_DEPTH`): in its children at `leaf` empties
 and their null-window solves. -/
 theorem no_mark_under_pre_leaf {h : History} (r : Reachable h) {leaf sel : Nat}
-    (config : LeafConfig leaf sel) : ¬Mark h sel leaf := by
+    (config : LeafConfig leaf sel) (belowEtc : leaf + 1 < minEtcDepth) : ¬Mark h sel leaf := by
   obtain ⟨inv, bnd⟩ := reachable_invariants r
-  rcases config with shallow | ⟨wide, exactSel⟩
+  rcases config with shallow | ⟨_, exactSel⟩
   · exact no_mark_below_probcut inv shallow
-  · subst wide exactSel
+  · subst exactSel
     intro m
     cases m with
     | ttHit e mem _ _ eligible selective => exact selective (Nat.le_antisymm (bnd e mem) eligible)
     | probcut _ _ _ on => simp [enabled] at on
-    | etc k inTree deep => simp [minEtcDepth, maxNwsEmpties] at deep inTree; omega
-    | ancestor k inTree deep => simp [ancestorMinDepth, maxNwsEmpties, depthToNws] at deep inTree; omega
+    | etc k inTree deep => omega
+    | ancestor k inTree deep => simp [ancestorMinDepth, minEtcDepth, depthToNws] at deep belowEtc; omega
 
 /-- Finding 1's proposed fix: keep `ctx.selectivity` when a child marked an event. -/
 def preLeafFixedSel (sel : Nat) (events : Bool) : Nat := if events then sel else exact
 
 /-- Finding 1: the proposed fix stores the same selectivity as the current code. -/
 theorem pre_leaf_fix_is_noop {h : History} (r : Reachable h) {leaf sel : Nat}
-    (config : LeafConfig leaf sel) (events : Bool) (marked : events = true → Mark h sel leaf) :
+    (config : LeafConfig leaf sel) (belowEtc : leaf + 1 < minEtcDepth)
+    (events : Bool) (marked : events = true → Mark h sel leaf) :
     preLeafFixedSel sel events = exact := by
   cases events with
   | false => rfl
-  | true => exact absurd (marked rfl) (no_mark_under_pre_leaf r config)
+  | true => exact absurd (marked rfl) (no_mark_under_pre_leaf r config belowEtc)
 
 /-! Mutant: a PV node that keeps `ctx.selectivity` without the event check
 publishes a selective entry at 12 empties, and both findings become real. -/

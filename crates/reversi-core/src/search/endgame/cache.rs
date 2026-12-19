@@ -154,9 +154,9 @@ impl EndGameCache<Deep> {
     /// Computes a depth-partitioned slot for a deep endgame position.
     ///
     /// Partitions the backing table into two disjoint regions whenever it
-    /// holds at least four entries:
-    /// - `[0, len - len / 4)` (75%) for `n_empties <= split_empties`
-    /// - `[len - len / 4, len)` (25%) for `n_empties > split_empties`
+    /// holds at least three entries:
+    /// - `[0, len - (len * 3) / 8)` (62.5%) for `n_empties <= split_empties`
+    /// - `[len - (len * 3) / 8, len)` (37.5%) for `n_empties > split_empties`
     #[inline(always)]
     pub fn slot_for_empties(
         &self,
@@ -165,7 +165,7 @@ impl EndGameCache<Deep> {
         split_empties: u32,
     ) -> CacheSlot<Deep> {
         let len = self.table.len();
-        let high_len = len >> 2;
+        let high_len = (len * 3) >> 3;
         let low_len = len - high_len;
         let (base, region_len) = if n_empties <= split_empties || high_len == 0 {
             (0, low_len)
@@ -460,7 +460,7 @@ mod tests {
 
         for len in [1usize, 2, 3, 4, 5, 7, 8, 15, 16, 1024] {
             let cache = EndGameCache::<Deep>::new(len * size_of::<RawEntry>());
-            let high_len = len >> 2;
+            let high_len = (len * 3) >> 3;
             let low_len = len - high_len;
 
             for &key in &keys {

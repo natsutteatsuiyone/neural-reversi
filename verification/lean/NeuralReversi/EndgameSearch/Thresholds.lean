@@ -9,6 +9,6 @@ module
 namespace NeuralReversi.EndgameSearch.Thresholds
 
 /-- `MIN_EC_ETC_EMPTIES`: the fewest empties at which the deep search tries enhanced cutoffs. -/
-def minEcEtcEmpties : Nat := 12
+def minEcEtcEmpties : Nat := 13
 
 end NeuralReversi.EndgameSearch.Thresholds

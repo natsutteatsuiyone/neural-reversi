@@ -185,15 +185,26 @@ fn search_root_with_leaf(
     thread: &mut SearchThread<'_>,
 ) -> Score {
     // Selective searches still need ProbCut at 13 empties.
-    let wide_leaf = ctx.n_empties >= 26 && ctx.selectivity == Selectivity::None;
+    let wide_leaf_depth = if ctx.selectivity == Selectivity::None {
+        if ctx.n_empties >= 31 {
+            Some(MAX_NWS_EMPTIES)
+        } else if ctx.n_empties >= 29 {
+            Some(DEPTH_TO_NWS + 2)
+        } else if ctx.n_empties >= 25 {
+            Some(DEPTH_TO_NWS + 1)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let (leaf, defer) = (ctx.abdada.leaf_depth, ctx.abdada.defer_depth);
-    if wide_leaf {
-        ctx.abdada
-            .configure_depths(MAX_NWS_EMPTIES, defer.max(MAX_NWS_EMPTIES + 1));
+    if let Some(wl) = wide_leaf_depth {
+        ctx.abdada.configure_depths(wl, defer.max(wl + 1));
     }
     let score =
         search::<Root, EndGameStrategy>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
-    if wide_leaf {
+    if wide_leaf_depth.is_some() {
         ctx.abdada.configure_depths(leaf, defer);
     }
     score

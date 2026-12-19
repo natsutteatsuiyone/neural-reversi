@@ -66,13 +66,13 @@ theorem deepOrder_members (mc : X86Config) (fc : FlipConfig) (b : Position)
 def DeepOrderContract : Prop :=
   ∀ (mc : X86Config) (fc : FlipConfig) (b : Position) (history : List Store)
     (address : Address) (alpha : Int) (paired : Bool),
-    (Board.emptyCount b.val).toNat ≤ 13 →
+    (Board.emptyCount b.val).toNat ≤ 15 →
     EndgameCutoffs.beforeMoves fc b.val history address .deep alpha
       ((legalSquares mc b.val).map Subtype.val) = none →
     let flips := fun sq => Flip.Dispatch.resultValue fc sq b.val.player b.val.opponent
     let generated := MoveList.SmallGenerate.generate paired (fun sq => flips sq == b.val.opponent)
       (MoveList.SmallGenerate.candidates mc b.val)
-    generated.1 = true ∧ generated.2.length ≤ 13 ∧
+    generated.1 = true ∧ generated.2.length ≤ 15 ∧
       (deepOrder mc fc b).map (evaluated mc fc b) =
         MoveList.BestFirst.ordered EvaluatedMove.value (generated.2.map (evaluateMove mc fc b.val)) ∧
       ∀ sq ∈ deepOrder mc fc b,
