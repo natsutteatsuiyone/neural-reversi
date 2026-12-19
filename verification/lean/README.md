@@ -90,7 +90,7 @@ control protocol on which those conditions depend.
 
 | Module | Proven property |
 | --- | --- |
-| [`Engine/Admission.lean`](NeuralReversi/Engine/Admission.lean) | The asynchronous search guard accepts exactly the disjoint boards with at least four discs. A positive CPU count bounds the pool size together with the 64-thread limit. A single checked counter issues distinct game IDs across engines for every finite history and rejects allocation at `u64::MAX`. |
+| [`Engine/Admission.lean`](NeuralReversi/Engine/Admission.lean) | The asynchronous search guard accepts exactly the disjoint boards with at least four discs. A positive CPU count bounds the pool size. A single checked counter issues distinct game IDs across engines for every finite history and rejects allocation at `u64::MAX`. |
 | [`Engine/Turn.lean`](NeuralReversi/Engine/Turn.lean) | For every accepted finite history and arbitrary request identities, `busy` is true exactly when a turn is held, and at most one request holds it. Cancellation and wakeups do not grant a turn. A second acquisition requires an intervening release by the previous holder. |
 | [`Engine/SharedTable.lean`](NeuralReversi/Engine/SharedTable.lean) | Any finite operation history preserves the two-member admission bound. Divergence is permanent and invokes duplication at most once, even if the weak source expires. Foreign-engine turns are rejected. |
 | [`Threading/StopTokenLifecycle.lean`](NeuralReversi/Threading/StopTokenLifecycle.lean) | Token registrations correspond to live attachments through arbitrary serialized-run histories. After detachment, an old token cannot change the pool's abort word until explicitly attached there again, including when the actual 32-bit generation wraps or repeats. |

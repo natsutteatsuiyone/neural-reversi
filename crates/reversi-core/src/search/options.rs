@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::constants::MAX_THREADS;
 use crate::eval::EvalMode;
 use crate::level::Level;
 
@@ -62,7 +61,7 @@ impl Default for SearchOptions {
     fn default() -> Self {
         SearchOptions {
             tt_mb_size: 512,
-            n_threads: available_cpus().min(MAX_THREADS),
+            n_threads: available_cpus(),
             eval_path: None,
             eval_sm_path: None,
         }

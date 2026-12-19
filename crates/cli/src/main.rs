@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Parser, Subcommand};
 use config::EngineConfig;
-use reversi_core::constants::MAX_THREADS;
 use reversi_core::level::MAX_LEVEL;
 
 fn parse_usize_range<const LO: usize, const HI: usize>(s: &str) -> Result<usize, String> {
@@ -93,7 +92,7 @@ struct EngineParams {
 
     #[arg(
         long,
-        value_parser = parse_usize_range::<1, MAX_THREADS>,
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
         help = "Number of search threads, lowered to the CPU count [default: CPU count]"
     )]
     threads: Option<usize>,
@@ -398,13 +397,10 @@ mod tests {
     }
 
     #[test]
-    fn threads_must_be_within_the_engine_limit() {
-        let max = MAX_THREADS.to_string();
-        let over = (MAX_THREADS + 1).to_string();
+    fn threads_must_be_at_least_one() {
         assert!(accepted(&["--threads", "1"]));
-        assert!(accepted(&["gtp", "--threads", &max]));
+        assert!(accepted(&["gtp", "--threads", "128"]));
         assert!(value_rejected(&["--threads", "0"]));
-        assert!(value_rejected(&["gtp", "--threads", &over]));
     }
 
     #[test]

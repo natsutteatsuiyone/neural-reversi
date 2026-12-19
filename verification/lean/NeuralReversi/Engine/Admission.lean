@@ -9,7 +9,7 @@ open Board
 def accepts (empty : Nat) : Bool := decide (empty ≤ 60)
 
 def poolSize (cpus : Nat) (requested : Option Nat) : Nat :=
-  min 64 (max 1 (min (requested.getD cpus) cpus))
+  max 1 (min (requested.getD cpus) cpus)
 
 /-- A successful checked atomic update returns the old value and publishes its successor.
     At exhaustion the update fails before publishing or issuing an ID. -/
@@ -48,8 +48,8 @@ def Contract : Prop :=
       4 ≤ (playerCount b).toNat + (opponentCount b).toNat)) ∧
   (∀ cpus requested, 0 < cpus →
     let size := poolSize cpus requested
-    1 ≤ size ∧ size ≤ cpus ∧ size ≤ 64 ∧
-      size = min (max 1 (requested.getD cpus)) (min cpus 64)) ∧
+    1 ≤ size ∧ size ≤ cpus ∧
+      size = min (max 1 (requested.getD cpus)) cpus) ∧
   (∀ next history, Issued next history →
     (history.map Prod.snd).Nodup ∧ next < 2 ^ 64) ∧
   (∀ next, allocate next = none ↔ 2 ^ 64 - 1 ≤ next)

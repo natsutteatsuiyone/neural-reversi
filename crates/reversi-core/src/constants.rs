@@ -11,6 +11,3 @@ pub const CACHE_LINE_SIZE: usize = 64;
 
 /// Maximum number of plies stored in the search stack.
 pub const MAX_PLY: usize = 61;
-
-/// Maximum number of threads supported.
-pub const MAX_THREADS: usize = 64;

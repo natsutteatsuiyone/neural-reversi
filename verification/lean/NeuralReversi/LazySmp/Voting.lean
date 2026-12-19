@@ -170,11 +170,13 @@ private theorem fold_bounds {lowest : Int} (bs : List Ballot) (votes : Fin 64 �
 
 def VoteArithmeticContract : Prop :=
   ∀ (ballots visited tail : List Ballot) (lowest : Int), visited ++ tail = ballots →
-    ballots.length ≤ 64 → (∀ b ∈ ballots, BoundedBallot b) →
+    3947400 * (ballots.length : Int) < 2 ^ 63 → (∀ b ∈ ballots, BoundedBallot b) →
     (ballots.map Ballot.score).min? = some lowest →
     (∀ b ∈ ballots, 256 ≤ b.score - lowest + 256 ∧ b.score - lowest + 256 ≤ 65790 ∧
       256 ≤ weight lowest b ∧ weight lowest b ≤ 3947400) ∧
-    ∀ sq, 0 ≤ totals lowest visited sq ∧ totals lowest visited sq ≤ 252633600
+    ∀ sq, 0 ≤ totals lowest visited sq ∧
+      totals lowest visited sq ≤ 3947400 * (visited.length : Int) ∧
+      totals lowest visited sq < 2 ^ 63
 
 theorem voteArithmeticContract_proven : VoteArithmeticContract := by
   intro ballots visited tail lowest joined count valid minimum
@@ -184,12 +186,12 @@ theorem voteArithmeticContract_proven : VoteArithmeticContract := by
   have checked (b : Ballot) (mem : b ∈ ballots) :=
     weight_bounds floor (bound _ (List.mem_map_of_mem mem)) (valid b mem)
   refine ⟨checked, fun sq => ?_⟩
-  have size : visited.length ≤ 64 := by rw [← joined, List.length_append] at count; omega
+  have size : visited.length ≤ ballots.length := by rw [← joined, List.length_append]; omega
   have safe := fold_bounds visited (fun _ => 0) sq (fun b mem => by
     have bnd := checked b (joined ▸ List.mem_append_left _ mem)
     exact ⟨by have := bnd.2.2.1; omega, bnd.2.2.2⟩)
   change 0 ≤ totals lowest visited sq ∧ totals lowest visited sq ≤ 0 + 3947400 * (visited.length : Int) at safe
-  exact ⟨safe.1, by have := safe.2; omega⟩
+  exact ⟨safe.1, by have := safe.2; omega, by have := safe.2; omega⟩
 
 example : (winner [⟨63, 0, 10⟩, ⟨0, 0, 10⟩]).map Prod.fst = some 0 := by decide
 

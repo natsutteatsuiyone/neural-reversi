@@ -9,7 +9,6 @@ pub use games::{Finished, GameId, SearchKind, SearchStart};
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use crate::constants::MAX_THREADS;
 use crate::eval::Eval;
 use crate::search::Search;
 use crate::search::options::{SearchOptions, available_cpus};
@@ -52,10 +51,10 @@ impl Engine {
     /// Creates an engine with preloaded evaluation networks.
     ///
     /// The thread count defaults to the available CPU count and is capped
-    /// by that count and [`MAX_THREADS`].
+    /// by that count (at least 1).
     pub fn from_eval(eval: Arc<Eval>, tt_mb_size: usize, n_threads: Option<usize>) -> Self {
         let cpus = available_cpus();
-        let n_threads = n_threads.unwrap_or(cpus).min(cpus).clamp(1, MAX_THREADS);
+        let n_threads = n_threads.unwrap_or(cpus).min(cpus).max(1);
 
         Self {
             eval,
