@@ -21,11 +21,23 @@ def lookupRun (endian : Bool) (player opponent : Word) (w : Nat → Word) : List
     else
       ⟨[.load .sequence .acquire, .load (.payload .player) .relaxed, .load (.payload .opponent) .relaxed], none⟩
 
-def lookupCluster (clusters key player opponent : Word) (read : Nat → Word → Word → Option EntryData) : Option EntryData :=
-  if let some hit := read (Clear.getClusterIdx key clusters) player opponent then
-    some hit
+def lookupCluster (clusters key player opponent : Word) (loadPlayer loadOpponent : Nat → Word) (read : Nat → Word → Word → Option EntryData) : Option EntryData :=
+  if (sameBoardBits (loadPlayer (Clear.getClusterIdx key clusters)) (loadOpponent (Clear.getClusterIdx key clusters)) player opponent || sameBoardBits (loadPlayer ((Clear.getClusterIdx key clusters) + 1)) (loadOpponent ((Clear.getClusterIdx key clusters) + 1)) player opponent) then
+    if sameBoardBits (loadPlayer (Clear.getClusterIdx key clusters)) (loadOpponent (Clear.getClusterIdx key clusters)) player opponent then
+      if let some hit := read (Clear.getClusterIdx key clusters) player opponent then
+        some hit
+      else
+        if sameBoardBits (loadPlayer ((Clear.getClusterIdx key clusters) + 1)) (loadOpponent ((Clear.getClusterIdx key clusters) + 1)) player opponent then
+          read ((Clear.getClusterIdx key clusters) + 1) player opponent
+        else
+          none
+    else
+      if sameBoardBits (loadPlayer ((Clear.getClusterIdx key clusters) + 1)) (loadOpponent ((Clear.getClusterIdx key clusters) + 1)) player opponent then
+        read ((Clear.getClusterIdx key clusters) + 1) player opponent
+      else
+        none
   else
-    read ((Clear.getClusterIdx key clusters) + 1) player opponent
+    none
 
 def probeSlots (clusters key : Word) : Nat × Nat :=
   ((Clear.getClusterIdx key clusters), ((Clear.getClusterIdx key clusters) + 1))

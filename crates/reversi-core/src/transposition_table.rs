@@ -809,12 +809,36 @@ impl TranspositionTable {
         // `0..cluster_count * CLUSTER_SIZE`, so `cluster_idx` and
         // `cluster_idx + 1` are both in bounds while `CLUSTER_SIZE` is 2.
         let entry0 = unsafe { self.entries.get_unchecked(cluster_idx) };
-        if let Some(data) = entry0.read_for_lookup(board_player, board_opponent) {
+        let entry1 = unsafe { self.entries.get_unchecked(cluster_idx + 1) };
+
+        // Fast-reject board mismatches across both slots in parallel without
+        // touching either `seq` word. Any candidate match is fully validated
+        // through `read_for_lookup` below.
+        let match0 = same_board_bits(
+            entry0.player.load(Ordering::Relaxed),
+            entry0.opponent.load(Ordering::Relaxed),
+            board_player,
+            board_opponent,
+        );
+        let match1 = same_board_bits(
+            entry1.player.load(Ordering::Relaxed),
+            entry1.opponent.load(Ordering::Relaxed),
+            board_player,
+            board_opponent,
+        );
+        if !(match0 | match1) {
+            return None;
+        }
+
+        if match0 && let Some(data) = entry0.read_for_lookup(board_player, board_opponent) {
             return Some(data);
         }
 
-        let entry1 = unsafe { self.entries.get_unchecked(cluster_idx + 1) };
-        entry1.read_for_lookup(board_player, board_opponent)
+        if match1 {
+            return entry1.read_for_lookup(board_player, board_opponent);
+        }
+
+        None
     }
 
     /// Probes the cluster for `board`.

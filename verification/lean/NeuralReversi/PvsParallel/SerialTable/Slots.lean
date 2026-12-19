@@ -45,6 +45,7 @@ private theorem slot_at (im : Image l) (i : l.Index) : slotAt im i.val = im.get 
 /-- Both the retained slot and the ETC reads use the absolute cluster selected by the native board hash. -/
 theorem Image.lookup_cluster (im : Image l) (b : Position) :
     ReaderMir.lookupCluster l.clusters (Board.Hash.hash l.bigEndian b.val) b.val.player b.val.opponent
+      (fun i => (slotAt im i).player) (fun i => (slotAt im i).opponent)
       (fun i p o => (ReaderMir.lookupRun l.bigEndian p o (lookupWords (slotAt im i))).2) = im.lookup b := by
   unfold ReaderMir.lookupCluster
   have atSlot (i : Fin 2) : (ReaderMir.lookupRun l.bigEndian b.val.player b.val.opponent (lookupWords
@@ -52,11 +53,36 @@ theorem Image.lookup_cluster (im : Image l) (b : Position) :
       im.lookupSlot b i := by
     rw [show Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + i.val = (l.index b i).val from rfl,slot_at,lookup_mir]
     rfl
+  have mismatch (i : Fin 2) :
+      sameBoardBits
+          (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + i.val)).player
+          (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + i.val)).opponent
+          b.val.player b.val.opponent = false →
+      im.lookupSlot b i = none := by
+    intro neq
+    rw [← atSlot i]
+    have diff : ¬ ((slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + i.val)).player = b.val.player ∧
+        (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + i.val)).opponent = b.val.opponent) := by
+      rw [← sameBoardBits_exact]
+      simp [neq]
+    simp [ReaderMir.lookupRun,lookupWords,sameBoardBits_exact,diff]
+    split <;> rfl
   have front := atSlot 0
   have back := atSlot 1
-  simp only [Fin.val_zero,Nat.add_zero,Fin.val_one] at front back
+  have miss0 := mismatch 0
+  have miss1 := mismatch 1
+  simp only [Fin.val_zero,Nat.add_zero,Fin.val_one] at front back miss0 miss1
   simp only [front,back]
-  cases read : im.lookupSlot b 0 <;> simp [Image.lookup,read]
+  cases hm0 : sameBoardBits (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters)).player
+      (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters)).opponent
+      b.val.player b.val.opponent <;>
+    cases hm1 : sameBoardBits (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + 1)).player
+      (slotAt im (Clear.getClusterIdx (Board.Hash.hash l.bigEndian b.val) l.clusters + 1)).opponent
+      b.val.player b.val.opponent
+  · simp [Image.lookup,miss0 hm0,miss1 hm1]
+  · simp [Image.lookup,miss0 hm0]
+  · cases read : im.lookupSlot b 0 <;> simp [Image.lookup,read,miss1 hm1]
+  · cases read : im.lookupSlot b 0 <;> simp [Image.lookup,read]
 
 private def observed (im : Image l) (b : Position) (i : Fin 2) :=
   ProbeRetry.classify (Cutoffs.key b) (sample l.bigEndian (im.cell b i))

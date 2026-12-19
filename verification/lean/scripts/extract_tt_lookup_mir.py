@@ -52,9 +52,12 @@ def lower(body, fields, env, atomic, stop=None):
             if re.fullmatch(r"PlaceMention\(_\d+\);", statement):
                 continue
             lhs, rhs = statement.removesuffix(";").split(" = ", 1)
-            if m := re.fullmatch(r"&\(\(\*_1\)\.(\d+): std::sync::atomic::Atomic<u64>\)", rhs):
-                checked(atomic, "read on non-entry")
-                value = fields[int(m[1])]
+            if m := re.fullmatch(r"&\(\(\*(_\d+)\)\.(\d+): std::sync::atomic::Atomic<u64>\)", rhs):
+                if atomic:
+                    checked(m[1] == "_1", "read on non-entry")
+                    value = fields[int(m[2])]
+                else:
+                    value = ("field", env[m[1]], fields[int(m[2])])
             elif rhs == "&((*_1).0: util::aligned_buffer::AlignedBuffer<transposition_table::TTEntry>)":
                 checked(not atomic, "entries on non-table")
                 value = "entries"
@@ -64,6 +67,10 @@ def lower(body, fields, env, atomic, stop=None):
                 value = env[m[1]]
             elif m := re.fullmatch(r"BitAnd\(move (_\d+), const 1_u64\)", rhs):
                 value = f"({env[m[1]]} &&& 1)"
+            elif m := re.fullmatch(r"BitOr\((?:copy|move) (_\d+), (?:copy|move) (_\d+)\)", rhs):
+                value = f"({env[m[1]]} || {env[m[2]]})"
+            elif m := re.fullmatch(r"Not\((?:copy|move) (_\d+)\)", rhs):
+                value = f"(!{env[m[1]]})"
             elif m := re.fullmatch(r"(Eq|Ne)\(move (_\d+), (?:const 0_u64|move (_\d+))\)", rhs):
                 op = "=" if m[1] == "Eq" else "≠"
                 value = f"{env[m[2]]} {op} {env[m[3]] if m[3] else '0'}"
@@ -91,8 +98,15 @@ def lower(body, fields, env, atomic, stop=None):
             args = [env[re.fullmatch(r"move (_\d+)", x)[1]] for x in args.split(", ")]
             if name == "Atomic::<u64>::load":
                 loc, mode = args
-                env[dest] = f"(w {len(actions)})"
-                actions = actions + [f".load {loc} {mode}"]
+                if atomic:
+                    env[dest] = f"(w {len(actions)})"
+                    actions = actions + [f".load {loc} {mode}"]
+                else:
+                    kind, slot_idx, field = loc
+                    checked(kind == "field" and mode == ".relaxed", f"unexpected cluster atomic load {loc} {mode}")
+                    checked(field in ("(.payload .player)", "(.payload .opponent)"), f"unexpected pre-filter field {field}")
+                    fn = "loadPlayer" if field == "(.payload .player)" else "loadOpponent"
+                    env[dest] = f"({fn} {slot_idx})"
             elif name == "fence":
                 mode, = args
                 actions = actions + [f".fence {mode}"]
@@ -228,7 +242,7 @@ def render(dump, repo):
         "@[expose] public section", "", "namespace NeuralReversi.TranspositionTable.ReaderMir", "", "open SeqLock (Word)", "",
         "def lookupRun (endian : Bool) (player opponent : Word) (w : Nat → Word) : List AtomicAction × Option EntryData :=",
         *lower(slot, fields, {"_2": "player", "_3": "opponent"}, True), "",
-        "def lookupCluster (clusters key player opponent : Word) (read : Nat → Word → Word → Option EntryData) : Option EntryData :=",
+        "def lookupCluster (clusters key player opponent : Word) (loadPlayer loadOpponent : Nat → Word) (read : Nat → Word → Word → Option EntryData) : Option EntryData :=",
         *lower(cluster, fields, {"_1": "table", "_2": "board", "_3": "key"}, False), "",
         "def probeSlots (clusters key : Word) : Nat × Nat :=", *locations, "",
         "def probeSecond (query : ProbeRetry.Key) : Option (ProbeRetry.Key × EntryData) → Bool",
