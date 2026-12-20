@@ -3819,6 +3819,8 @@ dependencies = [
  "colored",
  "num-format",
  "reversi-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

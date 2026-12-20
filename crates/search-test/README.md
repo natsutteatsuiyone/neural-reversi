@@ -9,15 +9,17 @@ Search test suite runner for measuring the search performance of Reversi (Othell
 | `--depth` or `-d` | Maximum search depth in plies | 60 |
 | `--time` or `-t` | Search time limit per position in milliseconds (conflicts with `--depth` and `--selective-only`) | - |
 | `--hash-size` | Transposition table size in MB | 1024 |
-| `--threads` | Number of parallel search threads | System default |
+| `--threads` | Number of parallel search threads, at least 1 | System default |
 | `--pin-threads` | Bind each search thread to its own CPU: one per core, largest L3 cache first, SMT siblings last (Windows only) | Off |
 | `--problem` | Problem set to run: preset name or `.obf` file path. Repeatable. | All `.obf` files in problem directory |
 | `--problem-dir` | Path to the directory containing `.obf` problem files | Auto-discovered |
 | `--verbose` or `-v` | Enable verbose output with per-iteration search statistics | Off |
-| `--multipv` | Multi-PV mode: score every legal move and compare against OBF per-move scores | Off |
+| `--multipv` | Score every legal move against OBF scores. Conflicts with `--move-loss` and `--solve-reference`. | Off |
 | `--move-loss` | Solve each move an endgame level chooses, and report how good the moves are per level | Off |
 | `--solve-reference` | Judge each endgame level against the run's own exact solve instead of the OBF score (for positions without exact scores) | Off |
 | `--selective-only` | Skip the exact solve at the end of the endgame ladder; judge the levels against the OBF score | Off |
+| `--save FILE` | Write a new JSON baseline. Conflicts with `--compare`. | Off |
+| `--compare FILE` | Compare this run with a saved baseline. | Off |
 
 ### Presets
 
@@ -28,6 +30,10 @@ The `--problem` option accepts the following preset names:
 | `fforum` | Loads all FFO Forum files (`fforum-1-19.obf` through `fforum-60-79.obf`) |
 
 Any other name is treated as `<name>.obf` in the problem directory. You can also pass a direct path to any `.obf` file.
+
+If you specify `--problem`, every requested file must load and contain at least
+one case. This includes all four files in `fforum`. Without `--problem`, the
+runner warns and skips unreadable, invalid, or empty files.
 
 ### Problem Directory Discovery
 
@@ -89,6 +95,30 @@ cargo run -p search-test --release -- --problem fforum -v
 cargo run -p search-test --release -- --problem fforum-1-19.obf --depth 12 --multipv
 ```
 
+### Compare two engine revisions
+
+Save the first run to a new file. The runner refuses to overwrite an existing file.
+
+```bash
+cargo run -p search-test --release -- --problem hard-20 --depth 12 --threads 1 --save baseline.json
+```
+
+After changing the engine, repeat the run with the same settings.
+
+```bash
+cargo run -p search-test --release -- --problem hard-20 --depth 12 --threads 1 --compare baseline.json
+```
+
+The JSON includes the build's Git commit when available, evaluation weight
+filenames, search settings, and one record per position. Each record contains
+the OBF position and scores, source file stem and line, elapsed nanoseconds,
+nodes, depth, selectivity, principal variation, score, and search counters.
+
+Before searching, `--compare` checks the settings, including effective thread
+count, thread pinning, hash size, and weight filenames. It matches positions by
+board, side to move, and OBF scores. Files and lines can change order. Duplicate
+positions must occur equally often and are paired in occurrence order.
+
 ## Output Format
 
 Results are displayed per file, each with a tabular section:
@@ -103,6 +133,24 @@ Results are displayed per file, each with a tabular section:
 - **Expected**: The known optimal score and best moves
 
 When multiple files are loaded, an overall statistics summary is printed at the end.
+
+### Baseline comparison
+
+The comparison covers all matched positions. It uses OBF scores even with
+`--solve-reference`. Time, nodes, NPS, MAE, and mean move loss show relative
+changes. Best move shows the difference in percentage points. The W/D/L flips
+row counts positions where the unrounded score and the OBF score disagree
+on win, draw, or loss. The change column shows the difference in counts.
+
+Move loss is the best listed score minus the score of the selected move.
+The comparison includes a position only if the OBF lists both runs' choices.
+The coverage line gives this count out of all non-pass positions. This
+calculation requires no extra searches and runs independently of `--move-loss`.
+
+`N/A` marks unavailable metrics and relative changes with a zero baseline.
+The report lists up to ten positions with the largest percentage increases
+in nodes. Increases from zero appear first. File names and line numbers refer
+to the current run.
 
 ### Multi-PV Mode
 
@@ -166,11 +214,21 @@ After each file section, aggregate statistics are displayed:
 - **MAE**: Mean Absolute Error of scores
 - **RMSE**: Root mean squared error of scores
 
+The runner accepts `PS` and `PA` as pass markers and reports both as `PS`.
+If neither side can move, it reports the line number and skips the finished game.
+Pass positions contribute to score and performance statistics. Best move
+and Top 2/3 exclude them and show `N/A` if every position is a pass.
+Time totals and NPS use the original durations before display rounding.
+
 ### Endgame Levels
 
 If the search reaches the endgame, an `### Endgame Levels` table follows, with
 one row per selectivity level. Each row counts only that level's own
 iteration; nodes and time do not include earlier levels.
+
+With `--solve-reference`, the main statistics still use the OBF labels.
+Only the level table uses the run's exact solves. The report counts
+incomplete solves separately and excludes them from every level.
 
 - **exact**: Positions where the level's score equals the expected score (the OBF score, or the run's own exact solve with `--solve-reference`)
 - **MAE**: Mean absolute score error at that level

@@ -13,8 +13,9 @@
 //! - trailing `%` comments, which are stripped before parsing;
 //! - lines with zero or more `;`-separated `move:score` segments;
 //! - move-score segments in any order, which are stably sorted by descending score;
-//! - `PS:<score>` segments (in any letter case), which give the score of a pass
+//! - `PS:<score>` or `PA:<score>` segments (in any letter case), which give the score of a pass
 //!   position; the last one wins;
+//! - a bare final score on a board where neither side can play;
 //! - sentinel `--:<score>` segments, which are filtered out without reading the score;
 //! - scores with leading `+` signs, which are dropped before the integer is
 //!   parsed (so `+-4` reads as -4).
@@ -41,9 +42,10 @@ pub struct ObfPosition {
     /// retain their file order. Empty when no move segments were present.
     /// Sentinel entries (`--:<score>`) are not included.
     move_scores: Vec<(Square, i32)>,
-    /// Score from a `PS:<score>` segment for pass positions.
+    /// Score from a `PS:<score>` or `PA:<score>` segment for pass positions.
     /// `None` when no such segment was present.
     pass_score: Option<i32>,
+    terminal_score: Option<i32>,
 }
 
 impl ObfPosition {
@@ -68,21 +70,27 @@ impl ObfPosition {
 
         let mut move_scores = Vec::new();
         let mut pass_score = None;
+        let mut terminal_score = None;
 
         for segment in segments {
             let segment = segment.trim();
             if segment.is_empty() {
                 continue;
             }
-            let (key, value) =
-                segment
-                    .split_once(':')
-                    .ok_or_else(|| ParseObfError::InvalidSegment {
-                        segment: segment.to_string(),
-                    })?;
+            let Some((key, value)) = segment.split_once(':') else {
+                if board.is_game_over()
+                    && let Ok(score) = parse_score(segment)
+                {
+                    terminal_score = Some(score);
+                    continue;
+                }
+                return Err(ParseObfError::InvalidSegment {
+                    segment: segment.to_string(),
+                });
+            };
             let key = key.trim();
 
-            if key.eq_ignore_ascii_case("PS") {
+            if key.eq_ignore_ascii_case("PS") || key.eq_ignore_ascii_case("PA") {
                 pass_score = Some(parse_score(value)?);
                 continue;
             }
@@ -106,16 +114,17 @@ impl ObfPosition {
             side_to_move,
             move_scores,
             pass_score,
+            terminal_score,
         }))
     }
 
-    /// Returns `true` for a line that lists a `PS:` score and no moves.
+    /// Returns `true` for a line that lists a pass score and no moves.
     pub fn is_pass(&self) -> bool {
         self.pass_score.is_some() && self.move_scores.is_empty()
     }
 
     /// Returns the expected outcome score: the best-listed move's score when
-    /// moves are present, otherwise the `PS:` value.
+    /// moves are present, otherwise the pass or final score.
     ///
     /// `None` when neither is available.
     pub fn expected_score(&self) -> Option<i32> {
@@ -123,6 +132,7 @@ impl ObfPosition {
             .first()
             .map(|(_, s)| *s)
             .or(self.pass_score)
+            .or(self.terminal_score)
     }
 
     /// Returns the score of the given move, or `None` if it is not listed.
@@ -434,6 +444,22 @@ mod tests {
         let bare = parse(&format!("{INITIAL_BOARD}X"));
         assert!(!bare.is_pass());
         assert_eq!(bare.expected_score(), None);
+    }
+
+    #[test]
+    fn bare_score_requires_a_terminal_board_and_is_not_a_pass() {
+        let pos = parse("-X--------X---XX---XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX O; -64;");
+        assert!(!pos.is_pass());
+        assert_eq!(pos.expected_score(), Some(-64));
+        assert!(ObfPosition::parse(&format!("{INITIAL_BOARD} X; -64;")).is_err());
+    }
+
+    #[test]
+    fn accepts_the_pa_pass_marker_from_full_15() {
+        let pos =
+            parse("OXXO----XXXO----XXOOOO-OXXXOXOO-XOXXXOO-XXXXXO--XXXXXO--XXXXXXXX O; PA:-58;");
+        assert!(pos.is_pass());
+        assert_eq!(pos.expected_score(), Some(-58));
     }
 
     #[test]

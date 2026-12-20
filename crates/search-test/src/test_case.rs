@@ -18,7 +18,7 @@ pub struct TestCase {
 
 impl TestCase {
     /// Wrap an [`ObfPosition`] as a test case. Errors if the position carries
-    /// no test data (no scored moves and no `PS:` score).
+    /// no test data.
     pub(crate) fn new(line_number: usize, position: ObfPosition) -> Result<Self, String> {
         let expected_score = position
             .expected_score()
@@ -85,11 +85,11 @@ pub struct ProblemSet {
 
 /// Load `.obf` files matching the given specifiers. Each specifier is either
 /// a preset name (`fforum`, `hard-20`, ...) or a file path ending in `.obf`.
-pub fn load_problems(specifiers: &[String], problem_dir: &Path) -> Vec<ProblemSet> {
+pub fn load_problems(specifiers: &[String], problem_dir: &Path) -> Result<Vec<ProblemSet>, String> {
     specifiers
         .iter()
         .flat_map(|spec| resolve_specifier(spec, problem_dir))
-        .filter_map(|path| load_problem_set(&path))
+        .map(|path| load_problem_set(&path))
         .collect()
 }
 
@@ -113,24 +113,31 @@ pub fn load_all_problems(problem_dir: &Path) -> Vec<ProblemSet> {
         .collect();
     entries.sort();
 
-    entries.iter().filter_map(|p| load_problem_set(p)).collect()
+    entries
+        .iter()
+        .filter_map(|path| match load_problem_set(path) {
+            Ok(set) => Some(set),
+            Err(e) => {
+                eprintln!("Warning: {e}");
+                None
+            }
+        })
+        .collect()
 }
 
-fn load_problem_set(path: &Path) -> Option<ProblemSet> {
-    match parse_obf_file(path) {
-        Ok(cases) => Some(ProblemSet {
-            name: path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            cases,
-        }),
-        Err(e) => {
-            eprintln!("Warning: Failed to load {}: {e}", path.display());
-            None
-        }
+fn load_problem_set(path: &Path) -> Result<ProblemSet, String> {
+    let cases = parse_obf_file(path)?;
+    if cases.is_empty() {
+        return Err(format!("No test cases found in {}", path.display()));
     }
+    Ok(ProblemSet {
+        name: path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        cases,
+    })
 }
 
 fn resolve_specifier(spec: &str, problem_dir: &Path) -> Vec<PathBuf> {
@@ -139,12 +146,7 @@ fn resolve_specifier(spec: &str, problem_dir: &Path) -> Vec<PathBuf> {
         if direct.exists() {
             return vec![direct.to_path_buf()];
         }
-        let in_dir = problem_dir.join(spec);
-        if in_dir.exists() {
-            return vec![in_dir];
-        }
-        eprintln!("Warning: OBF file not found: {spec}");
-        return vec![];
+        return vec![problem_dir.join(spec)];
     }
 
     if spec == "fforum" {
@@ -156,17 +158,10 @@ fn resolve_specifier(spec: &str, problem_dir: &Path) -> Vec<PathBuf> {
         ]
         .iter()
         .map(|name| problem_dir.join(name))
-        .filter(|p| p.exists())
         .collect();
     }
 
-    let path = problem_dir.join(format!("{spec}.obf"));
-    if path.exists() {
-        vec![path]
-    } else {
-        eprintln!("Warning: Problem set not found: {spec}");
-        vec![]
-    }
+    vec![problem_dir.join(format!("{spec}.obf"))]
 }
 
 fn parse_obf_file(path: &Path) -> Result<Vec<TestCase>, String> {
@@ -180,7 +175,15 @@ fn parse_obf_file(path: &Path) -> Result<Vec<TestCase>, String> {
         let Some(pos) = ObfPosition::parse(line).map_err(|e| report(e.to_string()))? else {
             continue;
         };
-        cases.push(TestCase::new(line_number, pos).map_err(report)?);
+        let case = TestCase::new(line_number, pos).map_err(report)?;
+        if case.board().is_game_over() {
+            eprintln!(
+                "Warning: {}:{line_number}: skipping finished game",
+                path.display()
+            );
+            continue;
+        }
+        cases.push(case);
     }
     Ok(cases)
 }
@@ -254,7 +257,7 @@ mod tests {
     const INITIAL_OBF_NO_MOVES: &str =
         "---------------------------OX------XO--------------------------- X;";
     const PASS_OBF: &str =
-        "XXXXOOOOXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX O; PS:-56;";
+        "-OXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX O; PS:-64;";
 
     #[test]
     fn test_case_new_rejects_positions_without_scores_and_formats_ties_and_pass() {
@@ -277,16 +280,17 @@ mod tests {
         let pass_pos = ObfPosition::parse(PASS_OBF).unwrap().unwrap();
         let pass_case = TestCase::new(3, pass_pos).unwrap();
         assert!(pass_case.is_pass());
-        assert_eq!(pass_case.expected_score(), -56);
+        assert_eq!(pass_case.expected_score(), -64);
         assert_eq!(pass_case.expected_moves_str(), "PS");
     }
 
     #[test]
     fn parse_obf_file_skips_blank_lines_and_reports_line_numbers_on_error() {
         let dir = TempDir::new("parse-obf");
+        let terminal = "-X--------X---XX---XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX O; -64;";
         let valid = dir.write(
             "valid.obf",
-            &format!("\n% comment\n{INITIAL_OBF_SCORED}\n\n{PASS_OBF}\n"),
+            &format!("\n% comment\n{INITIAL_OBF_SCORED}\n{terminal}\n{PASS_OBF}\n"),
         );
         let cases = parse_obf_file(&valid).unwrap();
         assert_eq!(cases.len(), 2);
@@ -309,20 +313,32 @@ mod tests {
         dir.write("ignored.txt", "not an obf");
         dir.write("broken.obf", INITIAL_OBF_NO_MOVES);
 
-        // Preset expansion (`fforum`) + named set (`alpha`) + direct file path + missing spec.
+        // Explicit requests must never silently drop part of the suite.
+        for invalid in ["fforum", "broken", "nonexistent.obf"] {
+            assert!(load_problems(&["alpha".into(), invalid.into()], &dir.path).is_err());
+        }
+        dir.write("fforum-40-59.obf", INITIAL_OBF_SCORED);
+        dir.write("fforum-60-79.obf", INITIAL_OBF_SCORED);
         let loaded = load_problems(
             &[
                 "fforum".to_string(),
                 "alpha".to_string(),
                 direct.to_string_lossy().into_owned(),
-                "nonexistent".to_string(),
             ],
             &dir.path,
-        );
+        )
+        .unwrap();
         let names: Vec<_> = loaded.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["fforum-1-19", "fforum-20-39", "alpha", "direct"]
+            vec![
+                "fforum-1-19",
+                "fforum-20-39",
+                "fforum-40-59",
+                "fforum-60-79",
+                "alpha",
+                "direct"
+            ]
         );
 
         // `load_all_problems` sorts `.obf` files, ignores non-`.obf` files, and skips invalid ones.
@@ -330,7 +346,14 @@ mod tests {
         let all_names: Vec<_> = all.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
             all_names,
-            vec!["alpha", "direct", "fforum-1-19", "fforum-20-39"]
+            vec![
+                "alpha",
+                "direct",
+                "fforum-1-19",
+                "fforum-20-39",
+                "fforum-40-59",
+                "fforum-60-79"
+            ]
         );
 
         // Unreadable directory returns empty list without panicking.
