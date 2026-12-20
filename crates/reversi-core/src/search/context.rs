@@ -276,11 +276,6 @@ impl<'a> SearchContext<'a> {
     }
 
     /// Computes the eval-cache key for `board` and prefetches its cache line.
-    ///
-    /// Call before [`update`](Self::update) so the prefetched load overlaps
-    /// the pattern-feature SIMD update, then hand the returned key to
-    /// [`evaluate_main_with_key`](Self::evaluate_main_with_key) for the same
-    /// board.
     #[inline(always)]
     pub fn prefetch_eval_cache(&self, board: &Board) -> u64 {
         let key = board.hash();
@@ -291,9 +286,8 @@ impl<'a> SearchContext<'a> {
     /// Evaluates `board` with the main network, probing the eval cache with
     /// `key`, and applies the search's corrections.
     ///
-    /// `key` must equal `board.hash()`, as returned by
-    /// [`prefetch_eval_cache`](Self::prefetch_eval_cache). Apply the move with
-    /// [`update`](Self::update) before evaluating the child.
+    /// `key` must equal `board.hash()`, and `self`'s pattern features at
+    /// `self.ply()` must already match `board`.
     #[inline(always)]
     pub fn evaluate_main_with_key(&self, board: &Board, key: u64) -> Score {
         let eval = self

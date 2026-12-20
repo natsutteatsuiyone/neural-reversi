@@ -33,6 +33,7 @@ use crate::search::{SearchProgress, SearchTask, midgame};
 use crate::square::Square;
 use crate::stability::stability_cutoff;
 use crate::transposition_table::{Bound, TTEntryData, TTSlot};
+use crate::util::win_sysv64_fn;
 
 #[cfg(test)]
 pub(in crate::search) use self::abdada::MIN_DEFER_DEPTH;
@@ -1034,8 +1035,6 @@ pub(super) fn evaluate_shallow_leaf(
     );
     score
 }
-
-use crate::util::win_sysv64_fn;
 
 win_sysv64_fn! {
     /// Searches with a null window using the endgame cache

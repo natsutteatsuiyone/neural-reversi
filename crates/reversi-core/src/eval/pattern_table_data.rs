@@ -7,7 +7,7 @@
 // `use` statements that depend on the rest of the crate.
 
 pub const NUM_PATTERN_FEATURES: usize = 32;
-/// Padded for SIMD alignment.
+/// SIMD vector length for pattern features (32 `u16` lanes = 64 bytes).
 pub const FEATURE_VECTOR_SIZE: usize = 32;
 pub const BOARD_SQUARES: usize = 64;
 /// Base for pattern encoding (ternary: empty=2, opponent=1, player=0).

@@ -4,13 +4,13 @@ use crate::score::DISC_SCORE_MAX;
 use crate::score::DiscScore;
 use crate::square::Square;
 
-use super::solve1_tables::{COUNT_PAIR, META_HAS_D9, MULT_D9, NEON_PARAMS};
+use super::solve1_tables::{AARCH64_PARAMS, COUNT_PAIR, META_HAS_D9, MULT_D9};
 
 #[inline(always)]
 pub(super) fn solve1(player: u64, alpha: DiscScore, sq: Square) -> DiscScore {
     let alpha = alpha.value();
     // SAFETY: the table has one entry per square.
-    let pp = unsafe { NEON_PARAMS.get_unchecked(sq.index()) };
+    let pp = unsafe { AARCH64_PARAMS.get_unchecked(sq.index()) };
     let meta = pp.meta;
     let c0 = ((meta >> 8) & 0xff) as usize;
     let c1 = ((meta >> 16) & 0xff) as usize;

@@ -464,63 +464,6 @@ fn legal_moves(player: u64, opponent: u64) -> u64 {
     }
 }
 
-/// Portable scalar implementation of `legal_moves`.
-#[inline(always)]
-#[allow(dead_code)]
-fn legal_moves_portable(player: u64, opponent: u64) -> u64 {
-    let h_opp = opponent & HORIZONTAL_MASK;
-
-    let mut flip7 = h_opp & (player << 7);
-    let mut flip9 = h_opp & (player << 9);
-    let mut flip8 = opponent & (player << 8);
-    let mut flip1 = h_opp & (player << 1);
-
-    flip7 |= h_opp & (flip7 << 7);
-    flip9 |= h_opp & (flip9 << 9);
-    flip8 |= opponent & (flip8 << 8);
-    let mut moves = h_opp.wrapping_add(flip1);
-
-    let mut pre7 = h_opp & (h_opp << 7);
-    let mut pre9 = h_opp & (h_opp << 9);
-    let mut pre8 = opponent & (opponent << 8);
-
-    flip7 |= pre7 & (flip7 << 14);
-    flip9 |= pre9 & (flip9 << 18);
-    flip8 |= pre8 & (flip8 << 16);
-    flip7 |= pre7 & (flip7 << 14);
-    flip9 |= pre9 & (flip9 << 18);
-    flip8 |= pre8 & (flip8 << 16);
-
-    moves |= (flip7 << 7) | (flip9 << 9) | (flip8 << 8);
-
-    flip7 = h_opp & (player >> 7);
-    flip9 = h_opp & (player >> 9);
-    flip8 = opponent & (player >> 8);
-    flip1 = h_opp & (player >> 1);
-
-    flip7 |= h_opp & (flip7 >> 7);
-    flip9 |= h_opp & (flip9 >> 9);
-    flip8 |= opponent & (flip8 >> 8);
-    flip1 |= h_opp & (flip1 >> 1);
-
-    pre7 >>= 7;
-    pre9 >>= 9;
-    pre8 >>= 8;
-    let pre1 = h_opp & (h_opp >> 1);
-
-    flip7 |= pre7 & (flip7 >> 14);
-    flip9 |= pre9 & (flip9 >> 18);
-    flip8 |= pre8 & (flip8 >> 16);
-    flip1 |= pre1 & (flip1 >> 2);
-    flip7 |= pre7 & (flip7 >> 14);
-    flip9 |= pre9 & (flip9 >> 18);
-    flip8 |= pre8 & (flip8 >> 16);
-    flip1 |= pre1 & (flip1 >> 2);
-
-    moves |= (flip7 >> 7) | (flip9 >> 9) | (flip8 >> 8) | (flip1 >> 1);
-    moves & !(player | opponent)
-}
-
 /// Reduces a 256-bit vector to a single `u64` by OR-ing all four 64-bit lanes.
 #[cfg(target_arch = "x86_64")]
 macro_rules! horizontal_or_u64 {
@@ -671,85 +614,6 @@ fn legal_moves_avx2(player: u64, opponent: u64) -> u64 {
     moves & empty
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn finish_legal_moves_neon(player: u64, opponent: u64, h_opp: u64, diag: u64) -> u64 {
-    let empty = !(player | opponent);
-
-    // Bit reversal lets the same carry trick scan both horizontal directions.
-    let rp = player.reverse_bits();
-    let rh = h_opp.reverse_bits();
-    let mut moves = h_opp.wrapping_add(h_opp & (player << 1));
-    moves |= rh.wrapping_add(rh & (rp << 1)).reverse_bits();
-
-    // Vertical runs use a parallel-prefix fill; feeding `t2` directly into `t4`
-    // takes the first OR off the critical path.
-    let mut flip8 = opponent & (player << 8);
-    flip8 |= opponent & (flip8 << 8);
-    let mut pre8 = opponent & (opponent << 8);
-    let t2 = pre8 & (flip8 << 16);
-    let t4 = pre8 & (t2 << 16);
-    flip8 |= t2 | t4;
-    moves |= flip8 << 8;
-
-    flip8 = opponent & (player >> 8);
-    flip8 |= opponent & (flip8 >> 8);
-    pre8 >>= 8;
-    let t2 = pre8 & (flip8 >> 16);
-    let t4 = pre8 & (t2 >> 16);
-    flip8 |= t2 | t4;
-    moves |= flip8 >> 8;
-
-    (moves | diag) & empty
-}
-
-/// AArch64 NEON implementation of `legal_moves` without SHA3 instructions.
-///
-/// Uses NEON for the two diagonal directions and scalar code for horizontal and
-/// vertical scans.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[target_feature(enable = "neon")]
-#[inline]
-#[allow(dead_code)]
-fn legal_moves_neon(player: u64, opponent: u64) -> u64 {
-    use std::arch::aarch64::*;
-
-    let h_opp = opponent & HORIZONTAL_MASK;
-
-    // Both diagonal lanes use the horizontal mask to prevent file wraparound.
-    let pv = vdupq_n_u64(player);
-    let mv = vdupq_n_u64(h_opp);
-    let sh = vcombine_s64(vdup_n_s64(7), vdup_n_s64(9));
-    let sh_neg = vcombine_s64(vdup_n_s64(-7), vdup_n_s64(-9));
-    let sh2 = vcombine_s64(vdup_n_s64(14), vdup_n_s64(18));
-    let sh2_neg = vcombine_s64(vdup_n_s64(-14), vdup_n_s64(-18));
-
-    let pre = vandq_u64(mv, vshlq_u64(mv, sh));
-    // (m & (m << s)) >> s == m & (m >> s).
-    let pre_neg = vshlq_u64(pre, sh_neg);
-
-    let mut fl = vandq_u64(mv, vshlq_u64(pv, sh));
-    let mut fr = vandq_u64(mv, vshlq_u64(pv, sh_neg));
-
-    fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
-    fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
-
-    // Each step extends the run by up to two discs, from two to four to six;
-    // chaining `fl2 -> fl4` directly removes an OR from the critical path.
-    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
-    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
-    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
-
-    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
-    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
-    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
-
-    let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
-    let diag = vgetq_lane_u64::<0>(md) | vgetq_lane_u64::<1>(md);
-
-    finish_legal_moves_neon(player, opponent, h_opp, diag)
-}
-
 /// AArch64 NEON implementation of `legal_moves` using SHA3 `bcax` and `eor3`.
 ///
 /// Uses NEON for the two diagonal directions and scalar code for horizontal and
@@ -803,6 +667,142 @@ fn legal_moves_neon_sha3(player: u64, opponent: u64) -> u64 {
     finish_legal_moves_neon(player, opponent, h_opp, diag)
 }
 
+/// AArch64 NEON implementation of `legal_moves` without SHA3 instructions.
+///
+/// Uses NEON for the two diagonal directions and scalar code for horizontal and
+/// vertical scans.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline]
+#[allow(dead_code)]
+fn legal_moves_neon(player: u64, opponent: u64) -> u64 {
+    use std::arch::aarch64::*;
+
+    let h_opp = opponent & HORIZONTAL_MASK;
+
+    // Both diagonal lanes use the horizontal mask to prevent file wraparound.
+    let pv = vdupq_n_u64(player);
+    let mv = vdupq_n_u64(h_opp);
+    let sh = vcombine_s64(vdup_n_s64(7), vdup_n_s64(9));
+    let sh_neg = vcombine_s64(vdup_n_s64(-7), vdup_n_s64(-9));
+    let sh2 = vcombine_s64(vdup_n_s64(14), vdup_n_s64(18));
+    let sh2_neg = vcombine_s64(vdup_n_s64(-14), vdup_n_s64(-18));
+
+    let pre = vandq_u64(mv, vshlq_u64(mv, sh));
+    // (m & (m << s)) >> s == m & (m >> s).
+    let pre_neg = vshlq_u64(pre, sh_neg);
+
+    let mut fl = vandq_u64(mv, vshlq_u64(pv, sh));
+    let mut fr = vandq_u64(mv, vshlq_u64(pv, sh_neg));
+
+    fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
+    fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
+
+    // Each step extends the run by up to two discs, from two to four to six;
+    // chaining `fl2 -> fl4` directly removes an OR from the critical path.
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
+
+    let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
+    let diag = vgetq_lane_u64::<0>(md) | vgetq_lane_u64::<1>(md);
+
+    finish_legal_moves_neon(player, opponent, h_opp, diag)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+fn finish_legal_moves_neon(player: u64, opponent: u64, h_opp: u64, diag: u64) -> u64 {
+    let empty = !(player | opponent);
+
+    // Bit reversal lets the same carry trick scan both horizontal directions.
+    let rp = player.reverse_bits();
+    let rh = h_opp.reverse_bits();
+    let mut moves = h_opp.wrapping_add(h_opp & (player << 1));
+    moves |= rh.wrapping_add(rh & (rp << 1)).reverse_bits();
+
+    // Vertical runs use a parallel-prefix fill; feeding `t2` directly into `t4`
+    // takes the first OR off the critical path.
+    let mut flip8 = opponent & (player << 8);
+    flip8 |= opponent & (flip8 << 8);
+    let mut pre8 = opponent & (opponent << 8);
+    let t2 = pre8 & (flip8 << 16);
+    let t4 = pre8 & (t2 << 16);
+    flip8 |= t2 | t4;
+    moves |= flip8 << 8;
+
+    flip8 = opponent & (player >> 8);
+    flip8 |= opponent & (flip8 >> 8);
+    pre8 >>= 8;
+    let t2 = pre8 & (flip8 >> 16);
+    let t4 = pre8 & (t2 >> 16);
+    flip8 |= t2 | t4;
+    moves |= flip8 >> 8;
+
+    (moves | diag) & empty
+}
+
+/// Portable scalar implementation of `legal_moves`.
+#[inline(always)]
+#[allow(dead_code)]
+fn legal_moves_portable(player: u64, opponent: u64) -> u64 {
+    let h_opp = opponent & HORIZONTAL_MASK;
+
+    let mut flip7 = h_opp & (player << 7);
+    let mut flip9 = h_opp & (player << 9);
+    let mut flip8 = opponent & (player << 8);
+    let mut flip1 = h_opp & (player << 1);
+
+    flip7 |= h_opp & (flip7 << 7);
+    flip9 |= h_opp & (flip9 << 9);
+    flip8 |= opponent & (flip8 << 8);
+    let mut moves = h_opp.wrapping_add(flip1);
+
+    let mut pre7 = h_opp & (h_opp << 7);
+    let mut pre9 = h_opp & (h_opp << 9);
+    let mut pre8 = opponent & (opponent << 8);
+
+    flip7 |= pre7 & (flip7 << 14);
+    flip9 |= pre9 & (flip9 << 18);
+    flip8 |= pre8 & (flip8 << 16);
+    flip7 |= pre7 & (flip7 << 14);
+    flip9 |= pre9 & (flip9 << 18);
+    flip8 |= pre8 & (flip8 << 16);
+
+    moves |= (flip7 << 7) | (flip9 << 9) | (flip8 << 8);
+
+    flip7 = h_opp & (player >> 7);
+    flip9 = h_opp & (player >> 9);
+    flip8 = opponent & (player >> 8);
+    flip1 = h_opp & (player >> 1);
+
+    flip7 |= h_opp & (flip7 >> 7);
+    flip9 |= h_opp & (flip9 >> 9);
+    flip8 |= opponent & (flip8 >> 8);
+    flip1 |= h_opp & (flip1 >> 1);
+
+    pre7 >>= 7;
+    pre9 >>= 9;
+    pre8 >>= 8;
+    let pre1 = h_opp & (h_opp >> 1);
+
+    flip7 |= pre7 & (flip7 >> 14);
+    flip9 |= pre9 & (flip9 >> 18);
+    flip8 |= pre8 & (flip8 >> 16);
+    flip1 |= pre1 & (flip1 >> 2);
+    flip7 |= pre7 & (flip7 >> 14);
+    flip9 |= pre9 & (flip9 >> 18);
+    flip8 |= pre8 & (flip8 >> 16);
+    flip1 |= pre1 & (flip1 >> 2);
+
+    moves |= (flip7 >> 7) | (flip9 >> 9) | (flip8 >> 8) | (flip1 >> 1);
+    moves & !(player | opponent)
+}
+
 /// Returns both legal and potential moves for the current player.
 ///
 /// A potential move is an empty square next to an opponent disc with room
@@ -834,27 +834,6 @@ fn legal_moves_and_potential(player: u64, opponent: u64) -> (u64, u64) {
         }
         _ => legal_moves_and_potential_portable(player, opponent),
     }
-}
-
-/// Portable scalar implementation of `legal_moves_and_potential`.
-#[inline(always)]
-#[allow(dead_code)]
-fn legal_moves_and_potential_portable(player: u64, opponent: u64) -> (u64, u64) {
-    let empty = !(player | opponent);
-    let h_opp = opponent & HORIZONTAL_MASK;
-    let v_opp = opponent & VERTICAL_MASK;
-    let d_opp = opponent & DIAGONAL_MASK;
-    let potential = ((h_opp << 1)
-        | (h_opp >> 1)
-        | (v_opp << 8)
-        | (v_opp >> 8)
-        | (d_opp << 7)
-        | (d_opp >> 7)
-        | (d_opp << 9)
-        | (d_opp >> 9))
-        & empty;
-
-    (legal_moves_portable(player, opponent), potential)
 }
 
 /// AVX-512-optimized implementation of `legal_moves_and_potential`.
@@ -949,72 +928,6 @@ fn legal_moves_and_potential_avx2(player: u64, opponent: u64) -> (u64, u64) {
     (moves & empty, potential & empty)
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn finish_legal_moves_and_potential_neon(
-    player: u64,
-    opponent: u64,
-    h_opp: u64,
-    diag: u64,
-    pot_diag: u64,
-) -> (u64, u64) {
-    let legal = finish_legal_moves_neon(player, opponent, h_opp, diag);
-    let empty = !(player | opponent);
-
-    let v_opp = opponent & VERTICAL_MASK;
-    let pot_hv = (h_opp << 1) | (h_opp >> 1) | (v_opp << 8) | (v_opp >> 8);
-
-    (legal, (pot_hv | pot_diag) & empty)
-}
-
-/// AArch64 NEON implementation of `legal_moves_and_potential` without SHA3.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[target_feature(enable = "neon")]
-#[inline]
-#[allow(dead_code)]
-fn legal_moves_and_potential_neon(player: u64, opponent: u64) -> (u64, u64) {
-    use std::arch::aarch64::*;
-
-    let h_opp = opponent & HORIZONTAL_MASK;
-    let d_opp = opponent & DIAGONAL_MASK;
-
-    let pv = vdupq_n_u64(player);
-    let mv = vdupq_n_u64(h_opp);
-    let dd = vdupq_n_u64(d_opp);
-    let sh = vcombine_s64(vdup_n_s64(7), vdup_n_s64(9));
-    let sh_neg = vcombine_s64(vdup_n_s64(-7), vdup_n_s64(-9));
-    let sh2 = vcombine_s64(vdup_n_s64(14), vdup_n_s64(18));
-    let sh2_neg = vcombine_s64(vdup_n_s64(-14), vdup_n_s64(-18));
-
-    let pre = vandq_u64(mv, vshlq_u64(mv, sh));
-    let pre_neg = vshlq_u64(pre, sh_neg);
-
-    let mut fl = vandq_u64(mv, vshlq_u64(pv, sh));
-    let mut fr = vandq_u64(mv, vshlq_u64(pv, sh_neg));
-
-    fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
-    fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
-
-    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
-    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
-    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
-
-    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
-    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
-    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
-
-    let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
-    let pd = vorrq_u64(vshlq_u64(dd, sh), vshlq_u64(dd, sh_neg));
-
-    // Interleave so lane 0 carries both diagonal-move halves and lane 1 carries
-    // both diagonal-potential halves, reducing both with one OR and two extracts.
-    let comb = vorrq_u64(vzip1q_u64(md, pd), vzip2q_u64(md, pd));
-    let diag = vgetq_lane_u64::<0>(comb);
-    let pot_diag = vgetq_lane_u64::<1>(comb);
-
-    finish_legal_moves_and_potential_neon(player, opponent, h_opp, diag, pot_diag)
-}
-
 /// AArch64 NEON implementation of `legal_moves_and_potential` using SHA3 `bcax` and `eor3`.
 #[cfg(all(
     target_arch = "aarch64",
@@ -1069,6 +982,93 @@ fn legal_moves_and_potential_neon_sha3(player: u64, opponent: u64) -> (u64, u64)
     let pot_diag = vgetq_lane_u64::<1>(comb);
 
     finish_legal_moves_and_potential_neon(player, opponent, h_opp, diag, pot_diag)
+}
+
+/// AArch64 NEON implementation of `legal_moves_and_potential` without SHA3.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline]
+#[allow(dead_code)]
+fn legal_moves_and_potential_neon(player: u64, opponent: u64) -> (u64, u64) {
+    use std::arch::aarch64::*;
+
+    let h_opp = opponent & HORIZONTAL_MASK;
+    let d_opp = opponent & DIAGONAL_MASK;
+
+    let pv = vdupq_n_u64(player);
+    let mv = vdupq_n_u64(h_opp);
+    let dd = vdupq_n_u64(d_opp);
+    let sh = vcombine_s64(vdup_n_s64(7), vdup_n_s64(9));
+    let sh_neg = vcombine_s64(vdup_n_s64(-7), vdup_n_s64(-9));
+    let sh2 = vcombine_s64(vdup_n_s64(14), vdup_n_s64(18));
+    let sh2_neg = vcombine_s64(vdup_n_s64(-14), vdup_n_s64(-18));
+
+    let pre = vandq_u64(mv, vshlq_u64(mv, sh));
+    let pre_neg = vshlq_u64(pre, sh_neg);
+
+    let mut fl = vandq_u64(mv, vshlq_u64(pv, sh));
+    let mut fr = vandq_u64(mv, vshlq_u64(pv, sh_neg));
+
+    fl = vorrq_u64(fl, vandq_u64(mv, vshlq_u64(fl, sh)));
+    fr = vorrq_u64(fr, vandq_u64(mv, vshlq_u64(fr, sh_neg)));
+
+    let fl2 = vandq_u64(pre, vshlq_u64(fl, sh2));
+    let fl4 = vandq_u64(pre, vshlq_u64(fl2, sh2));
+    fl = vorrq_u64(vorrq_u64(fl, fl2), fl4);
+
+    let fr2 = vandq_u64(pre_neg, vshlq_u64(fr, sh2_neg));
+    let fr4 = vandq_u64(pre_neg, vshlq_u64(fr2, sh2_neg));
+    fr = vorrq_u64(vorrq_u64(fr, fr2), fr4);
+
+    let md = vorrq_u64(vshlq_u64(fl, sh), vshlq_u64(fr, sh_neg));
+    let pd = vorrq_u64(vshlq_u64(dd, sh), vshlq_u64(dd, sh_neg));
+
+    // Interleave so lane 0 carries both diagonal-move halves and lane 1 carries
+    // both diagonal-potential halves, reducing both with one OR and two extracts.
+    let comb = vorrq_u64(vzip1q_u64(md, pd), vzip2q_u64(md, pd));
+    let diag = vgetq_lane_u64::<0>(comb);
+    let pot_diag = vgetq_lane_u64::<1>(comb);
+
+    finish_legal_moves_and_potential_neon(player, opponent, h_opp, diag, pot_diag)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+fn finish_legal_moves_and_potential_neon(
+    player: u64,
+    opponent: u64,
+    h_opp: u64,
+    diag: u64,
+    pot_diag: u64,
+) -> (u64, u64) {
+    let legal = finish_legal_moves_neon(player, opponent, h_opp, diag);
+    let empty = !(player | opponent);
+
+    let v_opp = opponent & VERTICAL_MASK;
+    let pot_hv = (h_opp << 1) | (h_opp >> 1) | (v_opp << 8) | (v_opp >> 8);
+
+    (legal, (pot_hv | pot_diag) & empty)
+}
+
+/// Portable scalar implementation of `legal_moves_and_potential`.
+#[inline(always)]
+#[allow(dead_code)]
+fn legal_moves_and_potential_portable(player: u64, opponent: u64) -> (u64, u64) {
+    let empty = !(player | opponent);
+    let h_opp = opponent & HORIZONTAL_MASK;
+    let v_opp = opponent & VERTICAL_MASK;
+    let d_opp = opponent & DIAGONAL_MASK;
+    let potential = ((h_opp << 1)
+        | (h_opp >> 1)
+        | (v_opp << 8)
+        | (v_opp >> 8)
+        | (d_opp << 7)
+        | (d_opp >> 7)
+        | (d_opp << 9)
+        | (d_opp >> 9))
+        & empty;
+
+    (legal_moves_portable(player, opponent), potential)
 }
 
 #[cfg(test)]
@@ -1703,16 +1703,62 @@ mod tests {
         );
     }
 
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    fn assert_neon_moves_match_reference(position: Position) {
-        let expected_moves = reference_legal_moves(position.player, position.opponent);
-        let moves_neon = unsafe { legal_moves_neon(position.player, position.opponent) };
+    #[cfg(target_arch = "x86_64")]
+    fn detected_x86_backends() -> Option<(bool, bool)> {
+        let has_avx512 =
+            is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vl");
+        let has_avx2 = is_x86_feature_detected!("avx2");
+        (has_avx512 || has_avx2).then_some((has_avx512, has_avx2))
+    }
 
-        assert_eq!(
-            moves_neon, expected_moves,
-            "{}: NEON moves differ from reference for player={:016x}, opponent={:016x}",
-            position.name, position.player, position.opponent
-        );
+    #[cfg(target_arch = "x86_64")]
+    fn assert_x86_backends_match_reference(position: Position, has_avx512: bool, has_avx2: bool) {
+        let expected_moves = reference_legal_moves(position.player, position.opponent);
+        let expected_potential = reference_potential_moves(position.player, position.opponent);
+
+        if has_avx512 {
+            let moves_avx512 = unsafe { legal_moves_avx512(position.player, position.opponent) };
+            let (combined_moves_avx512, combined_potential_avx512) =
+                unsafe { legal_moves_and_potential_avx512(position.player, position.opponent) };
+
+            assert_eq!(
+                moves_avx512, expected_moves,
+                "{}: AVX512 moves differ from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+            assert_eq!(
+                combined_moves_avx512, expected_moves,
+                "{}: AVX512 combined moves differ from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+            assert_eq!(
+                combined_potential_avx512, expected_potential,
+                "{}: AVX512 potential differs from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+        }
+
+        if has_avx2 {
+            let moves_avx2 = unsafe { legal_moves_avx2(position.player, position.opponent) };
+            let (combined_moves_avx2, combined_potential_avx2) =
+                unsafe { legal_moves_and_potential_avx2(position.player, position.opponent) };
+
+            assert_eq!(
+                moves_avx2, expected_moves,
+                "{}: AVX2 moves differ from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+            assert_eq!(
+                combined_moves_avx2, expected_moves,
+                "{}: AVX2 combined moves differ from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+            assert_eq!(
+                combined_potential_avx2, expected_potential,
+                "{}: AVX2 potential differs from reference for player={:016x}, opponent={:016x}",
+                position.name, position.player, position.opponent
+            );
+        }
     }
 
     #[cfg(all(
@@ -1732,20 +1778,13 @@ mod tests {
     }
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    fn assert_neon_combined_matches_reference(position: Position) {
+    fn assert_neon_moves_match_reference(position: Position) {
         let expected_moves = reference_legal_moves(position.player, position.opponent);
-        let expected_potential = reference_potential_moves(position.player, position.opponent);
-        let (moves_neon, potential_neon) =
-            unsafe { legal_moves_and_potential_neon(position.player, position.opponent) };
+        let moves_neon = unsafe { legal_moves_neon(position.player, position.opponent) };
 
         assert_eq!(
             moves_neon, expected_moves,
             "{}: NEON moves differ from reference for player={:016x}, opponent={:016x}",
-            position.name, position.player, position.opponent
-        );
-        assert_eq!(
-            potential_neon, expected_potential,
-            "{}: NEON potential differs from reference for player={:016x}, opponent={:016x}",
             position.name, position.player, position.opponent
         );
     }
@@ -1773,62 +1812,23 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn detected_x86_backends() -> Option<(bool, bool)> {
-        let has_avx2 = is_x86_feature_detected!("avx2");
-        let has_avx512 =
-            is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vl");
-        (has_avx2 || has_avx512).then_some((has_avx2, has_avx512))
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn assert_x86_backends_match_reference(position: Position, has_avx2: bool, has_avx512: bool) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn assert_neon_combined_matches_reference(position: Position) {
         let expected_moves = reference_legal_moves(position.player, position.opponent);
         let expected_potential = reference_potential_moves(position.player, position.opponent);
+        let (moves_neon, potential_neon) =
+            unsafe { legal_moves_and_potential_neon(position.player, position.opponent) };
 
-        if has_avx2 {
-            let moves_avx2 = unsafe { legal_moves_avx2(position.player, position.opponent) };
-            let (combined_moves_avx2, combined_potential_avx2) =
-                unsafe { legal_moves_and_potential_avx2(position.player, position.opponent) };
-
-            assert_eq!(
-                moves_avx2, expected_moves,
-                "{}: AVX2 moves differ from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-            assert_eq!(
-                combined_moves_avx2, expected_moves,
-                "{}: AVX2 combined moves differ from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-            assert_eq!(
-                combined_potential_avx2, expected_potential,
-                "{}: AVX2 potential differs from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-        }
-
-        if has_avx512 {
-            let moves_avx512 = unsafe { legal_moves_avx512(position.player, position.opponent) };
-            let (combined_moves_avx512, combined_potential_avx512) =
-                unsafe { legal_moves_and_potential_avx512(position.player, position.opponent) };
-
-            assert_eq!(
-                moves_avx512, expected_moves,
-                "{}: AVX512 moves differ from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-            assert_eq!(
-                combined_moves_avx512, expected_moves,
-                "{}: AVX512 combined moves differ from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-            assert_eq!(
-                combined_potential_avx512, expected_potential,
-                "{}: AVX512 potential differs from reference for player={:016x}, opponent={:016x}",
-                position.name, position.player, position.opponent
-            );
-        }
+        assert_eq!(
+            moves_neon, expected_moves,
+            "{}: NEON moves differ from reference for player={:016x}, opponent={:016x}",
+            position.name, position.player, position.opponent
+        );
+        assert_eq!(
+            potential_neon, expected_potential,
+            "{}: NEON potential differs from reference for player={:016x}, opponent={:016x}",
+            position.name, position.player, position.opponent
+        );
     }
 
     #[test]
@@ -1954,9 +1954,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    fn neon_moves_match_reference() {
-        for_each_reference_position(assert_neon_moves_match_reference);
+    #[cfg(target_arch = "x86_64")]
+    fn x86_backends_match_reference() {
+        let Some((has_avx512, has_avx2)) = detected_x86_backends() else {
+            return;
+        };
+
+        for_each_reference_position(|position| {
+            assert_x86_backends_match_reference(position, has_avx512, has_avx2);
+        });
     }
 
     #[test]
@@ -1971,8 +1977,8 @@ mod tests {
 
     #[test]
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    fn neon_combined_move_and_potential_matches_reference() {
-        for_each_reference_position(assert_neon_combined_matches_reference);
+    fn neon_moves_match_reference() {
+        for_each_reference_position(assert_neon_moves_match_reference);
     }
 
     #[test]
@@ -1986,14 +1992,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_arch = "x86_64")]
-    fn x86_backends_match_reference() {
-        let Some((has_avx2, has_avx512)) = detected_x86_backends() else {
-            return;
-        };
-
-        for_each_reference_position(|position| {
-            assert_x86_backends_match_reference(position, has_avx2, has_avx512);
-        });
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn neon_combined_move_and_potential_matches_reference() {
+        for_each_reference_position(assert_neon_combined_matches_reference);
     }
 }

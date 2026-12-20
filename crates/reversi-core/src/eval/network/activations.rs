@@ -46,42 +46,6 @@ const SIMD_SQR_ROUND: i16 = 1 << (SIMD_SQR_SHIFT - 1);
 // `vqdmulhq_s16` removes 15 scale bits; `vqrshrun_n_s16` rounds and shifts away the rest.
 const NEON_SQR_SHIFT: i32 = HIDDEN_SQR_SHIFT as i32 - 15;
 
-/// Applies a clipped ReLU activation function to `input`.
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))
-))]
-#[inline(always)]
-fn clipped_relu_scalar(input: &[i32], output: &mut [u8]) {
-    for (out, &value) in output.iter_mut().zip(input) {
-        *out = (value.saturating_add(i32::from(HIDDEN_RELU_ROUND)) >> HIDDEN_RELU_SHIFT)
-            .clamp(0, 255) as u8;
-    }
-}
-
-/// Applies the squared clipped ReLU activation to `input`.
-///
-/// Negative inputs are squared just like positive ones (no rectification) before scaling and clipping.
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))
-))]
-#[inline(always)]
-fn sqr_clipped_relu_scalar(input: &[i32], output: &mut [u8]) {
-    for (out, &value) in output.iter_mut().zip(input) {
-        let saturated = i64::from(value.clamp(i16::MIN as i32, i16::MAX as i32));
-        let val =
-            (((saturated * saturated) as u64 + HIDDEN_SQR_ROUND) >> HIDDEN_SQR_SHIFT).min(255);
-        *out = val as u8;
-    }
-}
-
 #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 const fn identity_store_order<const N: usize>() -> [usize; N] {
     let mut order = [0; N];
@@ -393,6 +357,42 @@ pub fn sqr_clipped_and_clipped_relu_32<const IN: usize, const OUT: usize>(
     let (sqr_out, relu_out) = output[..64].split_at_mut(32);
     sqr_clipped_relu_scalar(&input[..32], sqr_out);
     clipped_relu_scalar(&input[..32], relu_out);
+}
+
+/// Applies a clipped ReLU activation function to `input`.
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
+#[inline(always)]
+fn clipped_relu_scalar(input: &[i32], output: &mut [u8]) {
+    for (out, &value) in output.iter_mut().zip(input) {
+        *out = (value.saturating_add(i32::from(HIDDEN_RELU_ROUND)) >> HIDDEN_RELU_SHIFT)
+            .clamp(0, 255) as u8;
+    }
+}
+
+/// Applies the squared clipped ReLU activation to `input`.
+///
+/// Negative inputs are squared just like positive ones (no rectification) before scaling and clipping.
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+))]
+#[inline(always)]
+fn sqr_clipped_relu_scalar(input: &[i32], output: &mut [u8]) {
+    for (out, &value) in output.iter_mut().zip(input) {
+        let saturated = i64::from(value.clamp(i16::MIN as i32, i16::MAX as i32));
+        let val =
+            (((saturated * saturated) as u64 + HIDDEN_SQR_ROUND) >> HIDDEN_SQR_SHIFT).min(255);
+        *out = val as u8;
+    }
 }
 
 #[cfg(test)]

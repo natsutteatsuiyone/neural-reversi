@@ -100,6 +100,87 @@ impl NetworkSmall {
         }
     }
 
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[inline(never)]
+    fn evaluate_avx512(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        use crate::eval::util::m256_hadd;
+        use std::arch::x86_64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let weights = &self.output_weights.0[ply_offset];
+        unsafe {
+            let x_i16 = self.input_layer.forward_avx512_16_i16_reg(pattern_feature);
+            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
+            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
+            Self::finalize_score(sum, self.output_biases[ply_offset])
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(target_feature = "avx512bw")
+    ))]
+    #[inline(never)]
+    fn evaluate_avx2(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        use crate::eval::util::m256_hadd;
+        use std::arch::x86_64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let weights = &self.output_weights.0[ply_offset];
+        unsafe {
+            let x_i16 = self.input_layer.forward_avx2_16_i16_reg(pattern_feature);
+            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
+            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
+            Self::finalize_score(sum, self.output_biases[ply_offset])
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[inline(never)]
+    fn evaluate_neon(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
+        use std::arch::aarch64::*;
+
+        let ply_offset = ply - ENDGAME_START_PLY;
+        let w_ptr = self.output_weights.0[ply_offset].as_ptr();
+        unsafe {
+            let [s0, s1] = self
+                .input_layer
+                .forward_neon_16_pooled_u16_regs(pattern_feature);
+            let x0 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s0));
+            let x1 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s1));
+
+            let w0 = vld1q_s16(w_ptr);
+            let w1 = vld1q_s16(w_ptr.add(8));
+
+            let acc0 = vmlal_high_s16(vmull_s16(vget_low_s16(x0), vget_low_s16(w0)), x0, w0);
+            let acc1 = vmlal_high_s16(vmull_s16(vget_low_s16(x1), vget_low_s16(w1)), x1, w1);
+
+            let sum = vaddvq_s32(acc0).wrapping_add(vaddvq_s32(acc1));
+            Self::finalize_score(sum, self.output_biases[ply_offset])
+        }
+    }
+
+    #[cfg(any(
+        test,
+        not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        ))
+    ))]
+    fn forward_scalar(
+        pattern_feature: &PatternFeature,
+        input_layer: &OrbitD4SmallTable,
+        weights: &[i16; SHARED_OUTPUT_DIMS],
+    ) -> i32 {
+        let x_shared = input_layer.forward_scalar(pattern_feature);
+        let mut sum = 0i32;
+        for (x, &w) in x_shared.into_iter().zip(weights) {
+            sum = sum.wrapping_add(i32::from(x) * i32::from(w));
+        }
+        sum
+    }
+
     /// Evaluates the position and computes an auxiliary `i16` dot-product risk
     /// score from the same 16 pooled hidden activations (with no extra table lookups).
     ///
@@ -266,87 +347,6 @@ impl NetworkSmall {
         let score = (sum.wrapping_add(bias) >> OUTPUT_WEIGHT_SCALE_BITS)
             .clamp(Score::MIN.value() + 1, Score::MAX.value() - 1);
         Score::from_raw(score)
-    }
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-    #[inline(never)]
-    fn evaluate_avx512(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
-        use crate::eval::util::m256_hadd;
-        use std::arch::x86_64::*;
-
-        let ply_offset = ply - ENDGAME_START_PLY;
-        let weights = &self.output_weights.0[ply_offset];
-        unsafe {
-            let x_i16 = self.input_layer.forward_avx512_16_i16_reg(pattern_feature);
-            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
-            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
-            Self::finalize_score(sum, self.output_biases[ply_offset])
-        }
-    }
-
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        not(target_feature = "avx512bw")
-    ))]
-    #[inline(never)]
-    fn evaluate_avx2(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
-        use crate::eval::util::m256_hadd;
-        use std::arch::x86_64::*;
-
-        let ply_offset = ply - ENDGAME_START_PLY;
-        let weights = &self.output_weights.0[ply_offset];
-        unsafe {
-            let x_i16 = self.input_layer.forward_avx2_16_i16_reg(pattern_feature);
-            let w_i16 = _mm256_load_si256(weights.as_ptr().cast::<__m256i>());
-            let sum = m256_hadd(_mm256_madd_epi16(x_i16, w_i16));
-            Self::finalize_score(sum, self.output_biases[ply_offset])
-        }
-    }
-
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[inline(never)]
-    fn evaluate_neon(&self, pattern_feature: &PatternFeature, ply: usize) -> Score {
-        use std::arch::aarch64::*;
-
-        let ply_offset = ply - ENDGAME_START_PLY;
-        let w_ptr = self.output_weights.0[ply_offset].as_ptr();
-        unsafe {
-            let [s0, s1] = self
-                .input_layer
-                .forward_neon_16_pooled_u16_regs(pattern_feature);
-            let x0 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s0));
-            let x1 = vreinterpretq_s16_u16(vrshrq_n_u16::<8>(s1));
-
-            let w0 = vld1q_s16(w_ptr);
-            let w1 = vld1q_s16(w_ptr.add(8));
-
-            let acc0 = vmlal_high_s16(vmull_s16(vget_low_s16(x0), vget_low_s16(w0)), x0, w0);
-            let acc1 = vmlal_high_s16(vmull_s16(vget_low_s16(x1), vget_low_s16(w1)), x1, w1);
-
-            let sum = vaddvq_s32(acc0).wrapping_add(vaddvq_s32(acc1));
-            Self::finalize_score(sum, self.output_biases[ply_offset])
-        }
-    }
-
-    #[cfg(any(
-        test,
-        not(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "aarch64", target_feature = "neon")
-        ))
-    ))]
-    fn forward_scalar(
-        pattern_feature: &PatternFeature,
-        input_layer: &OrbitD4SmallTable,
-        weights: &[i16; SHARED_OUTPUT_DIMS],
-    ) -> i32 {
-        let x_shared = input_layer.forward_scalar(pattern_feature);
-        let mut sum = 0i32;
-        for (x, &w) in x_shared.into_iter().zip(weights) {
-            sum = sum.wrapping_add(i32::from(x) * i32::from(w));
-        }
-        sum
     }
 }
 

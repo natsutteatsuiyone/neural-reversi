@@ -5,7 +5,7 @@
 //! for BMI2 and the paired counts for AArch64.
 //!
 //! The remaining entries are kindergarten multiply/shift extractor parameters
-//! for scalar and NEON builds. They are cfg-excluded from BMI2 builds, where
+//! for scalar and AArch64 builds. They are cfg-excluded from BMI2 builds, where
 //! PEXT provides a different extraction strategy.
 //!
 //! The parameter table keeps `sq` as a runtime index instead of branching to
@@ -251,7 +251,7 @@ pub(super) static COUNT_PAIR: Align64<[[u16; 256]; PAIR_ROWS]> = Align64(build_c
 #[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy)]
 #[repr(align(64))]
-pub(super) struct NeonSqParams {
+pub(super) struct Aarch64SqParams {
     pub(super) mask_v: u64,
     pub(super) mult_v: u64,
     pub(super) mask_d7: u64,
@@ -263,11 +263,11 @@ pub(super) struct NeonSqParams {
 }
 
 #[cfg(target_arch = "aarch64")]
-const _: () = assert!(core::mem::size_of::<NeonSqParams>() == 64);
+const _: () = assert!(core::mem::size_of::<Aarch64SqParams>() == 64);
 
 #[cfg(target_arch = "aarch64")]
-const fn build_neon_params() -> [NeonSqParams; 64] {
-    let zero = NeonSqParams {
+const fn build_aarch64_params() -> [Aarch64SqParams; 64] {
+    let zero = Aarch64SqParams {
         mask_v: 0,
         mult_v: 0,
         mask_d7: 0,
@@ -286,7 +286,7 @@ const fn build_neon_params() -> [NeonSqParams; 64] {
         } else {
             0
         };
-        params[sq] = NeonSqParams {
+        params[sq] = Aarch64SqParams {
             mask_v: pp.mask_v,
             mult_v: pp.mult_v,
             mask_d7: pp.mask_d7,
@@ -306,4 +306,4 @@ const fn build_neon_params() -> [NeonSqParams; 64] {
 }
 
 #[cfg(target_arch = "aarch64")]
-pub(super) static NEON_PARAMS: [NeonSqParams; 64] = build_neon_params();
+pub(super) static AARCH64_PARAMS: [Aarch64SqParams; 64] = build_aarch64_params();

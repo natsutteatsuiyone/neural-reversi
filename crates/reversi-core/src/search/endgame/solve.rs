@@ -9,8 +9,8 @@ cfg_select! {
         use solve1_bmi2 as solve1_imp;
     }
     target_arch = "aarch64" => {
-        mod solve1_neon;
-        use solve1_neon as solve1_imp;
+        mod solve1_aarch64;
+        use solve1_aarch64 as solve1_imp;
     }
     _ => {
         mod solve1_scalar;

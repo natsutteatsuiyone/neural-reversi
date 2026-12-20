@@ -627,7 +627,7 @@ impl TimeManager {
 
     /// Returns the minimum time in milliseconds.
     #[cfg(test)]
-    fn mini_time_ms(&self) -> u64 {
+    fn min_time_ms(&self) -> u64 {
         if self.mode == TimeControlMode::Infinite {
             return u64::MAX;
         }
@@ -782,7 +782,7 @@ mod tests {
     fn time_limits(tm: &TimeManager) -> (u64, u64, u64) {
         let state = tm.state.lock().unwrap();
         (
-            tm.mini_time_ms(),
+            tm.min_time_ms(),
             tm.optimum_time_ms(),
             state.hard_time_limit_ms,
         )
@@ -818,7 +818,7 @@ mod tests {
     fn large_time_midgame_can_continue_below_the_minimum() {
         let tm = make_fischer_tm(u64::MAX, 0, 1);
         assert!(tm.should_continue_iteration());
-        assert_eq!(tm.mini_time_ms(), 13_835_058_055_282_163_673);
+        assert_eq!(tm.min_time_ms(), 13_835_058_055_282_163_673);
     }
 
     #[test]
@@ -944,7 +944,7 @@ mod tests {
 
         let factor = endgame_budget::factors(36, false)[0];
         let elapsed = (pred.budget_ms as f64 / factor).ceil() as u64 + 1;
-        assert!(elapsed < tm.mini_time_ms());
+        assert!(elapsed < tm.min_time_ms());
 
         tm.start_time = Instant::now() - Duration::from_millis(pred.origin_ms + elapsed);
         let clock = EndgameClock {

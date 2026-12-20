@@ -1,11 +1,13 @@
 //! Endgame ProbCut screening and depth-2 verification at non-PV nodes.
 //!
-//! The screen uses the static evaluation `s0` in [`crate::eval::EvalMode::Small`].
-//! [`endgame_fast_screen_floor`] can reject a node before extracting board features.
-//! Otherwise, `s0` must reach [`EndgameWindow::screen_beta`] to start verification.
+//! The screen uses the static evaluation `s0` in [`crate::eval::EvalMode::Small`]
+//! together with the complexity risk multiplier from [`EndgameComplexity`].
+//! [`endgame_fast_screen`] can reject a node before extracting board features.
+//! Otherwise, `s0` must reach [`EndgameWindow::screen_beta`] (from
+//! [`endgame_probcut_window_with_risk`]) to start verification.
 //!
 //! The main network's depth-2 verification score must reach
-//! `beta + ceil(max(w · sigma0 · vol(x) − mean(x), 0) · Score::SCALE)`.
+//! `beta + ceil(max(w · sigma0 · vol(x) − mean(x), 0) · risk_mult · Score::SCALE)`.
 //! A threshold clamped to [`Score::MAX`] disables the cut.
 
 use crate::bitboard::Bitboard;

@@ -261,10 +261,10 @@ mod tests {
 
     #[test]
     fn missing_weights_error_is_not_found_and_names_the_file() {
-        let err = missing_weights_error(Path::new("some/dir/eval-test.zst"));
+        let err = missing_weights_error(Path::new("some/dir/eval-test.nrw"));
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         assert!(
-            err.to_string().contains("eval-test.zst"),
+            err.to_string().contains("eval-test.nrw"),
             "message should name the file: {err}"
         );
     }
@@ -279,13 +279,13 @@ mod tests {
 
     #[test]
     fn load_weights_names_the_file_when_its_content_is_invalid() {
-        let err = load_weights(Path::new("some/dir/eval-test.zst"), |_| {
+        let err = load_weights(Path::new("some/dir/eval-test.nrw"), |_| {
             Err::<(), _>(io::Error::new(io::ErrorKind::InvalidData, "bad magic"))
         })
         .unwrap_err();
 
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("eval-test.zst"), "{err}");
+        assert!(err.to_string().contains("eval-test.nrw"), "{err}");
         assert!(err.to_string().contains("bad magic"), "{err}");
     }
 

@@ -1,12 +1,9 @@
-//! Game Analysis (CONTEXT.md → Game Analysis): replay a Game's moves, score
-//! each Position, and report the per-move Score Loss.
+//! Game analysis: replays a game's moves, scores each position, and reports
+//! per-move score loss.
 //!
-//! The engine Search is injected at a seam (`search`), so the replay and the
-//! backward Score-Loss propagation — the bug-prone part — are exercised with a
-//! fake scorer instead of the neural-network engine. Cancellation and progress
-//! delivery are likewise injected, keeping this module free of `Arc<Mutex>`
-//! and `Level`. Callers own the wiring — the GUI's `Request::AnalyzeGame`
-//! handler in `crates/gui/src/engine.rs` is the reference consumer.
+//! Search, cancellation, and progress reporting are injected as callbacks so
+//! the replay and backward score-loss propagation can be tested without the
+//! neural-network engine.
 
 use std::fmt;
 
@@ -49,12 +46,13 @@ impl fmt::Display for AnalysisError {
 
 impl std::error::Error for AnalysisError {}
 
-/// What the injected engine Search returns for one Position that has Legal
-/// Moves.
+/// Result returned by the injected search callback for one position with legal moves.
 pub struct Analysis {
     /// Engine principal variation for the scored position, best move first.
     pub pv: Vec<Square>,
+    /// Best move selected for the scored position.
     pub best_move: Square,
+    /// Evaluation score of the scored position from the side to move's perspective.
     pub score: Score,
 }
 
@@ -68,36 +66,43 @@ impl Analysis {
     }
 }
 
-/// One per-move Game Analysis result (CONTEXT.md → Game Analysis, Played
-/// Score, Score Loss).
+/// Per-move analysis result emitted by [`analyze_game`].
 pub struct GameAnalysisProgress {
+    /// Zero-based index of the move in the input slice.
     pub move_index: usize,
     /// Engine principal variation for the scored position, best move first.
     pub pv: Vec<Square>,
+    /// Best move selected for the position before the played move.
     pub best_move: Square,
+    /// Score of the best move from the side to move's perspective.
     pub best_score: Score,
+    /// Score of the actually played move from the side to move's perspective.
     pub played_score: Score,
+    /// Non-negative score loss (`best_score - played_score`, floored at zero).
     pub score_loss: Score,
 }
 
-/// One move of the analyzed Game: a played square or a Pass.
+/// Move entry in a game analyzed by [`analyze_game`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GameAnalysisMove {
+    /// Explicit pass when the side to move has no legal moves.
     Pass,
+    /// Disc placement on the given square.
     Play(Square),
 }
 
-/// Drive a Game Analysis over `moves` applied from `initial`, emitting one
-/// [`GameAnalysisProgress`] per non-pass move, newest move first.
+/// Analyzes `moves` applied from `initial`, emitting one [`GameAnalysisProgress`]
+/// per non-pass move, newest move first.
 ///
-/// - `search` scores a Position that has Legal Moves with a finite score.
+/// - `search` scores a position that has legal moves with a finite score.
 /// - `is_cancelled` is polled to bail when the run is superseded; on cancel
 ///   the analysis stops and returns `Ok(())`.
 /// - `on_progress` receives each per-move result.
 ///
-/// The seed and each `Analysis::score` are propagated verbatim, so Played
-/// Score and Score Loss carry the search's sub-disc precision; callers that
-/// display them round each value on its own.
+/// The seed and each [`Analysis::score`] are propagated verbatim, so
+/// [`GameAnalysisProgress::played_score`] and [`GameAnalysisProgress::score_loss`]
+/// carry the search's sub-disc precision; callers that display them round each
+/// value on its own.
 ///
 /// # Errors
 ///
@@ -125,8 +130,8 @@ pub fn analyze_game(
             analysis.checked_score()?
         }
         SeedPosition::Pass => {
-            // Side to move has no Legal Moves but the opponent does — a forced
-            // Pass the move list did not record. Score the post-pass Position
+            // Side to move has no legal moves but the opponent does — a forced
+            // pass the move list did not record. Score the post-pass position
             // and flip perspective.
             let analysis = search(&final_board.switch_players()).map_err(AnalysisError::Search)?;
             if is_cancelled() {
@@ -171,25 +176,24 @@ pub fn analyze_game(
     Ok(())
 }
 
-/// The decoded outcome of replaying one move from the Game's move list.
+/// Decoded outcome of replaying one move from the move list.
 #[derive(Debug)]
 enum Step {
-    /// A Pass: no Position is scored — only the carried Score's sign flips.
+    /// Pass: no position is scored — only the carried score's sign flips.
     Pass,
-    /// A played move, paired with the Board it was played from: the Position
-    /// the engine seam scores for this move.
+    /// Played move paired with the board it was played from.
     Play { before: Board },
 }
 
-/// The replayed Game: one [`Step`] per move (in play order) plus the Board
-/// after the final move — the seed Position for the backward pass.
+/// Replayed game: one [`Step`] per move (in play order) plus the board
+/// after the final move, used as the seed position for the backward pass.
 #[derive(Debug)]
 struct Replay {
     steps: Vec<Step>,
     final_board: Board,
 }
 
-/// Replay `moves` from `initial`, validating pass and move legality.
+/// Replays `moves` from `initial`, validating pass and move legality.
 fn replay(initial: Board, moves: &[GameAnalysisMove]) -> Result<Replay, AnalysisError> {
     let mut steps = Vec::with_capacity(moves.len());
     let mut current = initial;
@@ -197,14 +201,15 @@ fn replay(initial: Board, moves: &[GameAnalysisMove]) -> Result<Replay, Analysis
     for &move_input in moves {
         match move_input {
             GameAnalysisMove::Pass => {
-                if current.is_game_over() {
-                    return Err(AnalysisError::PassAfterGameOver);
-                }
                 if current.has_legal_moves() {
                     return Err(AnalysisError::PassWithLegalMoves);
                 }
+                let next = current.switch_players();
+                if !next.has_legal_moves() {
+                    return Err(AnalysisError::PassAfterGameOver);
+                }
                 steps.push(Step::Pass);
-                current = current.switch_players();
+                current = next;
             }
             GameAnalysisMove::Play(square) => {
                 // Validate legality here: Board::make_move only debug-asserts, so an
@@ -225,33 +230,31 @@ fn replay(initial: Board, moves: &[GameAnalysisMove]) -> Result<Replay, Analysis
     })
 }
 
-/// How the seed Position (the Board after the final move) must be scored for
+/// How the seed position (the board after the final move) must be scored for
 /// the backward pass.
 enum SeedPosition {
-    /// The side to move has Legal Moves: score it with the engine seam.
+    /// The side to move has legal moves and is scored by the search callback.
     Searchable,
-    /// The side to move has no Legal Moves but the opponent does — a forced
-    /// Pass the move list did not record.
+    /// The side to move has no legal moves but the opponent does — a forced
+    /// pass the move list did not record.
     Pass,
-    /// Neither side can move: the Game is over, score it exactly.
+    /// Neither side can move: the game is over and is scored exactly.
     Terminal,
 }
 
-/// Classify how to score `board` as the backward pass's seed, making the
-/// Searchable / Pass / Terminal distinction explicit.
+/// Classifies how to score `board` as the backward pass's seed.
 fn classify_seed(board: &Board) -> SeedPosition {
-    if !board.legal_moves().is_empty() {
+    if board.has_legal_moves() {
         SeedPosition::Searchable
-    } else if board.is_game_over() {
-        SeedPosition::Terminal
-    } else {
+    } else if board.switch_players().has_legal_moves() {
         SeedPosition::Pass
+    } else {
+        SeedPosition::Terminal
     }
 }
 
-/// The negamax step that turns a Position's best Score and the Score of the
-/// resulting Position (`prev`, from the next ply's Side To Move) into the
-/// Played Score, the Score Loss, and the Score to carry to the shallower ply.
+/// Negamax step converting a position's best score and the resulting position's
+/// score (`prev`, from the next ply's side to move) into `(played_score, score_loss, next_score)`.
 fn propagate_step(best: Score, prev: Score) -> (Score, Score, Score) {
     let played = -prev;
     let loss = (best - played).max(Score::ZERO);

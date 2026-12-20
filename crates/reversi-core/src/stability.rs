@@ -297,130 +297,6 @@ fn get_full_lines(disc: u64) -> LineMasks {
     }
 }
 
-/// Contiguous 64-byte-aligned constant table for [`get_full_lines_neon`].
-///
-/// Packing all 12 `(shift, edge_mask)` vectors into one static table lets the
-/// kernel load them with 6 `ldp q, q` instructions off a single base address
-/// instead of 12 separate `adrp` + `ldr q` literal-pool loads.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[repr(C, align(64))]
-struct FullLinesNeonConsts {
-    s1_l: [i64; 2],
-    m1_l: [u64; 2],
-    s1_r: [i64; 2],
-    m1_r: [u64; 2],
-    s2_l: [i64; 2],
-    m2_l: [u64; 2],
-    s2_r: [i64; 2],
-    m2_r: [u64; 2],
-    s4_l: [i64; 2],
-    m4_l: [u64; 2],
-    s4_r: [i64; 2],
-    m4_r: [u64; 2],
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-static FULL_LINES_NEON_CONSTS: FullLinesNeonConsts = FullLinesNeonConsts {
-    s1_l: [-7, -9],
-    m1_l: [0xff01_0101_0101_0101, 0xff80_8080_8080_8080],
-    s1_r: [7, 9],
-    m1_r: [0x8080_8080_8080_80ff, 0x0101_0101_0101_01ff],
-    s2_l: [-14, -18],
-    m2_l: [0xffff_0303_0303_0303, 0xffff_c0c0_c0c0_c0c0],
-    s2_r: [14, 18],
-    m2_r: [0xc0c0_c0c0_c0c0_ffff, 0x0303_0303_0303_ffff],
-    s4_l: [-28, -36],
-    m4_l: [0xffff_ffff_0f0f_0f0f, 0xffff_ffff_f0f0_f0f0],
-    s4_r: [28, 36],
-    m4_r: [0xf0f0_f0f0_ffff_ffff, 0x0f0f_0f0f_ffff_ffff],
-};
-
-/// Prevents LLVM from constant-folding fields of a contiguous NEON constant
-/// table back into separate `adrp` + `ldr q` literal-pool entries.
-///
-/// Marks the `asm!` block `pure` + `readonly` so it never acts as a scheduling
-/// barrier between `get_full_lines_neon` and `get_stable_edge`.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-unsafe fn anchor_neon_consts<T>(mut ptr: *const T) -> *const T {
-    unsafe {
-        std::arch::asm!(
-            "/* {0} */",
-            inout(reg) ptr,
-            options(pure, nostack, readonly),
-        );
-    }
-    ptr
-}
-
-/// Detects completely filled lines using 128-bit ARM NEON for horizontal and
-/// both diagonal directions, keeping vertical in 3 scalar rotate-and ops.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[target_feature(enable = "neon")]
-#[inline(always)]
-fn get_full_lines_neon(disc: u64) -> LineMasks {
-    use std::arch::aarch64::*;
-
-    let mut vertical = disc;
-    vertical &= vertical.rotate_right(8);
-    vertical &= vertical.rotate_right(16);
-    vertical &= vertical.rotate_left(32);
-
-    unsafe {
-        let c = &*anchor_neon_consts(&FULL_LINES_NEON_CONSTS);
-        let d = vdupq_n_u64(disc);
-        let horizontal = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vceqq_u8(
-            vreinterpretq_u8_u64(d),
-            vdupq_n_u8(0xff),
-        )));
-
-        let mut l = vandq_u64(
-            d,
-            vorrq_u64(
-                vshlq_u64(d, vld1q_s64(c.s1_l.as_ptr())),
-                vld1q_u64(c.m1_l.as_ptr()),
-            ),
-        );
-        let mut r = vandq_u64(
-            d,
-            vorrq_u64(
-                vshlq_u64(d, vld1q_s64(c.s1_r.as_ptr())),
-                vld1q_u64(c.m1_r.as_ptr()),
-            ),
-        );
-        l = vandq_u64(
-            l,
-            vorrq_u64(
-                vshlq_u64(l, vld1q_s64(c.s2_l.as_ptr())),
-                vld1q_u64(c.m2_l.as_ptr()),
-            ),
-        );
-        r = vandq_u64(
-            r,
-            vorrq_u64(
-                vshlq_u64(r, vld1q_s64(c.s2_r.as_ptr())),
-                vld1q_u64(c.m2_r.as_ptr()),
-            ),
-        );
-        let lr = vandq_u64(l, r);
-        let l4 = vshlq_u64(l, vld1q_s64(c.s4_l.as_ptr()));
-        let r4 = vorrq_u64(
-            vshlq_u64(r, vld1q_s64(c.s4_r.as_ptr())),
-            vld1q_u64(c.m4_r.as_ptr()),
-        );
-        // Every square on an 8x8 board satisfies `m4_l | m4_r == !0`, so
-        // `m4_l` selects between `r4` (1 when both wrap) and `l4`.
-        let diag = vandq_u64(lr, vbslq_u64(vld1q_u64(c.m4_l.as_ptr()), r4, l4));
-
-        LineMasks {
-            horizontal,
-            vertical,
-            diag_7: vgetq_lane_u64::<0>(diag),
-            diag_9: vgetq_lane_u64::<1>(diag),
-        }
-    }
-}
-
 /// Detects completely filled lines using 128-bit AVX-512VL operations.
 ///
 /// Restricted to `avx512vl` and 128-bit XMM registers (no `vzeroupper`):
@@ -504,6 +380,139 @@ fn get_full_lines_avx512(disc: u64) -> LineMasks {
     }
 }
 
+/// Contiguous 64-byte-aligned constant table for [`get_full_lines_neon`].
+///
+/// Packing all 12 `(shift, edge_mask)` vectors into one static table lets the
+/// kernel load them with 6 `ldp q, q` instructions off a single base address
+/// instead of 12 separate `adrp` + `ldr q` literal-pool loads.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[repr(C, align(64))]
+struct FullLinesNeonConsts {
+    s1_l: [i64; 2],
+    m1_l: [u64; 2],
+    s1_r: [i64; 2],
+    m1_r: [u64; 2],
+    s2_l: [i64; 2],
+    m2_l: [u64; 2],
+    s2_r: [i64; 2],
+    m2_r: [u64; 2],
+    s4_l: [i64; 2],
+    m4_l: [u64; 2],
+    s4_r: [i64; 2],
+    m4_r: [u64; 2],
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+static FULL_LINES_NEON_CONSTS: FullLinesNeonConsts = FullLinesNeonConsts {
+    s1_l: [-7, -9],
+    m1_l: [0xff01_0101_0101_0101, 0xff80_8080_8080_8080],
+    s1_r: [7, 9],
+    m1_r: [0x8080_8080_8080_80ff, 0x0101_0101_0101_01ff],
+    s2_l: [-14, -18],
+    m2_l: [0xffff_0303_0303_0303, 0xffff_c0c0_c0c0_c0c0],
+    s2_r: [14, 18],
+    m2_r: [0xc0c0_c0c0_c0c0_ffff, 0x0303_0303_0303_ffff],
+    s4_l: [-28, -36],
+    m4_l: [0xffff_ffff_0f0f_0f0f, 0xffff_ffff_f0f0_f0f0],
+    s4_r: [28, 36],
+    m4_r: [0xf0f0_f0f0_ffff_ffff, 0x0f0f_0f0f_ffff_ffff],
+};
+
+/// Prevents LLVM from constant-folding fields of a contiguous NEON constant
+/// table back into separate `adrp` + `ldr q` literal-pool entries.
+///
+/// Marks the `asm!` block `pure` + `readonly` so it never acts as a scheduling
+/// barrier between `get_full_lines_neon` and `get_stable_edge`.
+///
+/// # Safety
+///
+/// `ptr` must remain valid for any subsequent reads performed through the
+/// returned pointer.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+unsafe fn anchor_neon_consts<T>(mut ptr: *const T) -> *const T {
+    // SAFETY: the empty inline asm observes `ptr` without modifying memory or
+    // the pointer value.
+    unsafe {
+        std::arch::asm!(
+            "/* {0} */",
+            inout(reg) ptr,
+            options(pure, nostack, readonly),
+        );
+    }
+    ptr
+}
+
+/// Detects completely filled lines using 128-bit ARM NEON for horizontal and
+/// both diagonal directions, keeping vertical in 3 scalar rotate-and ops.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+#[inline(always)]
+fn get_full_lines_neon(disc: u64) -> LineMasks {
+    use std::arch::aarch64::*;
+
+    let mut vertical = disc;
+    vertical &= vertical.rotate_right(8);
+    vertical &= vertical.rotate_right(16);
+    vertical &= vertical.rotate_left(32);
+
+    // SAFETY: `FULL_LINES_NEON_CONSTS` is a `'static` table with 2-element
+    // 64-bit fields matching every 128-bit NEON load below.
+    unsafe {
+        let c = &*anchor_neon_consts(&FULL_LINES_NEON_CONSTS);
+        let d = vdupq_n_u64(disc);
+        let horizontal = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vceqq_u8(
+            vreinterpretq_u8_u64(d),
+            vdupq_n_u8(0xff),
+        )));
+
+        let mut l = vandq_u64(
+            d,
+            vorrq_u64(
+                vshlq_u64(d, vld1q_s64(c.s1_l.as_ptr())),
+                vld1q_u64(c.m1_l.as_ptr()),
+            ),
+        );
+        let mut r = vandq_u64(
+            d,
+            vorrq_u64(
+                vshlq_u64(d, vld1q_s64(c.s1_r.as_ptr())),
+                vld1q_u64(c.m1_r.as_ptr()),
+            ),
+        );
+        l = vandq_u64(
+            l,
+            vorrq_u64(
+                vshlq_u64(l, vld1q_s64(c.s2_l.as_ptr())),
+                vld1q_u64(c.m2_l.as_ptr()),
+            ),
+        );
+        r = vandq_u64(
+            r,
+            vorrq_u64(
+                vshlq_u64(r, vld1q_s64(c.s2_r.as_ptr())),
+                vld1q_u64(c.m2_r.as_ptr()),
+            ),
+        );
+        let lr = vandq_u64(l, r);
+        let l4 = vshlq_u64(l, vld1q_s64(c.s4_l.as_ptr()));
+        let r4 = vorrq_u64(
+            vshlq_u64(r, vld1q_s64(c.s4_r.as_ptr())),
+            vld1q_u64(c.m4_r.as_ptr()),
+        );
+        // Every square on an 8x8 board satisfies `m4_l | m4_r == !0`, so
+        // `m4_l` selects between `r4` (1 when both wrap) and `l4`.
+        let diag = vandq_u64(lr, vbslq_u64(vld1q_u64(c.m4_l.as_ptr()), r4, l4));
+
+        LineMasks {
+            horizontal,
+            vertical,
+            diag_7: vgetq_lane_u64::<0>(diag),
+            diag_9: vgetq_lane_u64::<1>(diag),
+        }
+    }
+}
+
 #[cfg(any(
     test,
     not(any(
@@ -522,7 +531,7 @@ fn get_full_lines_scalar(disc: u64) -> LineMasks {
     h &= h >> 1;
     h &= h >> 2;
     h &= h >> 4;
-    let horizontal = (h & 0x0101010101010101) * 0xff;
+    let horizontal = (h & FILE_A) * 0xff;
 
     v &= v.rotate_right(8);
     v &= v.rotate_right(16);
@@ -1193,10 +1202,13 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
     // Re-anchoring the base pointer per phase prevents LLVM from CSEing all 24
     // constant vectors across the whole function and spilling them to the stack
     // instead of rematerializing `ldp q, q [base, #imm]` from L1-hot `.rodata`.
+    // SAFETY: `ptr` must point to a valid `'static` `SingleEmptyNeonConsts`.
     #[inline(always)]
     unsafe fn phase_consts(
         mut ptr: *const SingleEmptyNeonConsts,
     ) -> &'static SingleEmptyNeonConsts {
+        // SAFETY: the empty inline asm preserves `ptr`, which the caller
+        // guarantees points to the `'static` `SINGLE_EMPTY_NEON_CONSTS` table.
         unsafe {
             std::arch::asm!(
                 "/* {0} */",
@@ -1208,11 +1220,13 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
     }
 
     let base: *const SingleEmptyNeonConsts = &SINGLE_EMPTY_NEON_CONSTS;
+    // SAFETY: `base` points to the `'static` `SINGLE_EMPTY_NEON_CONSTS` table.
     let c_scan = unsafe { phase_consts(base) };
     let occ = player | opponent;
     let empties = vdupq_n_u64(!occ);
     let (l1, r1, one_l, one_r) = scan_empties_neon(empties, c_scan);
 
+    // SAFETY: `c_scan` points to the `'static` `SINGLE_EMPTY_NEON_CONSTS` table.
     let c_adj = unsafe { phase_consts(c_scan) };
     let prev_touch = adjacent_lanes_neon(vdupq_n_u64(stable), c_adj);
     let opp_edge = get_stable_edge(opponent, occ);
@@ -1232,6 +1246,7 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
     };
 
     let p_locked = lock_other_axes_neon(vdupq_n_u64(player), p_unsafe);
+    // SAFETY: `c_adj` points to the `'static` `SINGLE_EMPTY_NEON_CONSTS` table.
     let c_prop_p = unsafe { phase_consts(c_adj) };
     let (pl, pr) = propagate_neon(p_locked, one_l, one_r, c_prop_p);
 
@@ -1240,6 +1255,7 @@ fn single_empty_line_stable_neon(player: u64, opponent: u64, stable: u64) -> u64
         diag: vbicq_u64(vbicq_u64(opp_u0.diag, pl.diag), pr.diag),
     };
     let opp_locked = lock_other_axes_neon(vdupq_n_u64(opponent), opp_unsafe);
+    // SAFETY: `c_prop_p` points to the `'static` `SINGLE_EMPTY_NEON_CONSTS` table.
     let c_prop_opp = unsafe { phase_consts(c_prop_p) };
     let (bl, br) = propagate_neon(opp_locked, one_l, one_r, c_prop_opp);
 
@@ -1394,12 +1410,14 @@ fn single_empty_line_stable_scalar(player: u64, opponent: u64, stable: u64) -> u
 #[inline(always)]
 fn single_empty_line_stable_impl(player: u64, opponent: u64, stable: u64) -> u64 {
     cfg_select! {
-        all(target_arch = "x86_64", target_feature = "avx2") => unsafe {
-            single_empty_line_stable_avx2(player, opponent, stable)
-        },
-        all(target_arch = "aarch64", target_feature = "neon") => unsafe {
-            single_empty_line_stable_neon(player, opponent, stable)
-        },
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            // SAFETY: this branch is compiled only when AVX2 is enabled.
+            unsafe { single_empty_line_stable_avx2(player, opponent, stable) }
+        }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            // SAFETY: this branch is compiled only when NEON is enabled.
+            unsafe { single_empty_line_stable_neon(player, opponent, stable) }
+        }
         _ => single_empty_line_stable_scalar(player, opponent, stable),
     }
 }

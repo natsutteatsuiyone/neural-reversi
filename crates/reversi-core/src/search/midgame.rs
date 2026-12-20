@@ -621,7 +621,7 @@ pub fn evaluate(ctx: &SearchContext, board: &Board) -> Score {
 }
 
 #[cfg(test)]
-mod schedule_tests {
+mod tests {
     use super::*;
     use std::sync::Arc;
 

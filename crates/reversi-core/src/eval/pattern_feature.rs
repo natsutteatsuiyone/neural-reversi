@@ -126,31 +126,6 @@ impl PatternFeature {
         }
     }
 
-    #[allow(dead_code)]
-    fn from_board_scalar(board: &Board) -> Self {
-        let mut feature = Self::new();
-        for (i, f2x) in EVAL_F2X.iter().enumerate() {
-            for &sq in &f2x.squares[..f2x.n_square] {
-                feature.data[i] = feature.data[i] * 3 + get_square_color(board, sq);
-            }
-        }
-        feature
-    }
-
-    #[allow(dead_code)]
-    fn pair_from_board_scalar(board: &Board) -> (Self, Self) {
-        let o_board = board.switch_players();
-        let mut p_feature = Self::new();
-        let mut o_feature = Self::new();
-        for (i, f2x) in EVAL_F2X.iter().enumerate() {
-            for &sq in &f2x.squares[..f2x.n_square] {
-                p_feature.data[i] = p_feature.data[i] * 3 + get_square_color(board, sq);
-                o_feature.data[i] = o_feature.data[i] * 3 + get_square_color(&o_board, sq);
-            }
-        }
-        (p_feature, o_feature)
-    }
-
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
     #[target_feature(enable = "avx512bw")]
     #[inline]
@@ -384,6 +359,31 @@ impl PatternFeature {
             }
             (p_out.assume_init(), o_out.assume_init())
         }
+    }
+
+    #[allow(dead_code)]
+    fn from_board_scalar(board: &Board) -> Self {
+        let mut feature = Self::new();
+        for (i, f2x) in EVAL_F2X.iter().enumerate() {
+            for &sq in &f2x.squares[..f2x.n_square] {
+                feature.data[i] = feature.data[i] * 3 + get_square_color(board, sq);
+            }
+        }
+        feature
+    }
+
+    #[allow(dead_code)]
+    fn pair_from_board_scalar(board: &Board) -> (Self, Self) {
+        let o_board = board.switch_players();
+        let mut p_feature = Self::new();
+        let mut o_feature = Self::new();
+        for (i, f2x) in EVAL_F2X.iter().enumerate() {
+            for &sq in &f2x.squares[..f2x.n_square] {
+                p_feature.data[i] = p_feature.data[i] * 3 + get_square_color(board, sq);
+                o_feature.data[i] = o_feature.data[i] * 3 + get_square_color(&o_board, sq);
+            }
+        }
+        (p_feature, o_feature)
     }
 
     #[cfg(test)]
@@ -801,6 +801,10 @@ impl PatternFeatures {
     ///
     /// Used by leaf move-ordering evaluations that only need the child's
     /// side-to-move feature and immediately discard it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ply >= MAX_PLY`.
     #[inline(always)]
     pub(crate) fn child_feature(
         &self,
@@ -829,27 +833,6 @@ impl PatternFeatures {
             },
             _ => Self::child_feature_scalar(base, sq, flipped),
         }
-    }
-
-    #[allow(dead_code)]
-    fn child_feature_scalar(
-        base: &PatternFeature,
-        sq: Square,
-        flipped: Bitboard,
-    ) -> PatternFeature {
-        let mut out = *base;
-
-        for &[feature_idx, power] in EVAL_X2F[sq.index()].features() {
-            let idx = feature_idx as usize;
-            out.data[idx] = out.data[idx].wrapping_sub(power as u16);
-        }
-        for x in flipped.iter() {
-            for &[feature_idx, power] in EVAL_X2F[x as usize].features() {
-                let idx = feature_idx as usize;
-                out.data[idx] = out.data[idx].wrapping_add(power as u16);
-            }
-        }
-        out
     }
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
@@ -926,55 +909,24 @@ impl PatternFeatures {
     }
 
     #[allow(dead_code)]
-    fn update_scalar(
-        &mut self,
+    fn child_feature_scalar(
+        base: &PatternFeature,
         sq: Square,
         flipped: Bitboard,
-        ply: usize,
-        side_to_move: SideToMove,
-    ) {
-        self.p_features[ply + 1] = self.p_features[ply];
-        self.o_features[ply + 1] = self.o_features[ply];
-        let p_out = &mut self.p_features[ply + 1].data;
-        let o_out = &mut self.o_features[ply + 1].data;
+    ) -> PatternFeature {
+        let mut out = *base;
 
-        let placed = &EVAL_X2F[sq.index()];
-
-        if side_to_move == SideToMove::Player {
-            for &[feature_idx, power] in placed.features() {
+        for &[feature_idx, power] in EVAL_X2F[sq.index()].features() {
+            let idx = feature_idx as usize;
+            out.data[idx] = out.data[idx].wrapping_sub(power as u16);
+        }
+        for x in flipped.iter() {
+            for &[feature_idx, power] in EVAL_X2F[x as usize].features() {
                 let idx = feature_idx as usize;
-                let delta = power as u16;
-                p_out[idx] = p_out[idx].wrapping_sub(delta << 1);
-                o_out[idx] = o_out[idx].wrapping_sub(delta);
-            }
-
-            for x in flipped.iter() {
-                let flipped_sq = &EVAL_X2F[x as usize];
-                for &[feature_idx, power] in flipped_sq.features() {
-                    let idx = feature_idx as usize;
-                    let delta = power as u16;
-                    p_out[idx] = p_out[idx].wrapping_sub(delta);
-                    o_out[idx] = o_out[idx].wrapping_add(delta);
-                }
-            }
-        } else {
-            for &[feature_idx, power] in placed.features() {
-                let idx = feature_idx as usize;
-                let delta = power as u16;
-                p_out[idx] = p_out[idx].wrapping_sub(delta);
-                o_out[idx] = o_out[idx].wrapping_sub(delta << 1);
-            }
-
-            for x in flipped.iter() {
-                let flipped_sq = &EVAL_X2F[x as usize];
-                for &[feature_idx, power] in flipped_sq.features() {
-                    let idx = feature_idx as usize;
-                    let delta = power as u16;
-                    p_out[idx] = p_out[idx].wrapping_add(delta);
-                    o_out[idx] = o_out[idx].wrapping_sub(delta);
-                }
+                out.data[idx] = out.data[idx].wrapping_add(power as u16);
             }
         }
+        out
     }
 
     /// Uses mask blends to avoid branching on `side_to_move`.
@@ -1193,6 +1145,58 @@ impl PatternFeatures {
                 vst1q_s16(o_out_ptr.add(8), vsubq_s16(o_less_f1, f_plus_sum_1));
                 vst1q_s16(o_out_ptr.add(16), vsubq_s16(o_less_f2, f_plus_sum_2));
                 vst1q_s16(o_out_ptr.add(24), vsubq_s16(o_less_f3, f_plus_sum_3));
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    fn update_scalar(
+        &mut self,
+        sq: Square,
+        flipped: Bitboard,
+        ply: usize,
+        side_to_move: SideToMove,
+    ) {
+        self.p_features[ply + 1] = self.p_features[ply];
+        self.o_features[ply + 1] = self.o_features[ply];
+        let p_out = &mut self.p_features[ply + 1].data;
+        let o_out = &mut self.o_features[ply + 1].data;
+
+        let placed = &EVAL_X2F[sq.index()];
+
+        if side_to_move == SideToMove::Player {
+            for &[feature_idx, power] in placed.features() {
+                let idx = feature_idx as usize;
+                let delta = power as u16;
+                p_out[idx] = p_out[idx].wrapping_sub(delta << 1);
+                o_out[idx] = o_out[idx].wrapping_sub(delta);
+            }
+
+            for x in flipped.iter() {
+                let flipped_sq = &EVAL_X2F[x as usize];
+                for &[feature_idx, power] in flipped_sq.features() {
+                    let idx = feature_idx as usize;
+                    let delta = power as u16;
+                    p_out[idx] = p_out[idx].wrapping_sub(delta);
+                    o_out[idx] = o_out[idx].wrapping_add(delta);
+                }
+            }
+        } else {
+            for &[feature_idx, power] in placed.features() {
+                let idx = feature_idx as usize;
+                let delta = power as u16;
+                p_out[idx] = p_out[idx].wrapping_sub(delta);
+                o_out[idx] = o_out[idx].wrapping_sub(delta << 1);
+            }
+
+            for x in flipped.iter() {
+                let flipped_sq = &EVAL_X2F[x as usize];
+                for &[feature_idx, power] in flipped_sq.features() {
+                    let idx = feature_idx as usize;
+                    let delta = power as u16;
+                    p_out[idx] = p_out[idx].wrapping_add(delta);
+                    o_out[idx] = o_out[idx].wrapping_sub(delta);
+                }
             }
         }
     }

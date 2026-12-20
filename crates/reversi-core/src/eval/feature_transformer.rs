@@ -528,77 +528,6 @@ impl CompactD4PairTable {
         unsafe { *output.assume_init_ref() }
     }
 
-    /// Scalar fallback evaluating `(shared, phased)` into `output[0..32]` and `output[32..64]`.
-    #[cfg(any(
-        test,
-        not(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "aarch64", target_feature = "neon")
-        ))
-    ))]
-    pub(crate) fn forward_scalar(
-        &self,
-        canon: &D4OrbitCanon,
-        pattern_feature: &PatternFeature,
-        output: &mut Align64<[MaybeUninit<u8>; Self::ROW_WIDTH]>,
-    ) {
-        let mut base_off = [0u32; 32];
-        for p in 0..4 {
-            base_off[p] = pair_layout::G0_BYTE
-                + (u32::from(canon.rev_10_edge2x()[usize::from(pattern_feature[p])]) << 8);
-        }
-        for p in 4..12 {
-            base_off[p] = pair_layout::G1_BYTE + (u32::from(pattern_feature[p]) << 9);
-        }
-        for p in 12..16 {
-            base_off[p] = pair_layout::G2_BYTE
-                + (u32::from(canon.flip_h_10_inner()[usize::from(pattern_feature[p])]) << 8);
-        }
-        for p in 16..20 {
-            base_off[p] = pair_layout::G3_BYTE
-                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
-        }
-        for p in 20..24 {
-            base_off[p] = pair_layout::G4_BYTE
-                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
-        }
-        for p in 24..28 {
-            base_off[p] = pair_layout::G5_BYTE
-                + (u32::from(canon.rev_9_adj_diag()[usize::from(pattern_feature[p])]) << 8);
-        }
-        for p in 28..30 {
-            base_off[p] = pair_layout::G6_BYTE
-                + (u32::from(canon.rev_8()[usize::from(pattern_feature[p])]) << 7);
-        }
-        for p in 30..32 {
-            base_off[p] = pair_layout::G7_BYTE
-                + (u32::from(canon.klein_2x4()[usize::from(pattern_feature[p])]) << 7);
-        }
-
-        let mut biases = [0i16; Self::ROW_WIDTH];
-        biases[..Self::UNITS].copy_from_slice(&self.shared_biases.0);
-        biases[Self::UNITS..].copy_from_slice(&self.phased_biases.0);
-        let (rows, _) = self.weights.as_slice().as_chunks::<{ Self::ROW_WIDTH }>();
-        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 64).
-        let mut pooled = [64u16; Self::ROW_WIDTH];
-        for v in 0..NUM_D4_VIEWS {
-            let mut acc = biases;
-            for (&b, slots) in base_off.iter().zip(&pair_layout::VIEW_SLOT_BYTES) {
-                let row = &rows[(b ^ u32::from(slots[v])) as usize / Self::ROW_WIDTH];
-                for u in 0..Self::ROW_WIDTH {
-                    acc[u] = acc[u].wrapping_add(i16::from(row[u]));
-                }
-            }
-            for (sum, x) in pooled.iter_mut().zip(acc) {
-                let c = x.clamp(0, ACTIVATION_MAX) as u16;
-                *sum += (c * c + 4) >> 3;
-            }
-        }
-        for (out, sum) in output.0.iter_mut().zip(pooled) {
-            out.write((sum >> 7).min(255) as u8);
-        }
-    }
-
     /// Evaluates `(shared, phased)` using AVX-512BW into `output[0..32]` and `output[32..64]`.
     ///
     /// # Safety
@@ -1591,6 +1520,77 @@ impl CompactD4PairTable {
             vst1q_u8(out_ptr.add(48), p1);
         }
     }
+
+    /// Scalar fallback evaluating `(shared, phased)` into `output[0..32]` and `output[32..64]`.
+    #[cfg(any(
+        test,
+        not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        ))
+    ))]
+    pub(crate) fn forward_scalar(
+        &self,
+        canon: &D4OrbitCanon,
+        pattern_feature: &PatternFeature,
+        output: &mut Align64<[MaybeUninit<u8>; Self::ROW_WIDTH]>,
+    ) {
+        let mut base_off = [0u32; 32];
+        for p in 0..4 {
+            base_off[p] = pair_layout::G0_BYTE
+                + (u32::from(canon.rev_10_edge2x()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 4..12 {
+            base_off[p] = pair_layout::G1_BYTE + (u32::from(pattern_feature[p]) << 9);
+        }
+        for p in 12..16 {
+            base_off[p] = pair_layout::G2_BYTE
+                + (u32::from(canon.flip_h_10_inner()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 16..20 {
+            base_off[p] = pair_layout::G3_BYTE
+                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 20..24 {
+            base_off[p] = pair_layout::G4_BYTE
+                + (u32::from(canon.transpose_3x3()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 24..28 {
+            base_off[p] = pair_layout::G5_BYTE
+                + (u32::from(canon.rev_9_adj_diag()[usize::from(pattern_feature[p])]) << 8);
+        }
+        for p in 28..30 {
+            base_off[p] = pair_layout::G6_BYTE
+                + (u32::from(canon.rev_8()[usize::from(pattern_feature[p])]) << 7);
+        }
+        for p in 30..32 {
+            base_off[p] = pair_layout::G7_BYTE
+                + (u32::from(canon.klein_2x4()[usize::from(pattern_feature[p])]) << 7);
+        }
+
+        let mut biases = [0i16; Self::ROW_WIDTH];
+        biases[..Self::UNITS].copy_from_slice(&self.shared_biases.0);
+        biases[Self::UNITS..].copy_from_slice(&self.phased_biases.0);
+        let (rows, _) = self.weights.as_slice().as_chunks::<{ Self::ROW_WIDTH }>();
+        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 64).
+        let mut pooled = [64u16; Self::ROW_WIDTH];
+        for v in 0..NUM_D4_VIEWS {
+            let mut acc = biases;
+            for (&b, slots) in base_off.iter().zip(&pair_layout::VIEW_SLOT_BYTES) {
+                let row = &rows[(b ^ u32::from(slots[v])) as usize / Self::ROW_WIDTH];
+                for u in 0..Self::ROW_WIDTH {
+                    acc[u] = acc[u].wrapping_add(i16::from(row[u]));
+                }
+            }
+            for (sum, x) in pooled.iter_mut().zip(acc) {
+                let c = x.clamp(0, ACTIVATION_MAX) as u16;
+                *sum += (c * c + 4) >> 3;
+            }
+        }
+        for (out, sum) in output.0.iter_mut().zip(pooled) {
+            out.write((sum >> 7).min(255) as u8);
+        }
+    }
 }
 
 /// Slot offsets (in 32-byte = 2-view YMM units) of each orbit group in
@@ -1782,233 +1782,6 @@ impl OrbitD4SmallTable {
     }
 
     /// Scalar fallback using the orbit-grouped `r^2`-paired table.
-    #[cfg(any(
-        test,
-        not(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "aarch64", target_feature = "neon")
-        ))
-    ))]
-    pub(crate) fn forward_scalar(&self, pattern_feature: &PatternFeature) -> [u8; Self::UNITS] {
-        // View pairs: vp0=(0,2), vp1=(1,3), vp2=(4,5), vp3=(6,7).
-        // Each entry is `(group_slot_off, slot_stride, [(slot, swapped); 4])`.
-        type SmallPatternMap = (usize, usize, [(usize, bool); 4]);
-        const MAP: [SmallPatternMap; 32] = [
-            // G0: 0..4
-            (
-                small_layout::G0_SLOT,
-                4,
-                [(0, false), (3, false), (1, false), (2, false)],
-            ),
-            (
-                small_layout::G0_SLOT,
-                4,
-                [(1, false), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G0_SLOT,
-                4,
-                [(2, false), (1, true), (3, true), (0, false)],
-            ),
-            (
-                small_layout::G0_SLOT,
-                4,
-                [(3, false), (0, true), (2, true), (1, false)],
-            ),
-            // G1: 4..12
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(0, false), (3, true), (1, true), (2, false)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(1, false), (2, true), (0, true), (3, false)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(1, true), (2, false), (0, false), (3, true)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(0, true), (3, false), (1, false), (2, true)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(2, false), (1, false), (3, false), (0, false)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(3, false), (0, false), (2, false), (1, false)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(3, true), (0, true), (2, true), (1, true)],
-            ),
-            (
-                small_layout::G1_SLOT,
-                4,
-                [(2, true), (1, true), (3, true), (0, true)],
-            ),
-            // G2: 12..16 (inner 2x4 + edge center)
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(0, false), (3, false), (1, false), (2, false)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(1, false), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(2, false), (1, true), (3, true), (0, false)],
-            ),
-            (
-                small_layout::G2_SLOT,
-                4,
-                [(3, false), (0, true), (2, true), (1, false)],
-            ),
-            // G3: 16..20 (corner 3x3)
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(0, false), (3, false), (1, true), (2, false)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(1, false), (2, true), (0, true), (3, true)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(1, true), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G3_SLOT,
-                4,
-                [(0, true), (3, true), (1, false), (2, true)],
-            ),
-            // G4: 20..24 (inner 3x3)
-            (
-                small_layout::G4_SLOT,
-                4,
-                [(0, false), (3, false), (1, true), (2, false)],
-            ),
-            (
-                small_layout::G4_SLOT,
-                4,
-                [(1, false), (2, true), (0, true), (3, true)],
-            ),
-            (
-                small_layout::G4_SLOT,
-                4,
-                [(1, true), (2, false), (0, false), (3, false)],
-            ),
-            (
-                small_layout::G4_SLOT,
-                4,
-                [(0, true), (3, true), (1, false), (2, true)],
-            ),
-            // G5: 24..28 (adjacent diagonals + edge A-squares)
-            (
-                small_layout::G5_SLOT,
-                4,
-                [(0, false), (3, false), (2, true), (1, false)],
-            ),
-            (
-                small_layout::G5_SLOT,
-                4,
-                [(1, false), (2, false), (3, true), (0, false)],
-            ),
-            (
-                small_layout::G5_SLOT,
-                4,
-                [(2, false), (1, true), (0, true), (3, true)],
-            ),
-            (
-                small_layout::G5_SLOT,
-                4,
-                [(3, false), (0, true), (1, true), (2, true)],
-            ),
-            // G6: 28..30 (diagonals)
-            (
-                small_layout::G6_SLOT,
-                2,
-                [(0, false), (1, false), (1, true), (0, false)],
-            ),
-            (
-                small_layout::G6_SLOT,
-                2,
-                [(1, false), (0, true), (0, true), (1, true)],
-            ),
-            // G7: 30..32 (center 2x4)
-            (
-                small_layout::G7_SLOT,
-                4,
-                [(0, false), (3, false), (1, false), (2, false)],
-            ),
-            (
-                small_layout::G7_SLOT,
-                4,
-                [(2, false), (1, true), (3, true), (0, false)],
-            ),
-        ];
-
-        let (slots, _) = self.weights.as_slice().as_chunks::<{ Self::UNITS * 2 }>();
-        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 128).
-        let mut pooled = [128u16; Self::UNITS];
-        for vp in 0..NUM_D4_VIEWS / 2 {
-            let mut a = self.biases.0;
-            let mut b = self.biases.0;
-            for (p, (g_off, stride, vps)) in MAP.iter().enumerate() {
-                let base_slot = g_off + usize::from(pattern_feature[p]) * stride;
-                let (slot, swapped) = vps[vp];
-                let (lo, hi) = slots[base_slot + slot].split_at(Self::UNITS);
-                let (wa, wb) = if swapped { (hi, lo) } else { (lo, hi) };
-                for u in 0..Self::UNITS {
-                    a[u] = a[u].wrapping_add(i16::from(wa[u]));
-                    b[u] = b[u].wrapping_add(i16::from(wb[u]));
-                }
-            }
-            for view in [a, b] {
-                for (sum, x) in pooled.iter_mut().zip(view) {
-                    let c = x.clamp(0, ACTIVATION_MAX) as u16;
-                    *sum += (c * c + 4) >> 3;
-                }
-            }
-        }
-        pooled.map(|sum| (sum >> 8) as u8)
-    }
-
-    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
-    #[target_feature(enable = "avx512bw")]
-    unsafe fn forward_avx512(
-        &self,
-        pattern_feature: &PatternFeature,
-        output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
-    ) {
-        use std::arch::x86_64::*;
-
-        unsafe {
-            let out_i16 = self.forward_avx512_16_i16_reg(pattern_feature);
-            let packed = _mm_packus_epi16(
-                _mm256_castsi256_si128(out_i16),
-                _mm256_extracti128_si256::<1>(out_i16),
-            );
-            _mm_store_si128(output.0.as_mut_ptr().cast::<__m128i>(), packed);
-        }
-    }
-
     /// Returns the 16 pooled activations in natural order as one `i16` YMM register.
     ///
     /// Separate ZMM accumulators for the two orientations defer swapping until
@@ -2335,6 +2108,25 @@ impl OrbitD4SmallTable {
                 _mm512_extracti64x4_epi64::<1>(sum512),
             );
             _mm256_srli_epi16::<8>(_mm256_add_epi16(sum256, _mm256_set1_epi16(128)))
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64", target_feature = "avx512bw"))]
+    #[target_feature(enable = "avx512bw")]
+    unsafe fn forward_avx512(
+        &self,
+        pattern_feature: &PatternFeature,
+        output: &mut Align64<[MaybeUninit<u8>; Self::UNITS]>,
+    ) {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let out_i16 = self.forward_avx512_16_i16_reg(pattern_feature);
+            let packed = _mm_packus_epi16(
+                _mm256_castsi256_si128(out_i16),
+                _mm256_extracti128_si256::<1>(out_i16),
+            );
+            _mm_store_si128(output.0.as_mut_ptr().cast::<__m128i>(), packed);
         }
     }
 
@@ -2860,7 +2652,7 @@ impl OrbitD4SmallTable {
             let g1 = w_ptr.add(small_layout::G1_SLOT * 32);
             let g2 = w_ptr.add(small_layout::G2_SLOT * 32);
 
-            // Launch prefetches for all 16 cold 10-square blocks (G0..G2, ~15 MiB)
+            // Launch prefetches for all 16 cold 10-square blocks (G0..G2, ~22 MiB)
             // immediately, before doing any accumulation. Consuming hot G6..G7 and
             // L2-warm G3..G5 first gives ~80-110 cycles for all 16 lines to land.
             pf!(ptr4!(g0, 0));
@@ -3189,6 +2981,214 @@ impl OrbitD4SmallTable {
             let out = vrshrn_high_n_u16::<8>(vrshrn_n_u16::<8>(s0), s1);
             vst1q_u8(output.0.as_mut_ptr().cast::<u8>(), out);
         }
+    }
+
+    #[cfg(any(
+        test,
+        not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        ))
+    ))]
+    pub(crate) fn forward_scalar(&self, pattern_feature: &PatternFeature) -> [u8; Self::UNITS] {
+        // View pairs: vp0=(0,2), vp1=(1,3), vp2=(4,5), vp3=(6,7).
+        // Each entry is `(group_slot_off, slot_stride, [(slot, swapped); 4])`.
+        type SmallPatternMap = (usize, usize, [(usize, bool); 4]);
+        const MAP: [SmallPatternMap; 32] = [
+            // G0: 0..4
+            (
+                small_layout::G0_SLOT,
+                4,
+                [(0, false), (3, false), (1, false), (2, false)],
+            ),
+            (
+                small_layout::G0_SLOT,
+                4,
+                [(1, false), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G0_SLOT,
+                4,
+                [(2, false), (1, true), (3, true), (0, false)],
+            ),
+            (
+                small_layout::G0_SLOT,
+                4,
+                [(3, false), (0, true), (2, true), (1, false)],
+            ),
+            // G1: 4..12
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(0, false), (3, true), (1, true), (2, false)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(1, false), (2, true), (0, true), (3, false)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(1, true), (2, false), (0, false), (3, true)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(0, true), (3, false), (1, false), (2, true)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(2, false), (1, false), (3, false), (0, false)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(3, false), (0, false), (2, false), (1, false)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(3, true), (0, true), (2, true), (1, true)],
+            ),
+            (
+                small_layout::G1_SLOT,
+                4,
+                [(2, true), (1, true), (3, true), (0, true)],
+            ),
+            // G2: 12..16 (inner 2x4 + edge center)
+            (
+                small_layout::G2_SLOT,
+                4,
+                [(0, false), (3, false), (1, false), (2, false)],
+            ),
+            (
+                small_layout::G2_SLOT,
+                4,
+                [(1, false), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G2_SLOT,
+                4,
+                [(2, false), (1, true), (3, true), (0, false)],
+            ),
+            (
+                small_layout::G2_SLOT,
+                4,
+                [(3, false), (0, true), (2, true), (1, false)],
+            ),
+            // G3: 16..20 (corner 3x3)
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(0, false), (3, false), (1, true), (2, false)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(1, false), (2, true), (0, true), (3, true)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(1, true), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G3_SLOT,
+                4,
+                [(0, true), (3, true), (1, false), (2, true)],
+            ),
+            // G4: 20..24 (inner 3x3)
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(0, false), (3, false), (1, true), (2, false)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(1, false), (2, true), (0, true), (3, true)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(1, true), (2, false), (0, false), (3, false)],
+            ),
+            (
+                small_layout::G4_SLOT,
+                4,
+                [(0, true), (3, true), (1, false), (2, true)],
+            ),
+            // G5: 24..28 (adjacent diagonals + edge A-squares)
+            (
+                small_layout::G5_SLOT,
+                4,
+                [(0, false), (3, false), (2, true), (1, false)],
+            ),
+            (
+                small_layout::G5_SLOT,
+                4,
+                [(1, false), (2, false), (3, true), (0, false)],
+            ),
+            (
+                small_layout::G5_SLOT,
+                4,
+                [(2, false), (1, true), (0, true), (3, true)],
+            ),
+            (
+                small_layout::G5_SLOT,
+                4,
+                [(3, false), (0, true), (1, true), (2, true)],
+            ),
+            // G6: 28..30 (diagonals)
+            (
+                small_layout::G6_SLOT,
+                2,
+                [(0, false), (1, false), (1, true), (0, false)],
+            ),
+            (
+                small_layout::G6_SLOT,
+                2,
+                [(1, false), (0, true), (0, true), (1, true)],
+            ),
+            // G7: 30..32 (center 2x4)
+            (
+                small_layout::G7_SLOT,
+                4,
+                [(0, false), (3, false), (1, false), (2, false)],
+            ),
+            (
+                small_layout::G7_SLOT,
+                4,
+                [(2, false), (1, true), (3, true), (0, false)],
+            ),
+        ];
+
+        let (slots, _) = self.weights.as_slice().as_chunks::<{ Self::UNITS * 2 }>();
+        // Eight rounded squares plus the final rounding bias fit in u16 (8 * 8128 + 128).
+        let mut pooled = [128u16; Self::UNITS];
+        for vp in 0..NUM_D4_VIEWS / 2 {
+            let mut a = self.biases.0;
+            let mut b = self.biases.0;
+            for (p, (g_off, stride, vps)) in MAP.iter().enumerate() {
+                let base_slot = g_off + usize::from(pattern_feature[p]) * stride;
+                let (slot, swapped) = vps[vp];
+                let (lo, hi) = slots[base_slot + slot].split_at(Self::UNITS);
+                let (wa, wb) = if swapped { (hi, lo) } else { (lo, hi) };
+                for u in 0..Self::UNITS {
+                    a[u] = a[u].wrapping_add(i16::from(wa[u]));
+                    b[u] = b[u].wrapping_add(i16::from(wb[u]));
+                }
+            }
+            for view in [a, b] {
+                for (sum, x) in pooled.iter_mut().zip(view) {
+                    let c = x.clamp(0, ACTIVATION_MAX) as u16;
+                    *sum += (c * c + 4) >> 3;
+                }
+            }
+        }
+        pooled.map(|sum| (sum >> 8) as u8)
     }
 }
 
