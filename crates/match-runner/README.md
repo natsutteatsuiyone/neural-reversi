@@ -28,6 +28,8 @@ match-runner [OPTIONS] --engine1 <ENGINE1> --engine2 <ENGINE2> --opening-file <O
 - `--sprt-alpha <RATE>`: Type I error rate α (default: 0.05, requires `--sprt`)
 - `--sprt-beta <RATE>`: Type II error rate β (default: 0.05, requires `--sprt`)
 
+The runner resolves relative executable paths such as `./bin/cli` from the directory where you start it. A bare program name uses `PATH`. Each engine runs in its executable's directory by default, or in the caller's directory for a bare name. Use `--engine1-working-dir` or `--engine2-working-dir` to override that directory.
+
 ### Time Control
 
 Time control follows the GTP `time_settings` command format. The mode is automatically determined by the combination of parameters:
@@ -44,7 +46,8 @@ Time control follows the GTP `time_settings` command format. The mode is automat
 ### Opening File Format
 
 The opening file contains one opening sequence per line. Each sequence is written as a series of coordinates, such as `f5d6c4d3`.
-Lines starting with `#` are treated as comments, and empty lines are ignored.
+The runner accepts UTF-8 with or without a leading BOM. It ignores blank lines and lines starting with `#`.
+Each sequence must leave at least one player with a legal move. The runner handles forced passes and rejects finished games before starting either engine.
 
 Example:
 
@@ -89,6 +92,7 @@ H1 accepted supports engine1 − engine2 = +10 Elo, H0 accepted supports −10 E
 and an evenly matched pair plays through the whole opening file. For a
 Fishtest-style regression test use one-sided bounds, e.g.
 `--sprt --sprt-elo0 0 --sprt-elo1 10`.
+The two Elo hypotheses must produce distinct expected scores at the precision used by the test.
 
 ## Examples
 
@@ -157,6 +161,8 @@ When time control is enabled, the following commands are also used (optional sup
 - `time_settings <main_time> <byoyomi_time> <byoyomi_stones>` - Configure time control
 - `time_left <color> <time> <stones>` - Update remaining time for a player
 
+The runner enforces the clock even if an engine lacks a time command. If an engine rejects a command it supports, the match stops and the error includes the command and the engine's response.
+
 Running out of clock time and `resign` are recorded as a loss (`±64` discs) for the moving side. Illegal moves, invalid passes, and engine failures (including `--move-timeout`) abort the match and print partial results.
 
 ## Match Output
@@ -171,6 +177,10 @@ After the match completes, detailed statistics are displayed including:
 - `engine1`-relative score rate and average disc difference
 - Elo rating estimation with confidence intervals and LOS
 - Pentanomial statistics (`Ptnml(0-2)`) in opening-file mode, or per-match Elo/score rate and GGS average rating score in `--ggs-random-discs` mode
+
+If an opening-file match stops halfway through a pair, the game totals and disc difference include the last game. The report shows how many games belong to complete pairs. Only those games contribute to Elo, score rate, LOS, and SPRT.
+
+With a single completed pair or identical scores across all pairs, the report shows `N/A` for the 95% confidence interval and LOS. The same rule applies to synchro match outcomes in GGS mode.
 
 ## Building
 

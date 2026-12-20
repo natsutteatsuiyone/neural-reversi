@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::error::{MatchRunnerError, Result};
-use crate::sprt::SprtConfig;
+use crate::sprt::{SprtConfig, hypothesis_score};
 
 /// Configuration for running automated matches between two GTP engines.
 ///
@@ -124,7 +124,8 @@ impl Config {
     /// # Errors
     ///
     /// Returns a configuration error if either Elo hypothesis is non-finite,
-    /// if `sprt_elo0 >= sprt_elo1`, if either error rate is outside `(0, 1)`,
+    /// if the Elo values or their expected scores are not strictly increasing,
+    /// if either error rate is outside `(0, 1)`,
     /// or if `alpha + beta >= 1` (which would invert the decision bounds).
     pub fn sprt_config(&self) -> Result<Option<SprtConfig>> {
         if !self.sprt {
@@ -144,6 +145,12 @@ impl Config {
         if self.sprt_elo0 >= self.sprt_elo1 {
             return Err(MatchRunnerError::Config(format!(
                 "--sprt-elo0 ({}) must be less than --sprt-elo1 ({})",
+                self.sprt_elo0, self.sprt_elo1
+            )));
+        }
+        if hypothesis_score(self.sprt_elo0) == hypothesis_score(self.sprt_elo1) {
+            return Err(MatchRunnerError::Config(format!(
+                "--sprt-elo0 ({}) and --sprt-elo1 ({}) yield the same expected score",
                 self.sprt_elo0, self.sprt_elo1
             )));
         }
@@ -194,8 +201,13 @@ pub(crate) fn read_opening_file(path: &Path) -> Result<Vec<String>> {
     let reader = BufReader::new(file);
     let mut openings = Vec::new();
 
-    for line in reader.lines() {
+    for (index, line) in reader.lines().enumerate() {
         let line = line?;
+        let line = if index == 0 {
+            line.strip_prefix('\u{feff}').unwrap_or(&line)
+        } else {
+            &line
+        };
         let line = line.trim();
         if !line.is_empty() && !line.starts_with('#') {
             openings.push(line.to_string());
@@ -299,6 +311,16 @@ fn parse_windows_command(cmd: &str) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_utf8_bom_before_an_opening_file_comment() {
+        let path = std::env::temp_dir().join(format!("match-openings-{}.txt", std::process::id()));
+        std::fs::write(&path, "\u{feff}# openings\r\nf5\r\n").unwrap();
+        let openings = read_opening_file(&path);
+        std::fs::remove_file(path).unwrap();
+
+        assert_eq!(openings.unwrap(), ["f5"]);
+    }
 
     #[test]
     fn validates_random_opening_options() {
@@ -453,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_finite_sprt_elo_hypotheses() {
+    fn rejects_non_finite_or_indistinguishable_sprt_elo_hypotheses() {
         let mut config = Config::try_parse_from([
             "match-runner",
             "--engine1",
@@ -474,13 +496,15 @@ mod tests {
             (f64::NEG_INFINITY, 10.0),
             (-10.0, f64::INFINITY),
             (-10.0, f64::NAN),
+            (6300.0, 7000.0),
+            (-7000.0, -6300.0),
         ] {
             config.sprt_elo0 = elo0;
             config.sprt_elo1 = elo1;
 
             assert!(
                 config.sprt_config().is_err(),
-                "accepted non-finite hypotheses [{elo0}, {elo1}]"
+                "accepted invalid hypotheses [{elo0}, {elo1}]"
             );
         }
     }

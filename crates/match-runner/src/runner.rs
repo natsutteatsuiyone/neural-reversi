@@ -296,6 +296,12 @@ fn validate_openings(openings: &[String]) -> Result<()> {
                 MatchRunnerError::Config(format!("Invalid opening {}: {error}", index + 1))
             })?;
         }
+        if game_state.is_game_over() {
+            return Err(MatchRunnerError::Config(format!(
+                "Invalid opening {}: the game is already over",
+                index + 1
+            )));
+        }
     }
     Ok(())
 }
@@ -457,6 +463,17 @@ mod tests {
                 "loser {loser:?}, engine1_is_black {engine1_is_black}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_a_wipeout_opening_but_allows_a_forced_pass() {
+        let forced_pass = "d3c3b3b2f5a3a1c1".to_string();
+        let wipeout = "d3c3b3d2e1d6d7e3f4".to_string();
+
+        assert!(matches!(
+            validate_openings(&[forced_pass, wipeout]),
+            Err(MatchRunnerError::Config(message)) if message.contains("opening 2")
+        ));
     }
 
     #[test]

@@ -167,6 +167,11 @@ fn llr_pentanomial(freq: &PentanomialFrequencies, elo0: f64, elo1: f64) -> f64 {
     llr_multinomial(raw, &SCORES, elo0, elo1)
 }
 
+pub(crate) fn hypothesis_score(elo: f64) -> f64 {
+    // Scores at 0 or 1 would put the secular root at infinity.
+    elo_to_expected_score(elo).clamp(f64::EPSILON, 1.0 - f64::EPSILON)
+}
+
 fn llr_multinomial<const N: usize>(raw: [u32; N], scores: &[f64; N], elo0: f64, elo1: f64) -> f64 {
     // Match Fishtest's regularization so every empirical category has support
     // in both constrained likelihood maximizations.
@@ -183,10 +188,8 @@ fn llr_multinomial<const N: usize>(raw: [u32; N], scores: &[f64; N], elo0: f64, 
         }
     });
 
-    // Logistic scores beyond this interval are indistinguishable from its
-    // endpoints in f64 and would put the secular root at infinity.
-    let s0 = elo_to_expected_score(elo0).clamp(f64::EPSILON, 1.0 - f64::EPSILON);
-    let s1 = elo_to_expected_score(elo1).clamp(f64::EPSILON, 1.0 - f64::EPSILON);
+    let s0 = hypothesis_score(elo0);
+    let s1 = hypothesis_score(elo1);
     let root0 = constrained_mle_root(&counts, scores, s0);
     let root1 = constrained_mle_root(&counts, scores, s1);
 

@@ -111,7 +111,12 @@ struct ChildProcess {
 
 impl ChildProcess {
     fn spawn(executable: &str, args: &[String], working_dir: &Path) -> io::Result<Self> {
-        let mut command = Command::new(executable);
+        let path = Path::new(executable);
+        let mut command = if path.is_relative() && path.components().count() > 1 {
+            Command::new(std::path::absolute(path)?)
+        } else {
+            Command::new(path)
+        };
         command
             .args(args)
             .current_dir(working_dir)
@@ -180,6 +185,7 @@ pub struct GtpEngine {
     responses: Receiver<OutputMessage>,
     reader_thread: Option<JoinHandle<()>>,
     move_timeout: Option<Duration>,
+    unsupported_time_commands: Vec<&'static str>,
     executable: String,
     /// Engine name
     name: String,
@@ -241,6 +247,7 @@ impl GtpEngine {
             responses,
             reader_thread: Some(reader_thread),
             move_timeout,
+            unsupported_time_commands: Vec::new(),
             executable: executable.to_string(),
             name: String::new(),
             version: String::new(),
@@ -428,10 +435,6 @@ impl GtpEngine {
     }
 
     pub(crate) fn setboard(&mut self, board: &str, side: PlayerColor) -> Result<()> {
-        let side = match side {
-            PlayerColor::Black => 'B',
-            PlayerColor::White => 'W',
-        };
         let response = self.send_command(&format!("setboard {board} {side}"))?;
         Self::parse_success_response(&response)?;
         Ok(())
@@ -456,23 +459,75 @@ impl GtpEngine {
 
     /// Sends a `time_settings` GTP command, ignoring unsupported-command errors.
     pub fn time_settings(&mut self, settings: TimeSettings) -> Result<()> {
-        let response = self.send_command(&format!(
-            "time_settings {} {} {}",
-            settings.main_time_secs(),
-            settings.byoyomi_time_secs(),
-            settings.byoyomi_stones(),
-        ))?;
-        // Not all engines support time_settings.
-        Self::parse_optional_response(&response)?;
-        Ok(())
+        self.send_time_command(
+            "time_settings",
+            format_args!(
+                "{} {} {}",
+                settings.main_time_secs(),
+                settings.byoyomi_time_secs(),
+                settings.byoyomi_stones(),
+            ),
+        )
     }
 
     /// Sends a `time_left` GTP command for `color`, ignoring unsupported-command errors.
     pub fn time_left(&mut self, color: PlayerColor, time: u64, stones: u32) -> Result<()> {
-        let response = self.send_command(&format!("time_left {color} {time} {stones}"))?;
-        // Not all engines support time_left.
-        Self::parse_optional_response(&response)?;
-        Ok(())
+        self.send_time_command("time_left", format_args!("{color} {time} {stones}"))
+    }
+
+    fn send_time_command(
+        &mut self,
+        name: &'static str,
+        args: std::fmt::Arguments<'_>,
+    ) -> Result<()> {
+        if self.unsupported_time_commands.contains(&name) {
+            return Ok(());
+        }
+        let command = format!("{name} {args}");
+        let response = self.send_command(&command)?;
+        if Self::parse_success_response(&response).is_ok() {
+            return Ok(());
+        }
+
+        // Some engines also report "unknown command" for malformed arguments.
+        if response.starts_with(GTP_FAILURE_PREFIX) || response.trim() == "?" {
+            let known = self.send_command(&format!("known_command {name}"))?;
+            if matches!(Self::parse_success_response(&known), Ok("false"))
+                || ((known.trim() == "?" || Self::reports_unsupported(&known, "known_command"))
+                    && Self::reports_unsupported(&response, name))
+            {
+                self.unsupported_time_commands.push(name);
+                return Ok(());
+            }
+        }
+
+        Err(MatchRunnerError::Engine(format!(
+            "engine '{}' rejected '{command}': {}",
+            self.name(),
+            response.trim()
+        )))
+    }
+
+    fn reports_unsupported(response: &str, name: &str) -> bool {
+        let Some(message) = response.strip_prefix(GTP_FAILURE_PREFIX) else {
+            return false;
+        };
+        let message = message.trim().to_ascii_lowercase();
+        let reason = match message.split_once(':') {
+            Some((reason, command)) if command.trim() == name => reason.trim(),
+            _ => message.as_str(),
+        };
+        matches!(
+            reason,
+            "unknown command"
+                | "not supported"
+                | "unsupported"
+                | "unsupported command"
+                | "not implemented"
+                | "command not implemented"
+                | "unimplemented"
+                | "unimplemented command"
+        )
     }
 
     // =============================================================================
@@ -558,6 +613,67 @@ impl Drop for GtpEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn scripted_engine(commands: &str) -> GtpEngine {
+        let script = r#"
+            expect() {
+                read -r line && [ "$line" = "$1" ] || exit 1
+                printf '%s\n\n' "$2"
+            }
+            expect name '= strict'
+            expect version '? unsupported'
+        "#;
+        let args = ["-c".to_owned(), format!("{script}\n{commands}")];
+        GtpEngine::new("sh", &args, None, Some(Duration::from_secs(5))).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn time_commands_report_rejections_even_when_the_engine_says_unknown() {
+        let mut engine = scripted_engine(
+            r#"
+            expect 'time_settings 0 4294967296 0' '? unknown command: time_settings'
+            expect 'known_command time_settings' '= true'
+            expect 'time_left white 2 0' '? internal clock error'
+            expect 'known_command time_left' '= true'
+            "#,
+        );
+        let settings = TimeSettings::from_gtp_secs(0, 4294967296, 0);
+        let error = engine.time_settings(settings).unwrap_err().to_string();
+        assert!(error.contains("strict"));
+        assert!(error.contains("time_settings 0 4294967296 0"));
+        assert!(error.contains("? unknown command: time_settings"));
+        let error = engine
+            .time_left(PlayerColor::White, 2, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("time_left white 2 0"));
+        assert!(error.contains("? internal clock error"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_skips_unavailable_clocks_and_sends_full_setboard_colors() {
+        let board = "---------------------------OX------XO---------------------------";
+        let mut engine = scripted_engine(&format!(
+            r#"
+            expect 'time_settings 2 0 0' '? unsupported'
+            expect 'known_command time_settings' '? unknown command'
+            expect 'time_left black 2 0' '? time command not supported'
+            expect 'known_command time_left' '= false'
+            expect 'setboard {board} black' '='
+            expect 'setboard {board} white' '='
+            "#,
+        ));
+        engine
+            .time_settings(TimeSettings::from_gtp_secs(2, 0, 0))
+            .unwrap();
+        engine.time_left(PlayerColor::Black, 2, 0).unwrap();
+        engine.time_left(PlayerColor::White, 2, 0).unwrap();
+        engine.setboard(board, PlayerColor::Black).unwrap();
+        engine.setboard(board, PlayerColor::White).unwrap();
+    }
 
     fn response_channel(
         messages: impl IntoIterator<Item = OutputMessage>,

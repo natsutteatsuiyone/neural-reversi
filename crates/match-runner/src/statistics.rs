@@ -165,7 +165,7 @@ impl MatchStatistics {
         writeln!(output, "{}", "═".repeat(80).info().bold())?;
         writeln!(output)?;
 
-        self.write_summary(output)?;
+        self.write_summary(output, sprt.is_some())?;
 
         if let Some((config, result)) = sprt {
             writeln!(output)?;
@@ -210,7 +210,7 @@ impl MatchStatistics {
         writeln!(output, "{} {}", "Verdict:".text().bold(), verdict)
     }
 
-    fn write_summary(&self, output: &mut impl io::Write) -> io::Result<()> {
+    fn write_summary(&self, output: &mut impl io::Write, has_sprt: bool) -> io::Result<()> {
         let is_ggs = self.synchro;
         // Calculate pentanomial frequencies
         let freq = self.paired_frequencies;
@@ -246,6 +246,21 @@ impl MatchStatistics {
         )?;
 
         if !is_ggs {
+            let pairs = freq.total_pairs();
+            let games = self.total_games();
+            if pairs * 2 < games {
+                let metrics = if has_sprt {
+                    "Elo, score rate, LOS and SPRT"
+                } else {
+                    "Elo, score rate and LOS"
+                };
+                let unit = if games == 1 { "game" } else { "games" };
+                writeln!(
+                    output,
+                    "Complete pairs for {metrics}: {pairs} ({} of {games} {unit})",
+                    pairs * 2
+                )?;
+            }
             writeln!(
                 output,
                 "{} {}, {}, {}, {}, {}",
@@ -264,35 +279,29 @@ impl MatchStatistics {
                 calculate_trinomial_stats(self.engine1_wins, self.engine2_wins, self.draws)
             })
         } else {
-            (freq.total_pairs() > 0).then(|| calculate_pentanomial_stats(&freq))
+            calculate_pentanomial_stats(&freq)
         };
         if let Some(stats) = stats {
-            let los = stats.calculate_los();
-
             // Format Elo
-            let elo_str = if stats.elo_diff.is_infinite() {
-                if stats.elo_diff > 0.0 {
-                    format!("{} ± {}", "∞".success().bold(), "∞".subtext())
-                } else {
-                    format!("{} ± {}", "-∞".failure().bold(), "∞".subtext())
-                }
+            let elo = format!("{:+.1}", stats.elo_diff);
+            let elo_colored = if stats.elo_diff == f64::INFINITY {
+                "∞".success().bold()
+            } else if stats.elo_diff == f64::NEG_INFINITY {
+                "-∞".failure().bold()
+            } else if stats.elo_diff >= 10.0 {
+                elo.success().bold()
+            } else if stats.elo_diff > 0.0 {
+                elo.success()
+            } else if stats.elo_diff == 0.0 {
+                elo.subtext()
+            } else if stats.elo_diff >= -10.0 {
+                elo.failure()
             } else {
-                let elo_colored = if stats.elo_diff >= 10.0 {
-                    format!("{:+.1}", stats.elo_diff).success().bold()
-                } else if stats.elo_diff > 0.0 {
-                    format!("{:+.1}", stats.elo_diff).success()
-                } else if stats.elo_diff == 0.0 {
-                    format!("{:+.1}", stats.elo_diff).subtext()
-                } else if stats.elo_diff >= -10.0 {
-                    format!("{:+.1}", stats.elo_diff).failure()
-                } else {
-                    format!("{:+.1}", stats.elo_diff).failure().bold()
-                };
-                format!(
-                    "{} ± {}",
-                    elo_colored,
-                    format!("{:.1}", stats.confidence_interval).subtext()
-                )
+                elo.failure().bold()
+            };
+            let elo_str = match stats.confidence_interval {
+                Some(ci) => format!("{} ± {}", elo_colored, format!("{ci:.1}").subtext()),
+                None => format!("{} {}", elo_colored, "(95% CI: N/A)".subtext()),
             };
 
             let unit = if is_ggs { " (per match)" } else { "" };
@@ -303,43 +312,34 @@ impl MatchStatistics {
                 elo_str
             )?;
 
-            // Expected score counts a draw as half a win.
-            if !stats.elo_diff.is_infinite() {
-                let score_rate = elo_to_expected_score(stats.elo_diff);
-                let score_rate_pct = score_rate * 100.0;
-                let score_rate_str = if score_rate_pct >= 55.0 {
-                    format!("{:.1}%", score_rate_pct).success().bold()
-                } else if score_rate_pct > 50.0 {
-                    format!("{:.1}%", score_rate_pct).success()
-                } else if score_rate_pct == 50.0 {
-                    format!("{:.1}%", score_rate_pct).subtext()
-                } else if score_rate_pct >= 45.0 {
-                    format!("{:.1}%", score_rate_pct).failure()
-                } else {
-                    format!("{:.1}%", score_rate_pct).failure().bold()
-                };
-                writeln!(
-                    output,
-                    "{} {}",
-                    format!("Score rate{unit}:").text().bold(),
-                    score_rate_str
-                )?;
-            }
-
-            // Format LOS
-            let los_pct = los * 100.0;
-            let los_str = if los_pct >= 99.0 {
-                format!("{:.2}%", los_pct).success().bold()
-            } else if los_pct >= 95.0 {
-                format!("{:.1}%", los_pct).success()
-            } else if los_pct >= 80.0 {
-                format!("{:.1}%", los_pct).info()
-            } else if los_pct >= 60.0 {
-                format!("{:.1}%", los_pct).warning()
-            } else if los_pct >= 40.0 {
-                format!("{:.1}%", los_pct).danger()
+            let score_rate_pct = stats.score_rate * 100.0;
+            let rate = format!("{score_rate_pct:.1}%");
+            let score_rate_str = if score_rate_pct >= 55.0 {
+                rate.success().bold()
+            } else if score_rate_pct > 50.0 {
+                rate.success()
+            } else if score_rate_pct == 50.0 {
+                rate.subtext()
+            } else if score_rate_pct >= 45.0 {
+                rate.failure()
             } else {
-                format!("{:.1}%", los_pct).failure().bold()
+                rate.failure().bold()
+            };
+            writeln!(
+                output,
+                "{} {}",
+                format!("Score rate{unit}:").text().bold(),
+                score_rate_str
+            )?;
+
+            let los_str = match stats.calculate_los().map(|los| los * 100.0) {
+                Some(pct) if pct >= 99.0 => format!("{pct:.2}%").success().bold(),
+                Some(pct) if pct >= 95.0 => format!("{pct:.1}%").success(),
+                Some(pct) if pct >= 80.0 => format!("{pct:.1}%").info(),
+                Some(pct) if pct >= 60.0 => format!("{pct:.1}%").warning(),
+                Some(pct) if pct >= 40.0 => format!("{pct:.1}%").danger(),
+                Some(pct) => format!("{pct:.1}%").failure().bold(),
+                None => "N/A".subtext(),
             };
 
             writeln!(output, "{} {}", "LOS:".text().bold(), los_str)?;
@@ -462,61 +462,35 @@ fn sprt_verdict(
 
 pub struct RatingStats {
     pub elo_diff: f64,
-    pub confidence_interval: f64,
+    pub score_rate: f64,
+    pub confidence_interval: Option<f64>,
 }
 
 impl RatingStats {
-    pub fn calculate_los(&self) -> f64 {
-        if self.elo_diff.is_infinite() {
-            return if self.elo_diff > 0.0 { 1.0 } else { 0.0 };
-        }
-
-        if self.confidence_interval == 0.0 {
-            // Zero variance: all pairs identical. LOS is determined by sign of elo_diff.
-            return if self.elo_diff > 0.0 {
-                1.0
-            } else if self.elo_diff < 0.0 {
-                0.0
-            } else {
-                0.5
-            };
-        }
-
+    pub fn calculate_los(&self) -> Option<f64> {
         // Using normal approximation
-        let z = self.elo_diff / (self.confidence_interval / 1.96);
-        0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
+        let z = self.elo_diff / (self.confidence_interval? / 1.96);
+        Some(0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2)))
     }
 }
 
-fn calculate_pentanomial_stats(freq: &PentanomialFrequencies) -> RatingStats {
-    let n_pairs = (freq.ll + freq.ld + freq.dd + freq.wl + freq.wd + freq.ww) as f64;
-
+fn calculate_pentanomial_stats(freq: &PentanomialFrequencies) -> Option<RatingStats> {
+    let n_pairs = f64::from(freq.total_pairs());
     if n_pairs == 0.0 {
-        return RatingStats {
-            elo_diff: 0.0,
-            confidence_interval: 0.0,
-        };
+        return None;
     }
 
-    // Calculate probabilities for true 5-nomial model
-    let p0 = freq.ll as f64 / n_pairs; // 0 points per pair
     let p_half = freq.ld as f64 / n_pairs; // 0.5 points per pair
-    let p1_dd = freq.dd as f64 / n_pairs; // 1 point per pair (draw-draw)
-    let p1_wl = freq.wl as f64 / n_pairs; // 1 point per pair (win-loss)
+    let p1 = f64::from(freq.dd + freq.wl) / n_pairs;
     let p_three_half = freq.wd as f64 / n_pairs; // 1.5 points per pair
     let p2 = freq.ww as f64 / n_pairs; // 2 points per pair
 
-    // Calculate score (expected points per pair)
-    let score = 0.0 * p0 + 0.5 * p_half + 1.0 * p1_dd + 1.0 * p1_wl + 1.5 * p_three_half + 2.0 * p2;
+    let score = 0.5 * p_half + p1 + 1.5 * p_three_half + 2.0 * p2;
     let mu = score / 2.0; // Per game
-
-    // Calculate pentanomial variance per pair using true 5-nomial model
-    // (DD and WL both score 1 point per pair and contribute identically here)
-    let e_t_squared =
-        0.0 * p0 + 0.25 * p_half + 1.0 * p1_dd + 1.0 * p1_wl + 2.25 * p_three_half + 4.0 * p2;
+    let e_t_squared = 0.25 * p_half + p1 + 2.25 * p_three_half + 4.0 * p2;
     let var_pair = e_t_squared - score * score;
 
-    calculate_rating_stats(n_pairs, mu, var_pair / 4.0)
+    Some(calculate_rating_stats(n_pairs, mu, var_pair / 4.0))
 }
 
 fn calculate_trinomial_stats(wins: u32, losses: u32, draws: u32) -> RatingStats {
@@ -538,19 +512,16 @@ fn calculate_rating_stats(samples: f64, mu: f64, variance: f64) -> RatingStats {
         -ELO_K * (-(mu / (1.0 - mu)).ln()) / std::f64::consts::LN_10
     };
 
-    // Calculate confidence interval
-    let se_elo = if mu == 0.0 || mu == 1.0 {
-        f64::INFINITY
-    } else {
-        let se_mu = (variance / samples).sqrt();
-        (ELO_K / std::f64::consts::LN_10) * se_mu / (mu * (1.0 - mu))
-    };
-
-    let z_score = 1.96;
-    let confidence_interval = z_score * se_elo;
+    let confidence_interval =
+        (samples >= 2.0 && variance > 0.0 && elo_diff.is_finite()).then(|| {
+            let se_mu = (variance / samples).sqrt();
+            let se_elo = (ELO_K / std::f64::consts::LN_10) * se_mu / (mu * (1.0 - mu));
+            1.96 * se_elo
+        });
 
     RatingStats {
         elo_diff,
+        score_rate: mu,
         confidence_interval,
     }
 }
@@ -577,6 +548,82 @@ fn erf(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_report_keeps_estimates_without_claiming_certainty_for_identical_scores() {
+        use MatchWinner::{Draw, Engine2};
+
+        for (synchro, pairs, elo, rate) in [
+            (false, 1, "Elo: -190.8", "Score rate: 25.0%"),
+            (false, 3, "Elo: -190.8", "Score rate: 25.0%"),
+            (
+                true,
+                3,
+                "Elo (per match): -∞",
+                "Score rate (per match): 0.0%",
+            ),
+        ] {
+            let mut stats = MatchStatistics {
+                synchro,
+                ..MatchStatistics::default()
+            };
+            for _ in 0..pairs {
+                play_pair(&mut stats, (Draw, 0), (Engine2, -2));
+            }
+            let mut output = Vec::new();
+            stats
+                .write_final_results(&mut output, "A", "B", None, false)
+                .unwrap();
+            let report = without_ansi(&String::from_utf8(output).unwrap());
+            assert!(report.contains(&format!("{elo} (95% CI: N/A)")), "{report}");
+            assert!(report.contains(rate), "{report}");
+            assert!(report.contains("LOS: N/A"), "{report}");
+        }
+    }
+
+    #[test]
+    fn final_report_distinguishes_paired_statistics_from_all_finished_games() {
+        let config = SprtConfig {
+            elo0: -10.0,
+            elo1: 10.0,
+            alpha: 0.05,
+            beta: 0.05,
+        };
+        for (pairs, counts, sample) in [
+            (0, "Games: 1 W: 0 L: 1 D: 0", "0 (0 of 1 game)"),
+            (1, "Games: 3 W: 1 L: 2 D: 0", "1 (2 of 3 games)"),
+        ] {
+            let mut stats = MatchStatistics::default();
+            if pairs == 1 {
+                play_pair(
+                    &mut stats,
+                    (MatchWinner::Engine2, -4),
+                    (MatchWinner::Engine1, 10),
+                );
+            }
+            stats.add_game(MatchWinner::Engine2, -12, String::new(), true);
+            let result = stats.update_sprt(&mut Sprt::new(config));
+            let mut output = Vec::new();
+            stats
+                .write_final_results(&mut output, "A", "B", Some((config, result)), false)
+                .unwrap();
+            let report = without_ansi(&String::from_utf8(output).unwrap());
+            assert!(report.contains(counts), "{report}");
+            assert!(
+                report.contains(&format!(
+                    "Complete pairs for Elo, score rate, LOS and SPRT: {sample}"
+                )),
+                "{report}"
+            );
+            assert!(report.contains("SPRT: LLR"), "{report}");
+            if pairs == 1 {
+                assert!(report.contains("Score rate: 50.0%"), "{report}");
+                assert!(report.contains("Disc diff: -6 (-2.00/game)"), "{report}");
+            } else {
+                assert!(!report.contains("Score rate:"), "{report}");
+            }
+        }
+    }
 
     #[test]
     fn final_report_preserves_result_units_and_random_seed() {
@@ -913,7 +960,7 @@ mod tests {
         let expected_ci = 1.96 * 400.0 / std::f64::consts::LN_10 * (variance / 100.0).sqrt()
             / (mean * (1.0 - mean));
         assert!((stats.elo_diff - 70.4365).abs() < 0.01);
-        assert!((stats.confidence_interval - expected_ci).abs() < 1e-10);
+        assert!((stats.confidence_interval.unwrap() - expected_ci).abs() < 1e-10);
     }
 
     #[test]
@@ -975,42 +1022,37 @@ mod tests {
     }
 
     #[test]
-    fn zero_pairs_are_even_with_no_uncertainty() {
-        let stats = calculate_pentanomial_stats(&PentanomialFrequencies::default());
-
-        assert_eq!(stats.elo_diff, 0.0);
-        assert_eq!(stats.confidence_interval, 0.0);
-        assert_eq!(stats.calculate_los(), 0.5);
+    fn equal_pair_scores_do_not_estimate_uncertainty() {
+        for (dd, wl) in [(50, 0), (3, 7)] {
+            let stats = calculate_pentanomial_stats(&PentanomialFrequencies {
+                dd,
+                wl,
+                ..PentanomialFrequencies::default()
+            })
+            .unwrap();
+            assert_eq!(stats.elo_diff, 0.0);
+            assert_eq!(stats.confidence_interval, None);
+            assert_eq!(stats.calculate_los(), None);
+        }
     }
 
     #[test]
-    fn all_draw_draw_pairs_are_even_with_no_uncertainty() {
-        let frequencies = PentanomialFrequencies {
-            dd: 50,
-            ..PentanomialFrequencies::default()
-        };
-        let stats = calculate_pentanomial_stats(&frequencies);
-
-        assert_eq!(stats.elo_diff, 0.0);
-        assert_eq!(stats.confidence_interval, 0.0);
-        assert_eq!(stats.calculate_los(), 0.5);
-    }
-
-    #[test]
-    fn decisive_pairs_have_infinite_elo_and_certain_los() {
+    fn decisive_pairs_have_infinite_elo_without_los() {
         let all_wins = calculate_pentanomial_stats(&PentanomialFrequencies {
             ww: 50,
             ..PentanomialFrequencies::default()
-        });
+        })
+        .unwrap();
         let all_losses = calculate_pentanomial_stats(&PentanomialFrequencies {
             ll: 50,
             ..PentanomialFrequencies::default()
-        });
+        })
+        .unwrap();
 
         assert!(all_wins.elo_diff.is_infinite() && all_wins.elo_diff > 0.0);
-        assert_eq!(all_wins.calculate_los(), 1.0);
+        assert_eq!(all_wins.calculate_los(), None);
         assert!(all_losses.elo_diff.is_infinite() && all_losses.elo_diff < 0.0);
-        assert_eq!(all_losses.calculate_los(), 0.0);
+        assert_eq!(all_losses.calculate_los(), None);
     }
 
     #[test]
@@ -1021,10 +1063,10 @@ mod tests {
             ll: 30,
             ..PentanomialFrequencies::default()
         };
-        let stats = calculate_pentanomial_stats(&frequencies);
+        let stats = calculate_pentanomial_stats(&frequencies).unwrap();
 
         assert_eq!(stats.elo_diff, 0.0);
-        assert!((stats.calculate_los() - 0.5).abs() < 1e-6);
+        assert!((stats.calculate_los().unwrap() - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1035,10 +1077,10 @@ mod tests {
             ll: 20,
             ..PentanomialFrequencies::default()
         };
-        let stats = calculate_pentanomial_stats(&frequencies);
+        let stats = calculate_pentanomial_stats(&frequencies).unwrap();
 
         assert!((stats.elo_diff - 70.4365).abs() < 0.01);
-        assert!(stats.calculate_los() > 0.99);
+        assert!(stats.calculate_los().unwrap() > 0.99);
     }
 
     #[test]
