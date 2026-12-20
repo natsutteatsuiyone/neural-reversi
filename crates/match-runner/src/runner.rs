@@ -2,6 +2,7 @@
 
 use std::{
     cmp::Ordering as CmpOrdering,
+    io::IsTerminal,
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -9,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use indicatif::ProgressBar;
 use rand::{SeedableRng, rngs::StdRng};
 use reversi_core::{
     game_state::{GameState, HistoryAction},
@@ -25,6 +25,9 @@ use crate::opening::{Opening, board_string, random_position};
 use crate::sprt::{Sprt, SprtResult, SprtStatus};
 use crate::statistics::{MatchStatistics, MatchWinner};
 use crate::time_tracker::TimeTracker;
+
+mod journal;
+use journal::{GameRecord, Resume, Termination};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static INTERRUPT_HANDLER: OnceLock<std::result::Result<(), String>> = OnceLock::new();
@@ -48,10 +51,6 @@ pub(crate) fn check_interrupted() -> Result<()> {
     } else {
         Ok(())
     }
-}
-
-fn sprt_snapshot(sprt: Option<&mut Sprt>, statistics: &MatchStatistics) -> Option<SprtResult> {
-    sprt.map(|sprt| statistics.update_sprt(sprt))
 }
 
 fn contextualize_game_error(error: MatchRunnerError, game_number: usize) -> MatchRunnerError {
@@ -95,11 +94,59 @@ fn engine1_result(black_score: i32, engine1_is_black: bool) -> (MatchWinner, i32
     (winner, score)
 }
 
+struct Progress {
+    statistics: MatchStatistics,
+    first: Option<(MatchWinner, i32)>,
+    sprt: Option<(Sprt, SprtResult)>,
+}
+
+impl Progress {
+    fn record(&mut self, opening: &Opening, black_score: i32) {
+        let is_black = self.first.is_none();
+        let result = engine1_result(black_score, is_black);
+        self.statistics
+            .add_game(result.0, result.1, opening.description(), is_black);
+        if let Some(first) = self.first.take() {
+            self.statistics
+                .add_pair(first, result, opening.description());
+            if let Some((sprt, snapshot)) = &mut self.sprt {
+                *snapshot = self.statistics.update_sprt(sprt);
+            }
+        } else {
+            self.first = Some(result);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.sprt
+            .as_ref()
+            .is_some_and(|(_, result)| result.status != SprtStatus::Continue)
+    }
+
+    fn report(&self, names: &(String, String)) -> std::io::Result<()> {
+        let sprt = self.sprt.as_ref().map(|(s, result)| (s.config, *result));
+        self.statistics
+            .print_final_results(&names.0, &names.1, sprt)
+    }
+}
+
 pub(crate) fn run_match(config: &Config) -> Result<()> {
     install_interrupt_handler()?;
-    let random_seed = config
-        .ggs_random_discs
-        .map(|_| config.seed.unwrap_or_else(rand::random));
+    if let Some(path) = &config.jsonl
+        && path.try_exists()?
+    {
+        return Err(MatchRunnerError::Config(format!(
+            "JSONL file {} already exists. Use --resume to continue it.",
+            path.display()
+        )));
+    }
+    let mut resume = config.resume.as_deref().map(Resume::open).transpose()?;
+    let random_seed = config.ggs_random_discs.map(|_| {
+        config
+            .seed
+            .or_else(|| resume.as_ref()?.seed())
+            .unwrap_or_else(rand::random)
+    });
     let openings = if let Some(discs) = config.ggs_random_discs {
         let seed = random_seed.expect("random mode has a seed");
         println!("GGS random openings seed {seed}");
@@ -123,69 +170,107 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         sequences.into_iter().map(Opening::Sequence).collect()
     };
 
-    let mut sprt = config.sprt_config()?.map(Sprt::new);
+    let total_games = openings.len() * 2;
+    let mut statistics = MatchStatistics::default();
+    statistics.random_seed = random_seed;
+    statistics.synchro = config.ggs_random_discs.is_some();
+    let sprt = config.sprt_config()?.map(|params| {
+        let mut sprt = Sprt::new(params);
+        let initial = statistics.update_sprt(&mut sprt);
+        (sprt, initial)
+    });
+    let mut progress = Progress {
+        statistics,
+        first: None,
+        sprt,
+    };
+    if let Some(log) = &mut resume {
+        log.restore(config, &openings, &mut progress)?;
+    }
+    let played = progress.statistics.total_games() as usize;
+    if (played == total_games || progress.stopped())
+        && let Some(log) = resume
+    {
+        let names = log.engine_names().clone();
+        log.into_file()?;
+        return Ok(progress.report(&names)?);
+    }
+    check_interrupted()?;
     let mut engines = initialize_engines(config)?;
     if config.ggs_random_discs.is_some() {
         engines.0.require_setboard()?;
         engines.1.require_setboard()?;
     }
     let engine_names = (engines.0.name(), engines.1.name());
+    let mut log = if let Some(log) = resume {
+        if log.engine_names() != &engine_names {
+            return Err(MatchRunnerError::Config(
+                "Engine names or versions do not match the JSONL log".into(),
+            ));
+        }
+        Some(log.into_file()?)
+    } else if let Some(path) = &config.jsonl {
+        Some(journal::create(
+            path,
+            config,
+            random_seed,
+            &openings,
+            &engine_names,
+        )?)
+    } else {
+        None
+    };
     let mut time_tracker =
         TimeTracker::new(config.main_time, config.byoyomi_time, config.byoyomi_stones);
-    let total_games = openings.len() * 2;
-    let mut statistics = MatchStatistics::default();
-    statistics.random_seed = random_seed;
-    statistics.synchro = config.ggs_random_discs.is_some();
 
     display::show_match_header()?;
-    display::update_live_visualization(
-        &statistics,
-        &engine_names.0,
-        &engine_names.1,
-        sprt_snapshot(sprt.as_mut(), &statistics).as_ref(),
-    )?;
-    let progress_bar = display::create_progress_bar(total_games as u64);
-
-    for opening in &openings {
-        let result = check_interrupted().and_then(|()| {
-            play_opening_pair(
-                &mut engines,
-                &mut statistics,
-                &engine_names,
-                opening,
-                &progress_bar,
-                &mut time_tracker,
-                sprt.as_mut(),
-            )
-        });
-        if let Err(error) = result {
-            progress_bar.finish_and_clear();
-            if statistics.total_games() > 0 || statistics.random_seed.is_some() {
-                let _ = display::clear_screen();
-                let final_sprt = sprt.as_mut().map(|sprt| {
-                    let result = statistics.update_sprt(sprt);
-                    (sprt.config, result)
-                });
-                let _ =
-                    statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt);
-            }
-            return Err(error);
-        }
-
-        if let Some(snapshot) = sprt_snapshot(sprt.as_mut(), &statistics)
-            && snapshot.status != SprtStatus::Continue
-        {
-            break;
-        }
+    let display_progress = |progress: &Progress| {
+        display::update_live_visualization(
+            &progress.statistics,
+            &engine_names.0,
+            &engine_names.1,
+            progress.sprt.as_ref().map(|(_, result)| result),
+        )
+    };
+    if std::io::stdout().is_terminal() {
+        display_progress(&progress)?;
     }
-
+    let progress_bar = display::create_progress_bar(total_games as u64);
+    progress_bar.set_position(played as u64);
+    let result = (|| -> Result<()> {
+        for index in played..total_games {
+            check_interrupted()?;
+            let opening = &openings[index / 2];
+            let (black, white) = if index.is_multiple_of(2) {
+                (&mut engines.0, &mut engines.1)
+            } else {
+                (&mut engines.1, &mut engines.0)
+            };
+            let (state, termination) = play_game(black, white, opening, &mut time_tracker)
+                .map_err(|error| contextualize_game_error(error, index + 1))?;
+            if let Some(file) = &mut log {
+                let game = GameRecord::new(index, opening, &state, termination);
+                journal::append(file, &game)?;
+            }
+            progress.record(opening, termination.score(&state));
+            display_progress(&progress)?;
+            progress_bar.inc(1);
+            if progress.stopped() {
+                break;
+            }
+        }
+        Ok(())
+    })();
     progress_bar.finish_and_clear();
+    if let Err(error) = result {
+        if progress.statistics.total_games() > 0 || random_seed.is_some() {
+            let _ = display::clear_screen();
+            let _ = progress.report(&engine_names);
+        }
+        return Err(error);
+    }
     display::clear_screen()?;
-    let final_sprt = sprt.as_mut().map(|sprt| {
-        let result = statistics.update_sprt(sprt);
-        (sprt.config, result)
-    });
-    statistics.print_final_results(&engine_names.0, &engine_names.1, final_sprt)?;
+    progress.report(&engine_names)?;
     Ok(())
 }
 
@@ -194,7 +279,7 @@ fn play_game(
     white_engine: &mut GtpEngine,
     opening: &Opening,
     time_tracker: &mut TimeTracker,
-) -> Result<i32> {
+) -> Result<(GameState, Termination)> {
     black_engine.clear_board()?;
     white_engine.clear_board()?;
     time_tracker.reset();
@@ -209,7 +294,7 @@ fn play_game(
         Opening::Sequence(sequence) => {
             let mut state = GameState::new();
             apply_opening_moves(&mut state, black_engine, white_engine, sequence)?;
-            state
+            GameState::from_board(*state.board(), state.side_to_move())
         }
         Opening::Position(state) => {
             let board = board_string(state);
@@ -239,15 +324,17 @@ fn play_game(
         };
 
         let flagged = !time_tracker.end_move(mover) && time_tracker.is_enabled();
-        if flagged || mv.eq_ignore_ascii_case("resign") {
-            return Ok(forfeit_black_score(mover));
+        if flagged {
+            return Ok((game_state, Termination::TimeLoss));
+        }
+        if mv.eq_ignore_ascii_case("resign") {
+            return Ok((game_state, Termination::Resign));
         }
 
         execute_move(&mut game_state, black_engine, white_engine, &mv, mover)?;
     }
 
-    let (black_count, white_count) = game_state.score();
-    Ok(black_score(black_count, white_count))
+    Ok((game_state, Termination::Normal))
 }
 
 fn apply_opening_moves(
@@ -349,48 +436,6 @@ fn initialize_engines(config: &Config) -> Result<(GtpEngine, GtpEngine)> {
         move_timeout,
     )?;
     Ok((engine1, engine2))
-}
-
-fn play_opening_pair(
-    engines: &mut (GtpEngine, GtpEngine),
-    statistics: &mut MatchStatistics,
-    engine_names: &(String, String),
-    opening: &Opening,
-    progress_bar: &ProgressBar,
-    time_tracker: &mut TimeTracker,
-    mut sprt: Option<&mut Sprt>,
-) -> Result<()> {
-    let mut first_result = None;
-
-    for game_round in 0..2 {
-        let is_swapped = game_round == 1;
-        let (black_engine, white_engine) = if is_swapped {
-            (&mut engines.1, &mut engines.0)
-        } else {
-            (&mut engines.0, &mut engines.1)
-        };
-
-        let game_number = statistics.total_games() as usize + 1;
-        let black_score = play_game(black_engine, white_engine, opening, time_tracker)
-            .map_err(|error| contextualize_game_error(error, game_number))?;
-        let (winner, score) = engine1_result(black_score, !is_swapped);
-
-        statistics.add_game(winner, score, opening.description(), !is_swapped);
-        if let Some(first) = first_result {
-            statistics.add_pair(first, (winner, score), opening.description());
-        } else {
-            first_result = Some((winner, score));
-        }
-
-        display::update_live_visualization(
-            statistics,
-            &engine_names.0,
-            &engine_names.1,
-            sprt_snapshot(sprt.as_deref_mut(), statistics).as_ref(),
-        )?;
-        progress_bar.inc(1);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

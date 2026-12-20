@@ -4,6 +4,7 @@
 //! for the match runner engine testing tool.
 
 use clap::Parser;
+use serde::Serialize;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use crate::sprt::{SprtConfig, hypothesis_score};
 /// - Pure byoyomi (fixed time per move): `--main-time 0 --byoyomi-time N --byoyomi-stones 0`
 /// - Fischer (main time + increment): `--main-time M --byoyomi-time N --byoyomi-stones 0`
 /// - Japanese byo-yomi: `--main-time M --byoyomi-time N --byoyomi-stones S` (`S >= 1`)
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Serialize)]
 #[command(
     version,
     about = "Tool for running matches between GTP-compatible Reversi engines"
@@ -69,7 +70,18 @@ pub struct Config {
 
     /// Reproducible random opening seed.
     #[arg(long, requires = "ggs_random_discs")]
+    #[serde(skip)]
     pub seed: Option<u64>,
+
+    /// Save the match setup and each completed game to a new JSONL file
+    #[arg(long, value_name = "FILE", conflicts_with = "resume")]
+    #[serde(skip)]
+    pub jsonl: Option<PathBuf>,
+
+    /// Resume a saved JSONL match with the same options (seed optional)
+    #[arg(long, value_name = "FILE")]
+    #[serde(skip)]
+    pub resume: Option<PathBuf>,
 
     /// Main time in seconds (0 for no main time, starts in byoyomi)
     #[arg(long, default_value_t = 0)]

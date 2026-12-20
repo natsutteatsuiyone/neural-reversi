@@ -18,6 +18,8 @@ match-runner [OPTIONS] --engine1 <ENGINE1> --engine2 <ENGINE2> --opening-file <O
 - `--ggs-random-discs <DISCS>`: Number of discs in generated GGS random positions (4–48, requires `--pairs`, conflicts with `--opening-file`)
 - `--pairs <PAIRS>`: Number of color-swapped random opening pairs (≥ 1, requires `--ggs-random-discs`)
 - `--seed <SEED>`: Reproducible random opening seed (requires `--ggs-random-discs`)
+- `--jsonl <FILE>`: Create a new JSON Lines log and save each completed game
+- `--resume <FILE>`: Continue a saved match with the same options, mutually exclusive with `--jsonl`
 - `--main-time <SECONDS>`: Main time in seconds (default: 0)
 - `--byoyomi-time <SECONDS>`: Byoyomi time in seconds (default: 0)
 - `--byoyomi-stones <STONES>`: Byoyomi stones (default: 0)
@@ -139,6 +141,36 @@ Stop as soon as SPRT decides between `engine1 − engine2 = −10` Elo (H0) and 
 ```bash
 match-runner --engine1 "./cli gtp" --engine2 "./cli gtp" --opening-file openings.txt --byoyomi-time 2 --sprt
 ```
+
+### Save and resume a match
+
+Use `--jsonl` to start a new log. The runner refuses to overwrite an existing file.
+
+```bash
+match-runner -1 "./cli gtp --level 10" -2 "./cli gtp --level 5" -o openings.txt --jsonl match.jsonl
+```
+
+After an interruption, repeat the command from the same directory and replace `--jsonl` with `--resume`.
+
+```bash
+match-runner -1 "./cli gtp --level 10" -2 "./cli gtp --level 5" -o openings.txt --resume match.jsonl
+```
+
+The runner checks the engine commands, match settings, and full list of openings before continuing. In GGS mode, you can omit `--seed` when resuming. The runner reuses the saved seed. Keep the same engine binaries and weights at the specified paths. The runner checks the names and versions reported by the engines when they start, but cannot detect file changes under the same name and version.
+
+Each completed game is saved before its result appears on screen. The runner restarts an interrupted game from its opening. If the first game of a pair is complete, only the game with colors swapped remains. The runner replays the saved results in order to restore the pair statistics and SPRT. If the match already finished or SPRT already stopped it, `--resume` prints the final report without starting the engines.
+
+The first line is a `match` record with format version 1, the working directory, settings (including engine commands in plain text), engine names, openings, and the GGS seed. Each subsequent `game` record contains the following fields.
+
+| Fields | Meaning |
+|---|---|
+| `game`, `pair` | Game and opening pair numbers, starting at 1 |
+| `opening` | Opening moves, or the GGS board followed by the side to move |
+| `engine1_color`, `score` | Engine 1's color and signed disc difference, with empty squares awarded to the winner and forfeits scored ±64 |
+| `termination` | `normal`, `resign`, or `time_loss` |
+| `moves` | Moves after the opening, including explicit `pass` responses. Reconstruct automatic passes from the board. |
+
+If a write stops midway through the last game record, the runner discards the incomplete line on resume. It keeps a complete record even if the final newline is missing. Invalid complete records stop the replay.
 
 ## GTP Protocol
 
