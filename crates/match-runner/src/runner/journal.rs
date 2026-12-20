@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Config, GameState, HistoryAction, MatchRunnerError, Opening, Progress, Result, Square,
-    black_score, check_interrupted, engine1_result, forfeit_black_score,
+    Config, GameState, HistoryAction, MatchRunnerError, Opening, Openings, Progress, Result,
+    Square, black_score, check_interrupted, engine1_result, forfeit_black_score,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -22,7 +22,8 @@ struct Header {
     seed: Option<u64>,
     config: Value,
     cwd: PathBuf,
-    openings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openings: Option<Vec<String>>,
     engine_names: (String, String),
 }
 
@@ -50,8 +51,8 @@ impl Termination {
 #[serde(deny_unknown_fields)]
 pub(super) struct GameRecord {
     r#type: String,
-    game: usize,
-    pair: usize,
+    game: u64,
+    pair: u64,
     opening: String,
     engine1_color: String,
     score: i32,
@@ -61,7 +62,7 @@ pub(super) struct GameRecord {
 
 impl GameRecord {
     pub(super) fn new(
-        index: usize,
+        index: u64,
         opening: &Opening,
         state: &GameState,
         termination: Termination,
@@ -87,7 +88,7 @@ impl GameRecord {
         }
     }
 
-    fn replay(&self, index: usize, opening: &Opening, config: &Config) -> Result<i32> {
+    fn replay(&self, index: u64, opening: &Opening, config: &Config) -> Result<i32> {
         let mut state = match opening {
             Opening::Sequence(sequence) => {
                 let moves = Square::parse_sequence(sequence)
@@ -145,17 +146,20 @@ pub(super) fn append(file: &mut File, record: &impl Serialize) -> Result<()> {
 pub(super) fn create(
     path: &Path,
     config: &Config,
-    seed: Option<u64>,
-    openings: &[Opening],
+    openings: &Openings,
     names: &(String, String),
 ) -> Result<File> {
+    let (version, sequences) = match openings {
+        Openings::File(sequences) => (1, Some(sequences.clone())),
+        Openings::Ggs { .. } => (2, None),
+    };
     let header = Header {
         r#type: "match".into(),
-        version: 1,
-        seed,
+        version,
+        seed: openings.seed(),
         config: serde_json::to_value(config).map_err(io::Error::from)?,
         cwd: std::env::current_dir()?,
-        openings: openings.iter().map(Opening::description).collect(),
+        openings: sequences,
         engine_names: names.clone(),
     };
     let mut file = open(path, true)?;
@@ -182,7 +186,12 @@ impl Resume {
         reader.read_until(b'\n', &mut line)?;
         let header: Header = serde_json::from_slice(&line)
             .map_err(|e| MatchRunnerError::Config(format!("Invalid JSONL header: {e}")))?;
-        if header.r#type != "match" || header.version != 1 {
+        if header.r#type != "match"
+            || !matches!(
+                (header.version, &header.openings, header.seed),
+                (1, Some(_), _) | (2, None, Some(_))
+            )
+        {
             return Err(MatchRunnerError::Config("Unsupported JSONL header".into()));
         }
         Ok(Self {
@@ -207,7 +216,8 @@ impl Resume {
     pub(super) fn restore(
         &mut self,
         config: &Config,
-        openings: &[Opening],
+        openings: &Openings,
+        games: &mut impl Iterator<Item = Opening>,
         progress: &mut Progress,
     ) -> Result<()> {
         let Self {
@@ -217,11 +227,12 @@ impl Resume {
         } = self;
         if header.config != serde_json::to_value(config).map_err(io::Error::from)?
             || header.cwd != std::env::current_dir()?
-            || header.seed != progress.statistics.random_seed
-            || header
-                .openings
-                .drain(..)
-                .ne(openings.iter().map(Opening::description))
+            || header.seed != openings.seed()
+            || header.openings.take().is_some_and(|saved| {
+                saved
+                    .into_iter()
+                    .ne(openings.pairs().map(|o| o.description()))
+            })
         {
             return Err(MatchRunnerError::Config(
                 "JSONL settings or openings do not match".into(),
@@ -234,7 +245,7 @@ impl Resume {
             if reader.read_until(b'\n', &mut line)? == 0 {
                 break;
             }
-            let index = progress.statistics.total_games() as usize;
+            let index = progress.statistics.total_games();
             let game: GameRecord = match serde_json::from_slice(&line) {
                 Ok(game) => game,
                 Err(error) if error.is_eof() && !line.ends_with(b"\n") => {
@@ -248,12 +259,14 @@ impl Resume {
                     )));
                 }
             };
-            if index >= openings.len() * 2 || progress.stopped() {
-                return Err(MatchRunnerError::Config(
-                    "Unexpected game after match completion".into(),
-                ));
-            }
-            let opening = &openings[index / 2];
+            let opening = if progress.stopped() {
+                None
+            } else {
+                games.next()
+            };
+            let opening = &opening.ok_or_else(|| {
+                MatchRunnerError::Config("Unexpected game after match completion".into())
+            })?;
             let score = game.replay(index, opening, config).map_err(|error| {
                 MatchRunnerError::Config(format!("Invalid JSONL game {}: {error}", index + 1))
             })?;

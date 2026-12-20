@@ -43,9 +43,12 @@ pub struct SprtResult {
     pub lower: f64,
     /// Upper decision bound `ln((1 - beta) / alpha)`.
     pub upper: f64,
-    /// Decision after comparing the LLR against the bounds, each tightened
-    /// by the estimated mean overshoot; a decision may therefore trigger
-    /// with an LLR still strictly inside `(lower, upper)`.
+    /// Lower bound tightened by the estimated downward overshoot.
+    pub adjusted_lower: f64,
+    /// Upper bound tightened by the estimated upward overshoot.
+    pub adjusted_upper: f64,
+    /// Crossing an adjusted bound can stop the test while the LLR is
+    /// still strictly inside `(lower, upper)`.
     pub status: SprtStatus,
 }
 
@@ -141,9 +144,11 @@ impl Sprt {
             0.0
         };
 
-        let status = if llr < lower + o0 {
+        let adjusted_lower = lower + o0;
+        let adjusted_upper = upper - o1;
+        let status = if llr < adjusted_lower {
             SprtStatus::AcceptH0
-        } else if llr > upper - o1 {
+        } else if llr > adjusted_upper {
             SprtStatus::AcceptH1
         } else {
             SprtStatus::Continue
@@ -153,6 +158,8 @@ impl Sprt {
             llr,
             lower,
             upper,
+            adjusted_lower,
+            adjusted_upper,
             status,
         }
     }
@@ -370,21 +377,31 @@ mod tests {
 
     #[test]
     fn overshoot_correction_stops_inside_raw_bounds() {
-        let mut sprt = Sprt::new(SYMMETRIC);
-        let mut freq = PentanomialFrequencies::default();
-
-        for _ in 0..100 {
-            freq.ww += 1;
-            let result = sprt.update(&freq);
-            if result.status == SprtStatus::AcceptH1 {
-                // The mean upward jump tightens the upper bound, so a pure
-                // win stream stops one pair before the raw crossing.
-                assert!(result.llr < result.upper);
-                assert!(result.llr > result.upper - 0.06);
-                return;
+        let mut wins = Sprt::new(SYMMETRIC);
+        let mut losses = Sprt::new(SYMMETRIC);
+        for pairs in 1..=51 {
+            let win = wins.update(&PentanomialFrequencies {
+                ww: pairs,
+                ..Default::default()
+            });
+            let loss = losses.update(&PentanomialFrequencies {
+                ll: pairs,
+                ..Default::default()
+            });
+            assert_eq!(win.adjusted_lower, win.lower);
+            assert_eq!(loss.adjusted_upper, loss.upper);
+            if pairs < 51 {
+                assert_eq!(win.status, SprtStatus::Continue);
+                assert_eq!(loss.status, SprtStatus::Continue);
+            } else {
+                assert_eq!(win.status, SprtStatus::AcceptH1);
+                assert!((win.adjusted_upper - 2.915655535).abs() < 1e-9);
+                assert!(win.adjusted_upper < win.llr && win.llr < win.upper);
+                assert_eq!(loss.status, SprtStatus::AcceptH0);
+                assert!((loss.adjusted_lower + 2.915655535).abs() < 1e-9);
+                assert!(loss.lower < loss.llr && loss.llr < loss.adjusted_lower);
             }
         }
-        panic!("pure win stream must accept H1");
     }
 
     #[test]

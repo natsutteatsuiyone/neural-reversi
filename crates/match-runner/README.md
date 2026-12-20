@@ -73,6 +73,8 @@ match-runner --engine1 "cli gtp --level 10" --engine2 "cli gtp --level 10" --ggs
 
 `--ggs-random-discs` accepts 4 through 48 discs on an 8 by 8 board. `--pairs` is required and must be positive. Each pair reuses the same board and side to move, with engine colors swapped. `--seed` is optional. The runner prints the chosen seed so a run can be repeated.
 
+The runner generates one position when each pair starts. A run that stops after four pairs generates four positions, even with `--pairs 100000` and JSONL logging enabled.
+
 The generator follows `Board::random_setup` and `Board::random_setup_2` in GGS `Service/Othello/src/OthelloImpl.C` with `NICOLET_RANDOM=1`. It fills shuffled rings around the center with randomized color balance and excludes each corner and its neighbors. For at least 10 discs, half of the attempts instead play random legal moves from a five-disc position, retry up to five times, and fall back to scattered discs. Seeds reproduce positions within this runner version. They do not reproduce the server's legacy random number stream.
 
 Both engines must advertise `known_command setboard` as `true`. The extension is `setboard <board> <side>`, where `<board>` contains exactly 64 `X`, `O`, or `-` characters in A1 through H1, A2 through H2 order, and `<side>` is `black` or `white`. Neural Reversi supports this command and resets its move history and search state. Invalid input leaves its position unchanged. Initial forced passes preserve the supplied side and use the normal GTP pass exchange.
@@ -87,7 +89,14 @@ in GGS mode, following Fishtest) after every
 completed opening pair. The accumulated log-likelihood ratio (LLR) of H1
 (`--sprt-elo1`) versus H0 (`--sprt-elo0`) is compared against the bounds
 `ln(β / (1 - α))` and `ln((1 - β) / α)`, tightened by a dynamic overshoot
-correction; the match stops as soon as either bound is crossed.
+correction.
+
+The bounds next to the LLR are the original bounds. Progress and the final
+report also show the decision bounds as `adjusted (lower, upper)`. An LLR
+below the adjusted lower bound accepts H0. An LLR above the adjusted upper
+bound accepts H1. For example, with `LLR -2.92 (-2.94, 2.94) adjusted (-2.58, 2.94)`,
+the runner accepts H0 because −2.92 is below −2.58. The runner compares
+unrounded values before displaying them to two decimal places.
 
 The defaults (`elo0 = -10`, `elo1 = +10`, `α = β = 0.05`) form a symmetric test:
 H1 accepted supports engine1 − engine2 = +10 Elo, H0 accepted supports −10 Elo,
@@ -156,11 +165,13 @@ After an interruption, repeat the command from the same directory and replace `-
 match-runner -1 "./cli gtp --level 10" -2 "./cli gtp --level 5" -o openings.txt --resume match.jsonl
 ```
 
-The runner checks the engine commands, match settings, and full list of openings before continuing. In GGS mode, you can omit `--seed` when resuming. The runner reuses the saved seed. Keep the same engine binaries and weights at the specified paths. The runner checks the names and versions reported by the engines when they start, but cannot detect file changes under the same name and version.
+The runner checks the engine commands, match settings, and openings before continuing. In GGS mode, you can omit `--seed` when resuming. The runner regenerates positions from the saved seed as it replays completed games, then continues the same sequence. Keep the same engine binaries and weights at the specified paths. The runner checks the names and versions reported by the engines when they start, but cannot detect file changes under the same name and version.
 
 Each completed game is saved before its result appears on screen. The runner restarts an interrupted game from its opening. If the first game of a pair is complete, only the game with colors swapped remains. The runner replays the saved results in order to restore the pair statistics and SPRT. If the match already finished or SPRT already stopped it, `--resume` prints the final report without starting the engines.
 
-The first line is a `match` record with format version 1, the working directory, settings (including engine commands in plain text), engine names, openings, and the GGS seed. Each subsequent `game` record contains the following fields.
+The first line is a `match` record with the working directory, settings (including engine commands in plain text), and engine names. Opening-file matches use version 1 and store the full list of openings. New GGS matches use version 2 and store the seed in the header and the actual board in each game record. The runner can still resume version 1 GGS logs by checking their full list of positions, including unplayed pairs.
+
+Each subsequent `game` record contains the following fields.
 
 | Fields | Meaning |
 |---|---|

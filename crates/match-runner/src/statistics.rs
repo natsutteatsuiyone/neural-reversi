@@ -16,13 +16,13 @@ pub struct MatchStatistics {
     pub engine1_wins: u32,
     pub engine2_wins: u32,
     pub draws: u32,
-    pub total_score: i32,
+    pub total_score: i64,
     pub recent_results: Vec<GameHistory>,
     pub(crate) random_seed: Option<u64>,
     /// GGS synchro mode: W/L/D, Elo, and SPRT count matches (game pairs)
     /// instead of games.
     pub(crate) synchro: bool,
-    completed_games: u32,
+    completed_games: u64,
     rating_sum: f64,
     paired_frequencies: PentanomialFrequencies,
 }
@@ -46,7 +46,7 @@ impl MatchStatistics {
         engine1_is_black: bool,
     ) {
         self.completed_games += 1;
-        self.total_score += score;
+        self.total_score += i64::from(score);
         if self.synchro {
             return;
         }
@@ -105,7 +105,7 @@ impl MatchStatistics {
     }
 
     /// Finished games, including the first game of an unfinished pair.
-    pub fn total_games(&self) -> u32 {
+    pub fn total_games(&self) -> u64 {
         self.completed_games
     }
 
@@ -200,6 +200,12 @@ impl MatchStatistics {
             format!("[{:.2}, {:.2}]", config.elo0, config.elo1).subtext(),
             format!("α={} β={}", config.alpha, config.beta).subtext()
         )?;
+        writeln!(
+            output,
+            "{} {}",
+            "SPRT bounds:".text().bold(),
+            format_adjusted_bounds(result)
+        )?;
 
         let verdict = sprt_verdict(engine1_name, engine2_name, config, result.status);
         let verdict = match result.status {
@@ -246,7 +252,7 @@ impl MatchStatistics {
         )?;
 
         if !is_ggs {
-            let pairs = freq.total_pairs();
+            let pairs = u64::from(freq.total_pairs());
             let games = self.total_games();
             if pairs * 2 < games {
                 let metrics = if has_sprt {
@@ -439,6 +445,13 @@ impl PentanomialFrequencies {
     pub fn total_pairs(&self) -> u32 {
         self.ll + self.ld + self.dd + self.wl + self.wd + self.ww
     }
+}
+
+pub(crate) fn format_adjusted_bounds(result: &SprtResult) -> String {
+    format!(
+        "adjusted ({:.2}, {:.2})",
+        result.adjusted_lower, result.adjusted_upper
+    )
 }
 
 fn sprt_verdict(
@@ -823,6 +836,8 @@ mod tests {
                 llr,
                 lower,
                 upper,
+                adjusted_lower: -2.91,
+                adjusted_upper: 2.87,
                 status,
             };
             let mut output = Vec::new();
@@ -838,7 +853,7 @@ mod tests {
             let report = without_ansi(&String::from_utf8(output).unwrap());
             assert!(
                 report.contains(&format!(
-                    "\n{expected_summary}\n{expected_verdict}\n\n{}\n",
+                    "\n{expected_summary}\nSPRT bounds: adjusted (-2.91, 2.87)\n{expected_verdict}\n\n{}\n",
                     "═".repeat(80)
                 )),
                 "{report}"

@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use rand::{SeedableRng, rngs::StdRng};
 use reversi_core::{
     game_state::{GameState, HistoryAction},
     player_color::PlayerColor,
@@ -21,7 +20,7 @@ use crate::config::{Config, parse_engine_command, read_opening_file};
 use crate::display;
 use crate::engine::GtpEngine;
 use crate::error::{MatchRunnerError, Result};
-use crate::opening::{Opening, board_string, random_position};
+use crate::opening::{Opening, Openings, board_string};
 use crate::sprt::{Sprt, SprtResult, SprtStatus};
 use crate::statistics::{MatchStatistics, MatchWinner};
 use crate::time_tracker::TimeTracker;
@@ -53,7 +52,7 @@ pub(crate) fn check_interrupted() -> Result<()> {
     }
 }
 
-fn contextualize_game_error(error: MatchRunnerError, game_number: usize) -> MatchRunnerError {
+fn contextualize_game_error(error: MatchRunnerError, game_number: u64) -> MatchRunnerError {
     match error {
         MatchRunnerError::Interrupted => MatchRunnerError::Interrupted,
         MatchRunnerError::Timeout(message) => MatchRunnerError::Timeout(message),
@@ -141,19 +140,17 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         )));
     }
     let mut resume = config.resume.as_deref().map(Resume::open).transpose()?;
-    let random_seed = config.ggs_random_discs.map(|_| {
-        config
+    let openings = if let Some(discs) = config.ggs_random_discs {
+        let seed = config
             .seed
             .or_else(|| resume.as_ref()?.seed())
-            .unwrap_or_else(rand::random)
-    });
-    let openings = if let Some(discs) = config.ggs_random_discs {
-        let seed = random_seed.expect("random mode has a seed");
+            .unwrap_or_else(rand::random);
         println!("GGS random openings seed {seed}");
-        let mut rng = StdRng::seed_from_u64(seed);
-        (0..config.pairs.expect("clap requires pairs"))
-            .map(|_| Opening::Position(random_position(discs, &mut rng)))
-            .collect::<Vec<_>>()
+        Openings::Ggs {
+            discs,
+            pairs: config.pairs.expect("clap requires pairs"),
+            seed,
+        }
     } else {
         let sequences = read_opening_file(
             config
@@ -167,13 +164,15 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
             ));
         }
         validate_openings(&sequences)?;
-        sequences.into_iter().map(Opening::Sequence).collect()
+        Openings::File(sequences)
     };
 
-    let total_games = openings.len() * 2;
+    let pairs = openings.pairs();
+    let total_games = pairs.len() as u64 * 2;
+    let mut games = pairs.flat_map(|opening| [opening.clone(), opening]);
     let mut statistics = MatchStatistics::default();
-    statistics.random_seed = random_seed;
-    statistics.synchro = config.ggs_random_discs.is_some();
+    statistics.random_seed = openings.seed();
+    statistics.synchro = statistics.random_seed.is_some();
     let sprt = config.sprt_config()?.map(|params| {
         let mut sprt = Sprt::new(params);
         let initial = statistics.update_sprt(&mut sprt);
@@ -185,9 +184,9 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         sprt,
     };
     if let Some(log) = &mut resume {
-        log.restore(config, &openings, &mut progress)?;
+        log.restore(config, &openings, &mut games, &mut progress)?;
     }
-    let played = progress.statistics.total_games() as usize;
+    let played = progress.statistics.total_games();
     if (played == total_games || progress.stopped())
         && let Some(log) = resume
     {
@@ -210,13 +209,7 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
         }
         Some(log.into_file()?)
     } else if let Some(path) = &config.jsonl {
-        Some(journal::create(
-            path,
-            config,
-            random_seed,
-            &openings,
-            &engine_names,
-        )?)
+        Some(journal::create(path, config, &openings, &engine_names)?)
     } else {
         None
     };
@@ -235,12 +228,12 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
     if std::io::stdout().is_terminal() {
         display_progress(&progress)?;
     }
-    let progress_bar = display::create_progress_bar(total_games as u64);
-    progress_bar.set_position(played as u64);
+    let progress_bar = display::create_progress_bar(total_games);
+    progress_bar.set_position(played);
     let result = (|| -> Result<()> {
         for index in played..total_games {
             check_interrupted()?;
-            let opening = &openings[index / 2];
+            let opening = &games.next().expect("two games per opening");
             let (black, white) = if index.is_multiple_of(2) {
                 (&mut engines.0, &mut engines.1)
             } else {
@@ -263,7 +256,7 @@ pub(crate) fn run_match(config: &Config) -> Result<()> {
     })();
     progress_bar.finish_and_clear();
     if let Err(error) = result {
-        if progress.statistics.total_games() > 0 || random_seed.is_some() {
+        if progress.statistics.total_games() > 0 || openings.seed().is_some() {
             let _ = display::clear_screen();
             let _ = progress.report(&engine_names);
         }

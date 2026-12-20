@@ -8,7 +8,7 @@ use reversi_core::player_color::PlayerColor;
 
 use crate::colors::ThemeColor;
 use crate::sprt::SprtResult;
-use crate::statistics::{MatchStatistics, MatchWinner};
+use crate::statistics::{MatchStatistics, MatchWinner, format_adjusted_bounds};
 
 const BAR_WIDTH: usize = 60;
 const NAME_WIDTH: usize = 9;
@@ -71,7 +71,13 @@ pub(crate) fn update_live_visualization(
         // Redirected runs still need progress: one plain line per update.
         if statistics.total_games() > 0 {
             let llr = sprt.map_or(String::new(), |s| {
-                format!(" LLR {:.2} ({:.2}, {:.2})", s.llr, s.lower, s.upper)
+                format!(
+                    " LLR {:.2} ({:.2}, {:.2}) {}",
+                    s.llr,
+                    s.lower,
+                    s.upper,
+                    format_adjusted_bounds(s)
+                )
             });
             println!(
                 "games {} W {} D {} L {} disc {:+}{llr}",
@@ -173,12 +179,13 @@ fn display_footer(statistics: &MatchStatistics, sprt: Option<&SprtResult>, separ
 
     if let Some(result) = sprt {
         println!(
-            "{}{}{:>NAME_WIDTH$}: {} {}",
+            "{}{}{:>NAME_WIDTH$}: {} {} {}",
             CLEAR_LINE,
             PADDING,
             "SPRT LLR".text(),
             format!("{:+.2}", result.llr).primary(),
             format!("({:.2}, {:.2})", result.lower, result.upper).subtext(),
+            format_adjusted_bounds(result).subtext(),
         );
     }
 

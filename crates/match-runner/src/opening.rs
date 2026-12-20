@@ -1,8 +1,36 @@
-use rand::{RngExt, seq::SliceRandom};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use reversi_core::{
     board::Board, disc::Disc, game_state::GameState, player_color::PlayerColor, square::Square,
 };
 
+pub(crate) enum Openings {
+    File(Vec<String>),
+    Ggs { discs: u8, pairs: u32, seed: u64 },
+}
+
+impl Openings {
+    pub(crate) fn seed(&self) -> Option<u64> {
+        match self {
+            Self::File(_) => None,
+            Self::Ggs { seed, .. } => Some(*seed),
+        }
+    }
+
+    pub(crate) fn pairs(&self) -> Box<dyn ExactSizeIterator<Item = Opening> + '_> {
+        match self {
+            Self::File(sequences) => Box::new(sequences.iter().cloned().map(Opening::Sequence)),
+            &Self::Ggs { discs, pairs, seed } => {
+                // JSONL v2 identifies this exact generator and seeded RNG stream.
+                let mut rng = StdRng::seed_from_u64(seed);
+                Box::new(
+                    (0..pairs).map(move |_| Opening::Position(random_position(discs, &mut rng))),
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum Opening {
     Sequence(String),
     Position(GameState),
@@ -74,7 +102,7 @@ fn scattered(discs: u8, rng: &mut impl RngExt) -> GameState {
     GameState::from_board(board, side)
 }
 
-pub(crate) fn random_position(discs: u8, rng: &mut impl RngExt) -> GameState {
+fn random_position(discs: u8, rng: &mut impl RngExt) -> GameState {
     if discs >= 10 && rng.random_bool(0.5) {
         for _ in 0..5 {
             let initial = scattered(5, rng);
@@ -104,7 +132,6 @@ pub(crate) fn random_position(discs: u8, rng: &mut impl RngExt) -> GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{SeedableRng, rngs::StdRng};
 
     #[test]
     fn random_positions_preserve_server_invariants_and_seed() {
