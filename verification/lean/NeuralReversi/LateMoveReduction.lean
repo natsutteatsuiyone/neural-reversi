@@ -13,6 +13,7 @@ structure Node where
   depth : Nat
   moveCount : Nat
   moves : Nat
+  /-- Set for nodes of `endgame::pvs`, which has no reductions. -/
   endgame : Bool
   pv : Bool
   selective : Bool

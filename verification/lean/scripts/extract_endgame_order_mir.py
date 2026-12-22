@@ -2,7 +2,7 @@ import re
 from mir_common import checked, split_call, PASS, blocks, const_value
 from mir_common import ordinary
 PRE = "move_list-ordering-"
-IMPL = PRE + "{impl#0}-"
+ENDGAME = "search-endgame-pvs-ordering-"
 
 
 def read(dump, stem, pass_name=PASS):
@@ -17,12 +17,12 @@ WEIGHTS = {
     "squareWeight": PRE + "SQUARE_VALUE_WEIGHT",
     "stabilityWeight": PRE + "CORNER_STABILITY_WEIGHT",
     "mobilityWeight": PRE + "MOBILITY_WEIGHT",
-    "searchStabilityWeight": PRE + "CORNER_STABILITY_WEIGHT_SEARCH",
-    "searchMobilityWeightSelective": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_SELECTIVE",
-    "searchMobilityWeightExact": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT",
-    "searchMobilityWeightExactStatic": IMPL + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT_STATIC",
-    "searchPotentialWeight": IMPL + "evaluate_moves_by_search-POTENTIAL_MOBILITY_SCALE_SEARCH",
-    "belowAlphaShortfallMultiplier": IMPL + "evaluate_moves_by_search-BELOW_ALPHA_SHORTFALL_MULTIPLIER",
+    "searchStabilityWeight": ENDGAME + "CORNER_STABILITY_WEIGHT_SEARCH",
+    "searchMobilityWeightSelective": ENDGAME + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_SELECTIVE",
+    "searchMobilityWeightExact": ENDGAME + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT",
+    "searchMobilityWeightExactStatic": ENDGAME + "evaluate_moves_by_search-MOBILITY_SCALE_SEARCH_EXACT_STATIC",
+    "searchPotentialWeight": ENDGAME + "evaluate_moves_by_search-POTENTIAL_MOBILITY_SCALE_SEARCH",
+    "belowAlphaShortfallMultiplier": ENDGAME + "evaluate_moves_by_search-BELOW_ALPHA_SHORTFALL_MULTIPLIER",
 }
 
 
@@ -40,22 +40,21 @@ def constants(d):
 
 
 def endgame_sort_depths(dump):
-    name = IMPL + "evaluate_moves"
+    name = ENDGAME + "evaluate_moves"
     cfg = code(dump, name)
-    constant = "move_list::ordering::<impl move_list::MoveList>::evaluate_moves::ENDGAME_MIN_SORT_DEPTH"
+    constant = "search::endgame::pvs::ordering::evaluate_moves::ENDGAME_MIN_SORT_DEPTH"
     expected = {
-        0: ["_9 = const <SS as search::strategy::SearchStrategy>::IS_ENDGAME;",
-            "switchInt(move _9) -> [0: bb3, otherwise: bb1];"],
-        1: ["_10 = copy _4;", f"_12 = const {constant};", "_14 = copy ((*_2).8: u32);",
-            "_13 = move _14 as usize (IntToInt);", "_15 = Lt(copy _13, const 64_usize);",
-            'assert(move _15, "index out of bounds: the length is {} but the index is {}", const 64_usize, copy _13) '
-            '-> [success: bb2, unwind: bb10];'],
-        2: ["_11 = copy _12[_13];", "_8 = Lt(move _10, move _11);", "goto -> bb4;"],
-        4: ["_18 = copy _8;", "switchInt(move _18) -> [0: bb7, otherwise: bb5];"],
+        0: ["_8 = copy (_2.2: u32);", f"_10 = const {constant};", "_12 = copy ((*_1).8: u32);",
+            "_11 = move _12 as usize (IntToInt);", "_13 = Lt(copy _11, const 64_usize);",
+            'assert(move _13, "index out of bounds: the length is {} but the index is {}", const 64_usize, copy _11) '
+            '-> [success: bb1, unwind: bb7];'],
+        1: ["_9 = copy _10[_11];", "_7 = Lt(move _8, move _9);",
+            "switchInt(move _7) -> [0: bb4, otherwise: bb2];"],
     }
     checked(all(cfg[pc] == ops for pc, ops in expected.items()), "endgame ordering depth dispatch")
-    for pc, method in [(5, "evaluate_moves_fast"), (7, "evaluate_moves_by_search::<NT, SS>")]:
-        checked(split_call(cfg[pc][-1])[2] == f"ordering::<impl MoveList>::{method}", "wrong ordering arm")
+    for pc, callee in [(2, "move_list::ordering::<impl MoveList>::evaluate_moves_fast"),
+                       (4, "evaluate_moves_by_search::<NT>")]:
+        checked(split_call(cfg[pc][-1])[2] == callee, "wrong ordering arm")
     raw = code(dump, name + "-ENDGAME_MIN_SORT_DEPTH", "built")
     row = re.fullmatch(r"_0 = \[(.*)\];", raw[0][0])
     checked(row and raw == {0: [row[0], "return;"]}, "sort-depth table initialization")
@@ -75,8 +74,8 @@ WEIGHTS_MODULE="""module
 
 @[expose] public section
 
-/-! Move-ordering table and weights extracted from the rustc MIR of `move_list::ordering` by
-`verification/lean/scripts/extract_endgame_order_mir.py`. Regenerate with
+/-! Move-ordering table and weights extracted from the rustc MIR of `move_list::ordering` and
+`search::endgame::pvs::ordering` by `verification/lean/scripts/extract_endgame_order_mir.py`. Regenerate with
 `check_endgame_mir.py --write` instead of editing. -/
 
 namespace NeuralReversi.MoveList.OrderWeights

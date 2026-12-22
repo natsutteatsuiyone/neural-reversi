@@ -15,7 +15,6 @@ use crate::search::Depth;
 use crate::search::context::SearchContext;
 use crate::search::endgame;
 use crate::search::node_type::{NodeType, NonPV, PV};
-use crate::search::strategy::SearchStrategy;
 use crate::search::threading::{Claim, FreshClaim, SearchThread, Thread};
 use crate::transposition_table::{Bound, TTEntryData, TranspositionTable};
 
@@ -126,7 +125,7 @@ impl AbdadaState {
 /// `defer_first_once` armed when `split` is `true`, restoring the previous
 /// values before returning.
 #[inline(always)]
-pub(super) fn with_contended_split<R>(
+fn with_contended_split<R>(
     ctx: &mut SearchContext,
     split: bool,
     child_depth: Depth,
@@ -149,15 +148,11 @@ pub(super) fn with_contended_split<R>(
 /// Returns whether an endgame node at `depth` can skip pattern-feature
 /// updates because no descendant evaluates the neural network.
 #[inline(always)]
-pub(super) fn skip_endgame_features<NT: NodeType, SS: SearchStrategy>(
-    ctx: &SearchContext,
-    depth: Depth,
-) -> bool {
-    SS::IS_ENDGAME
-        && ((!NT::PV_NODE && depth <= ctx.abdada.leaf_depth + 1)
-            || (!ctx.selectivity.is_enabled()
-                && depth <= endgame::DEPTH_TO_NWS + 2
-                && ctx.n_empties <= endgame::DEPTH_TO_NWS + 2))
+fn skip_endgame_features<NT: NodeType>(ctx: &SearchContext, depth: Depth) -> bool {
+    (!NT::PV_NODE && depth <= ctx.abdada.leaf_depth + 1)
+        || (!ctx.selectivity.is_enabled()
+            && depth <= endgame::DEPTH_TO_NWS + 2
+            && ctx.n_empties <= endgame::DEPTH_TO_NWS + 2)
 }
 
 /// Returns the maximum number of threads that enter a PV node's first child
@@ -266,9 +261,7 @@ pub(super) fn parent_tt_cutoff<NT: NodeType>(
         && let Some(tt_data) = ctx.tt.lookup(frame.board, frame.tt_key)
         && tt_data.can_cut(frame.beta, frame.depth, ctx.selectivity, true)
     {
-        if tt_data.selectivity() != Selectivity::None {
-            ctx.mark_selective_event();
-        }
+        ctx.mark_if_selective(tt_data.selectivity());
         ctx.stats.increment_tt_hit();
         Some(tt_data.score())
     } else {
@@ -513,8 +506,8 @@ pub(super) fn wait_for_deferred_move<NT: NodeType>(
     }
 }
 
-/// Outcome of claiming a non-deferred first child or single leaf.
-pub(super) enum EldestClaim<'a> {
+/// Outcome of claiming a child that is not deferred.
+pub(super) enum ChildClaim<'a> {
     /// Proceed to search the child while holding `claim`.
     Claimed {
         claim: Claim<'a>,
@@ -536,7 +529,7 @@ fn wait_leaf_slow<'a, NT: NodeType>(
     child_hash: u64,
     alpha: Score,
     thread: &'a Thread,
-) -> Result<EldestClaim<'a>, EarlyExit> {
+) -> Result<ChildClaim<'a>, EarlyExit> {
     let mut waiter = LeafWaiter::new();
     while thread.active_count_hash(child_hash) != 0 {
         if waiter.should_poll() {
@@ -559,18 +552,16 @@ fn wait_leaf_slow<'a, NT: NodeType>(
         && let Some(tt_data) = ctx.tt.lookup(next, child_hash)
         && tt_data.can_cut(-alpha, frame.depth - 1, ctx.selectivity, true)
     {
-        if tt_data.selectivity() != Selectivity::None {
-            ctx.mark_selective_event();
-        }
+        ctx.mark_if_selective(tt_data.selectivity());
         ctx.increment_nodes();
         ctx.stats.increment_tt_hit();
-        return Ok(EldestClaim::Cutoff(-tt_data.score()));
+        return Ok(ChildClaim::Cutoff(-tt_data.score()));
     }
     let claim = match thread.claim_fresh_hash(child_hash) {
         FreshClaim::Acquired(claim) => claim,
         FreshClaim::Busy => thread.enter_hash(child_hash),
     };
-    Ok(EldestClaim::Claimed {
+    Ok(ChildClaim::Claimed {
         claim,
         contended: false,
     })
@@ -586,9 +577,9 @@ pub(super) fn claim_or_wait_single_leaf<'a>(
     child_hash: u64,
     alpha: Score,
     thread: &'a Thread,
-) -> Result<EldestClaim<'a>, EarlyExit> {
+) -> Result<ChildClaim<'a>, EarlyExit> {
     match thread.claim_fresh_hash(child_hash) {
-        FreshClaim::Acquired(claim) => Ok(EldestClaim::Claimed {
+        FreshClaim::Acquired(claim) => Ok(ChildClaim::Claimed {
             claim,
             contended: false,
         }),
@@ -613,7 +604,7 @@ pub(super) fn wait_and_claim_eldest<'a, NT: NodeType>(
     child_hash: u64,
     alpha: Score,
     thread: &'a Thread,
-) -> Result<EldestClaim<'a>, EarlyExit> {
+) -> Result<ChildClaim<'a>, EarlyExit> {
     if frame.depth <= ctx.abdada.leaf_depth + 1 {
         if thread.active_count_hash(child_hash) != 0 {
             return wait_leaf_slow::<NT>(ctx, frame, next, child_hash, alpha, thread);
@@ -622,27 +613,131 @@ pub(super) fn wait_and_claim_eldest<'a, NT: NodeType>(
             FreshClaim::Acquired(claim) => claim,
             FreshClaim::Busy => thread.enter_hash(child_hash),
         };
-        Ok(EldestClaim::Claimed {
+        Ok(ChildClaim::Claimed {
             claim,
             contended: false,
         })
     } else if frame.depth <= ctx.abdada.defer_depth {
         let contended = thread.active_count_hash(child_hash) != 0;
-        Ok(EldestClaim::Claimed {
+        Ok(ChildClaim::Claimed {
             claim: thread.enter_hash(child_hash),
             contended,
         })
     } else if frame.depth >= DEEP_ELDEST_CLAIM_DEPTH {
-        Ok(EldestClaim::Claimed {
+        Ok(ChildClaim::Claimed {
             claim: thread.enter_hash(child_hash),
             contended: false,
         })
     } else {
-        Ok(EldestClaim::Claimed {
+        Ok(ChildClaim::Claimed {
             claim: Claim::untracked(),
             contended: false,
         })
     }
+}
+
+/// How a node claims a child that other threads may be searching.
+#[derive(Clone, Copy)]
+pub(super) enum ClaimMode {
+    /// Take no claim.
+    Untracked,
+    /// Defer the child while any other thread searches it.
+    Exclusive,
+    /// Defer the child while at least this many threads search it.
+    Capped(u8),
+    /// Never defer the child; see [`wait_and_claim_eldest`].
+    Always,
+}
+
+/// Claims a child as `mode` says, or returns `None` if the node must defer it.
+#[inline(always)]
+pub(super) fn claim_child<'a, NT: NodeType>(
+    ctx: &mut SearchContext,
+    frame: NodeFrame<'_>,
+    next: &Board,
+    alpha: Score,
+    mode: ClaimMode,
+    thread: &'a Thread,
+) -> Result<Option<ChildClaim<'a>>, EarlyExit> {
+    let claim = match mode {
+        ClaimMode::Untracked => Claim::untracked(),
+        ClaimMode::Exclusive => match thread.claim_fresh_hash(next.hash()) {
+            FreshClaim::Acquired(claim) => claim,
+            FreshClaim::Busy => return Ok(None),
+        },
+        ClaimMode::Capped(cap) => {
+            let child_hash = next.hash();
+            if thread.active_count_hash(child_hash) >= cap {
+                return Ok(None);
+            }
+            thread.enter_hash(child_hash)
+        }
+        ClaimMode::Always => {
+            return wait_and_claim_eldest::<NT>(ctx, frame, next, next.hash(), alpha, thread)
+                .map(Some);
+        }
+    };
+    Ok(Some(ChildClaim::Claimed {
+        claim,
+        contended: false,
+    }))
+}
+
+/// Searches the child after `mv` while holding `claim`.
+///
+/// The first child of a PV node (`is_pv_eldest`) goes straight to the full
+/// window and stays claimed throughout. Any other child gets a null-window
+/// search first, and a PV node gives up the claim before searching it again.
+/// `contended` tells a Cut node that another thread is already in the child,
+/// which then splits its moves with that thread.
+#[expect(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn search_claimed_child<NT: NodeType>(
+    ctx: &mut SearchContext,
+    frame: NodeFrame<'_>,
+    mv: Move,
+    next: &Board,
+    mut claim: Claim<'_>,
+    contended: bool,
+    alpha: Score,
+    is_pv_eldest: bool,
+    thread: &mut SearchThread<'_>,
+) -> Result<Score, EarlyExit> {
+    let child_depth = frame.depth - 1;
+    let split = !NT::PV_NODE && frame.cut_node && contended;
+    let skip_features = skip_endgame_features::<NT>(ctx, frame.depth);
+
+    let score = with_contended_split(ctx, split, child_depth, |ctx| {
+        ctx.update_for_child(mv.sq, mv.flipped, skip_features);
+
+        let mut score = -Score::INF;
+        if !is_pv_eldest {
+            score = -super::search::<NonPV>(
+                ctx,
+                next,
+                child_depth,
+                -(alpha + 1),
+                -alpha,
+                thread,
+                !frame.cut_node,
+            );
+        }
+
+        if NT::PV_NODE && (is_pv_eldest || score > alpha) {
+            if !is_pv_eldest {
+                claim.release();
+            }
+            score =
+                -super::search::<PV>(ctx, next, child_depth, -frame.beta, -alpha, thread, false);
+        }
+
+        drop(claim);
+        ctx.undo();
+        score
+    });
+
+    check_child_exit(ctx, thread)?;
+    Ok(score)
 }
 
 /// Searches a sibling of a PV node against `guess` to fill the TT while
@@ -652,7 +747,7 @@ pub(super) fn wait_and_claim_eldest<'a, NT: NodeType>(
 /// order, so a wrong guess costs time but cannot change the result.
 #[expect(clippy::too_many_arguments)]
 #[inline(always)]
-pub(super) fn prefill_pv_sibling_tt<SS: SearchStrategy>(
+pub(super) fn prefill_pv_sibling_tt(
     ctx: &mut SearchContext,
     next: &Board,
     mv: Move,
@@ -672,7 +767,7 @@ pub(super) fn prefill_pv_sibling_tt<SS: SearchStrategy>(
         eldest_beta,
     });
     ctx.update(mv.sq, mv.flipped);
-    let _ = super::search::<NonPV, SS>(ctx, next, child_depth, -(guess + 1), -guess, thread, true);
+    let _ = super::search::<NonPV>(ctx, next, child_depth, -(guess + 1), -guess, thread, true);
     ctx.undo();
     ctx.abdada.ancestors.clear_speculation_unwind();
     ctx.abdada.speculation = saved_speculation;
@@ -686,7 +781,7 @@ pub(super) fn prefill_pv_sibling_tt<SS: SearchStrategy>(
 /// Searches a deferred move, or takes its score from the TT entry another
 /// thread has stored in the meantime.
 #[inline(always)]
-fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
+fn search_deferred_move<NT: NodeType>(
     ctx: &mut SearchContext,
     frame: NodeFrame<'_>,
     mv: Move,
@@ -704,86 +799,35 @@ fn search_deferred_move<NT: NodeType, SS: SearchStrategy>(
         let child_score = -tt_data.score();
         if NT::PV_NODE && child_score > alpha {
             if child_score >= frame.beta || tt_data.bound() == Bound::Exact {
-                if tt_data.selectivity() != Selectivity::None {
-                    ctx.mark_selective_event();
-                }
+                ctx.mark_if_selective(tt_data.selectivity());
                 populate_pv_from_tt(ctx, &next, ctx.ply() + 1, tt_data);
                 ctx.increment_nodes();
                 ctx.stats.increment_tt_hit();
                 return Ok(child_score);
             }
             ctx.update(mv.sq, mv.flipped);
-            let pv_score = -super::search::<PV, SS>(
-                ctx,
-                &next,
-                child_depth,
-                -frame.beta,
-                -alpha,
-                thread,
-                false,
-            );
+            let pv_score =
+                -super::search::<PV>(ctx, &next, child_depth, -frame.beta, -alpha, thread, false);
             ctx.undo();
-            check_child_exit::<SS>(ctx, thread)?;
+            check_child_exit(ctx, thread)?;
             return Ok(pv_score);
         }
-        if tt_data.selectivity() != Selectivity::None {
-            ctx.mark_selective_event();
-        }
+        ctx.mark_if_selective(tt_data.selectivity());
         ctx.increment_nodes();
         ctx.stats.increment_tt_hit();
         return Ok(child_score);
     }
 
-    let split_contended = SS::IS_ENDGAME
-        && !NT::PV_NODE
-        && frame.cut_node
-        && child_depth < ctx.abdada.defer_depth
+    let contended = child_depth < ctx.abdada.defer_depth
         && child_depth > ctx.abdada.leaf_depth
         && thread.active_count_hash(entry.hash) != 0;
-    let skip_features = skip_endgame_features::<NT, SS>(ctx, frame.depth);
-
-    let score = with_contended_split(ctx, split_contended, child_depth, |ctx| {
-        let mut claim = thread.as_thread().enter_hash(entry.hash);
-        ctx.update_for_child(mv.sq, mv.flipped, skip_features);
-
-        let mut score = -Score::INF;
-        if !is_eldest {
-            score = -super::search::<NonPV, SS>(
-                ctx,
-                &next,
-                child_depth,
-                -(alpha + 1),
-                -alpha,
-                thread,
-                !frame.cut_node,
-            );
-        }
-
-        if NT::PV_NODE && (is_eldest || score > alpha) {
-            if !is_eldest {
-                claim.release();
-            }
-            score = -super::search::<PV, SS>(
-                ctx,
-                &next,
-                child_depth,
-                -frame.beta,
-                -alpha,
-                thread,
-                false,
-            );
-        }
-
-        drop(claim);
-        ctx.undo();
-        score
-    });
-
-    check_child_exit::<SS>(ctx, thread)?;
-    Ok(score)
+    let claim = thread.as_thread().enter_hash(entry.hash);
+    search_claimed_child::<NT>(
+        ctx, frame, mv, &next, claim, contended, alpha, is_eldest, thread,
+    )
 }
 
-pub(super) fn search_deferred_moves<NT: NodeType, SS: SearchStrategy>(
+pub(super) fn search_deferred_moves<NT: NodeType>(
     ctx: &mut SearchContext,
     frame: NodeFrame<'_>,
     move_list: &MoveList,
@@ -799,7 +843,7 @@ pub(super) fn search_deferred_moves<NT: NodeType, SS: SearchStrategy>(
         let entry = wait_for_deferred_move::<NT>(ctx, frame, deferred, thread)?;
         let mv = move_list[entry.move_idx];
         let child_events = ctx.selective_events;
-        let score = search_deferred_move::<NT, SS>(ctx, frame, mv, entry, best.alpha, thread)?;
+        let score = search_deferred_move::<NT>(ctx, frame, mv, entry, best.alpha, thread)?;
 
         if best
             .record::<NT>(ctx, mv.sq, score, frame.beta, entry.is_eldest)
@@ -819,7 +863,6 @@ mod tests {
     use super::*;
     use crate::eval::Eval;
     use crate::search::root_move::RootMoves;
-    use crate::search::strategy::EndGameStrategy;
     use crate::search::threading::ThreadPool;
     use crate::transposition_table::TranspositionTable;
 
@@ -966,15 +1009,7 @@ mod tests {
             let roots = RootMoves::new(&board);
             let mut ctx = SearchContext::new(&board, Selectivity::None, roots, &tt, &eval);
             let actual = pool.main().with_caches(|t| {
-                super::super::search::<PV, EndGameStrategy>(
-                    &mut ctx,
-                    &board,
-                    3,
-                    -Score::INF,
-                    Score::INF,
-                    t,
-                    false,
-                )
+                super::super::search::<PV>(&mut ctx, &board, 3, -Score::INF, Score::INF, t, false)
             });
             assert_eq!(actual, score);
             if valid {
@@ -1041,14 +1076,7 @@ mod tests {
                 is_eldest: false,
             };
             let result = pool.main().with_caches(|t| {
-                search_deferred_move::<PV, EndGameStrategy>(
-                    &mut ctx,
-                    frame,
-                    mv,
-                    entry,
-                    disc(alpha),
-                    t,
-                )
+                search_deferred_move::<PV>(&mut ctx, frame, mv, entry, disc(alpha), t)
             });
             assert_eq!(
                 result.ok(),
@@ -1101,7 +1129,7 @@ mod tests {
                 .unwrap();
             ctx.n_nodes = due - 2;
             let res = thread.with_caches(|t| {
-                prefill_pv_sibling_tt::<EndGameStrategy>(
+                prefill_pv_sibling_tt(
                     &mut ctx,
                     &sibling,
                     mv,

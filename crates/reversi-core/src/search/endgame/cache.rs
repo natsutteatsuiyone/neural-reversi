@@ -241,7 +241,9 @@ mod tests {
 
     #[test]
     fn recursive_search_preserves_bounds_in_both_caches() {
-        use super::super::{Empties, EndGameCaches, NeverStop, null_window_search};
+        use super::super::EndGameCaches;
+        use super::super::empties::Empties;
+        use super::super::nws::{NeverStop, null_window_search};
         use crate::eval::Eval;
         use crate::probcut::Selectivity;
         use crate::search::context::SearchContext;

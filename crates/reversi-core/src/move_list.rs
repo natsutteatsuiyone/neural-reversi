@@ -18,9 +18,7 @@ use crate::square::Square;
 
 pub use iterator::BestFirstMoveIterator;
 use move_array::MoveArray;
-#[cfg(test)]
-pub(crate) use ordering::evaluate_depth1_small;
-pub(crate) use ordering::fast_move_value;
+pub(crate) use ordering::{TT_MOVE_VALUE, fast_move_value};
 
 /// A single move.
 ///

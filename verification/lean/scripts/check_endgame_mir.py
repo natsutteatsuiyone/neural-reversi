@@ -34,19 +34,20 @@ import extract_tt_writer
 
 
 # Values that the Lean proofs case-split on. Tuning one of them needs proof changes, not only --write.
-PROOF_DEPTHS = {"DEPTH_TO_NWS": 12, "DEPTH_TO_SHALLOW_SEARCH": 6}
-# EndGameStrategy thresholds, as offsets from DEPTH_TO_NWS.
-PROOF_OFFSETS = {"MIN_PROBCUT_DEPTH": 1, "MIN_ETC_DEPTH": 2}
+PROOF_DEPTHS = {"DEPTH_TO_NWS": 12, "nws::DEPTH_TO_SHALLOW_SEARCH": 6}
+# Endgame thresholds, as offsets from DEPTH_TO_NWS.
+MIN_ETC_DEPTH = "search-endgame-pvs-MIN_ETC_DEPTH"
+PROOF_OFFSETS = {"search-endgame-probcut-MIN_PROBCUT_DEPTH": 1, MIN_ETC_DEPTH: 2}
 FAST_ORDER_FULL_DEPTH_EMPTIES = 13
 
 
-def check_proof_depths(dump, repo):
+def check_proof_depths(dump):
     for name, value in PROOF_DEPTHS.items():
         actual = extract_endgame_thresholds.constant(dump, name)
         if actual != value:
             raise SystemExit(f"{name} is {actual}, but the Lean endgame proofs assume {value}")
     for name, offset in PROOF_OFFSETS.items():
-        actual = extract_endgame_thresholds.plus_threshold(dump, repo, name)
+        actual = const_value(dump, name)
         if actual != PROOF_DEPTHS["DEPTH_TO_NWS"] + offset:
             raise SystemExit(f"{name} is {actual}, but the Lean endgame proofs assume DEPTH_TO_NWS + {offset}")
     maximum = const_value(dump, "search-endgame-MAX_NWS_EMPTIES")
@@ -61,8 +62,8 @@ def check_proof_depths(dump, repo):
             or ordinary(ctor[1]) != [f"_1 = [move _2; {storage}];",
                                      "_0 = SmallMoveList { moves: move _1, len: const 0_usize };", "return;"]):
         raise SystemExit("SmallMoveList::new must initialize an empty list with the proved array capacity")
-    pre_leaf = const_value(dump, "search-pvs-pre_leaf-MAX_PRE_LEAF_MOVES")
-    etc = extract_endgame_thresholds.plus_threshold(dump, repo, "MIN_ETC_DEPTH")
+    pre_leaf = const_value(dump, "search-endgame-pvs-pre_leaf-MAX_PRE_LEAF_MOVES")
+    etc = const_value(dump, MIN_ETC_DEPTH)
     if pre_leaf != 13 or pre_leaf + 1 != etc:
         raise SystemExit(f"pre-leaf storage covers 13 empties below ETC, compiled capacity {pre_leaf}, ETC {etc}")
     fast = [n for n, depth in enumerate(extract_endgame_order_mir.endgame_sort_depths(dump)) if n < depth]
@@ -106,7 +107,7 @@ def _worker_warmup():
 def _run_pre_task(task_id, dump, repo, probe_state):
     _apply_probe_state(probe_state)
     if task_id == "proof_depths":
-        check_proof_depths(dump, repo)
+        check_proof_depths(dump)
         return None
     if task_id == "outer_state":
         check_outer_state.check(dump)
@@ -147,7 +148,6 @@ _EXTRACTOR_ORDER = (
 
 def _run_extractor_task(name, dump, repo, probe_state):
     _apply_probe_state(probe_state)
-    pvs = dump / extract_root_wipeout.FILENAME
     dispatch = {
         "AspirationMir/NativeRootBirth/Program.lean": lambda: extract_root_birth.render(dump, repo),
         "PvsParallel/RootStorageMir/Program.lean": lambda: extract_root_rows.render(dump, repo),
@@ -160,7 +160,7 @@ def _run_extractor_task(name, dump, repo, probe_state):
         "PvsParallel/PvEntryMir/Program.lean": lambda: extract_pv_entry_mir.verify(dump, repo),
         "MoveList/OrderWeights.lean": lambda: extract_endgame_order_mir.render_weights(dump),
         "PvsParallel/SerialTable/MidgameShallow/Masks.lean": lambda: check_midgame_children_mir.render_masks(dump),
-        "PvsParallel/WipeoutExit.lean": lambda: extract_root_wipeout.render(pvs, repo),
+        "PvsParallel/WipeoutExit.lean": lambda: extract_root_wipeout.render(dump, repo),
         "PublicationMir/Program.lean": lambda: extract_publication_mir.render(dump, repo),
         "TranspositionTable/ReaderMir/Program.lean": lambda: extract_tt_reader_mir.render(dump, repo),
         "TranspositionTable/ReaderMir/ProbeProgram.lean": lambda: extract_tt_probe_mir.render(dump, repo),

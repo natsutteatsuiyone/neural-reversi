@@ -4,11 +4,18 @@ from itertools import product
 import re
 
 from mir_common import checked, normal_target, split_call
-from extract_nonpv_leaf_mir import final_evaluation, follow_pvs, impl_constant, parameters, pvs_body
+from extract_nonpv_leaf_mir import final_evaluation, follow_zero_depth, impl_constant, parameters, pvs_body
 from extract_root_wipeout import constants
 
 
-def positive(body, traits, cut, mobile, opponent, wipes, to_owner=None):
+# Both searches and the evaluation each returns at depth zero.
+ZERO_DEPTH = {
+    "search::midgame::pvs::search": ("evaluate", "ctx", "board"),
+    "search::endgame::pvs::search": ("Board::full_board_score", "board"),
+}
+
+
+def positive(body, search, traits, cut, mobile, opponent, wipes, to_owner=None):
     env = dict(_1="ctx", _2="board", _3="depth", _4="alpha", _5="beta", _6="thread", _7=cut)
     calls = []
     moves = ("new", "board")
@@ -84,7 +91,7 @@ def positive(body, traits, cut, mobile, opponent, wipes, to_owner=None):
                      "TranspositionTable::prefetch": "prefetch", "MoveList::new": "new", "MoveList::count": "count",
                      "Board::switch_players": "switch", "Board::has_legal_moves": "mobile",
                      "SearchContext::<'_>::update_pass": "beginPass", "SearchContext::<'_>::undo_pass": "endPass",
-                     "<Score as Neg>::neg": "neg", "search::<NT, SS>": "child", "MoveList::wipeout_move": "wipe",
+                     "<Score as Neg>::neg": "neg", f"{search}::<NT>": "child", "MoveList::wipeout_move": "wipe",
                      "Board::terminal_score": "terminal", "SearchContext::<'_>::update_pv": "updatePv"}
             checked(c[2] in names, f"unexpected PV call {c[2]}")
             call = (names[c[2]], *(operand(arg) for arg in c[3].split(", ")))
@@ -103,20 +110,21 @@ def positive(body, traits, cut, mobile, opponent, wipes, to_owner=None):
 
 
 def verify(dump, repo):
-    body = pvs_body(dump)
-    zero = parameters(repo, dump, True)
+    zero = parameters(repo, dump)
     final_evaluation(repo, dump)
     root = impl_constant(repo, dump, "node_type", "impl NodeType for PV {", "ROOT_NODE", "bool")
     checked(root == "false", "PV is marked root")
     traits = dict(constants(repo), **zero)
     traits["const <NT as search::node_type::NodeType>::ROOT_NODE"] = False
     checked(traits["const score::Score::MAX"] == 16384, "unexpected max score")
-    for cut in (False, True):
-        follow_pvs(body, zero, 0, cut, True)
-        for mobile, opponent, wipes in product((False, True), repeat=3):
-            actual = positive(body, traits, cut, mobile, opponent, wipes)
-            expected = ("wipeout" if wipes else "continue") if mobile else "pass" if opponent else "terminal"
-            checked(actual == expected, f"wrong PV branch {actual}")
+    for search, leaf in ZERO_DEPTH.items():
+        body = pvs_body(dump, search)
+        for cut in (False, True):
+            follow_zero_depth(body, zero, cut, leaf)
+            for mobile, opponent, wipes in product((False, True), repeat=3):
+                actual = positive(body, search, traits, cut, mobile, opponent, wipes)
+                expected = ("wipeout" if wipes else "continue") if mobile else "pass" if opponent else "terminal"
+                checked(actual == expected, f"wrong PV branch {actual} in {search}")
     return """module
 
 @[expose] public section

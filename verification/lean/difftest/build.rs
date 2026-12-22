@@ -39,14 +39,14 @@ fn main() {
     let window = slice_fn(&midgame, "fn aspiration_window(", None);
     write_out(&out, "midgame_window_source.rs", format!("{row}\n{window}"));
 
-    let pvs = read_core("src/search/pvs.rs");
+    let pvs_lmr = read_core("src/search/midgame/pvs/lmr.rs");
     let lmr = slice_fn(
-        &pvs,
+        &pvs_lmr,
         "pub const LMR_MIN_DEPTH:",
         Some("\nfn lmr_max_reduction("),
     );
     write_out(&out, "lmr_source.rs", lmr);
-    let pvs_abdada = read_core("src/search/pvs/abdada.rs");
+    let pvs_abdada = read_core("src/search/endgame/pvs/abdada.rs");
     let guess = slice_fn(&pvs_abdada, "fn unique_even_disc_score(", None);
     write_out(&out, "speculation_guess_source.rs", guess);
 
@@ -76,7 +76,7 @@ fn main() {
         "small_move_generation_source.rs",
         format!("{generation_and_iter}}}\n"),
     );
-    let pvs_pre_leaf = read_core("src/search/pvs/pre_leaf.rs");
+    let pvs_pre_leaf = read_core("src/search/endgame/pvs/pre_leaf.rs");
     let capacity = pvs_pre_leaf
         .lines()
         .find(|line| line.starts_with("const MAX_PRE_LEAF_MOVES:"))
@@ -114,7 +114,7 @@ fn main() {
         .split_once("mod iterator;\nmod move_array;\nmod ordering;\n")
         .unwrap();
     let (before, after) = move_list
-        .split_once("pub(crate) use ordering::fast_move_value;\n")
+        .split_once("pub(crate) use ordering::{TT_MOVE_VALUE, fast_move_value};\n")
         .unwrap();
     let (after, _) = after.split_once("\n#[cfg(test)]\nmod tests;").unwrap();
     let iterator = std::fs::canonicalize(format!("{CORE}/src/move_list/iterator.rs")).unwrap();

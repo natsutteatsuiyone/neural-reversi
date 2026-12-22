@@ -1,5 +1,6 @@
+"""Zero-depth PV return of the compiled PVS and the full-board score it uses."""
+
 import re
-from extract_endgame_thresholds import constant
 from mir_common import PASS, Block, parse_blocks as blocks, checked, glob_mir, normal_target, split_call
 
 
@@ -19,24 +20,17 @@ def impl_constant(repo, dump, module, source_decl, name, typ):
     return hits[0]
 
 
-def parameters(repo, dump, pv):
-    decl = "impl NodeType for PV {" if pv else "impl NodeType for NonPV {"
-    node = impl_constant(repo, dump, "node_type", decl, "PV_NODE", "bool")
-    end = "impl SearchStrategy for EndGameStrategy {"
-    strategy = impl_constant(repo, dump, "strategy", end, "IS_ENDGAME", "bool")
-    limit = impl_constant(repo, dump, "strategy", end, "DEPTH_TO_SHALLOW", "u32")
-    checked(node == ("true" if pv else "false") and strategy == "true", "unexpected specialization")
-    checked(limit == "search::endgame::DEPTH_TO_NWS", "unrecognized shallow threshold definition")
-    return {"const <NT as search::node_type::NodeType>::PV_NODE": pv,
-            "const <SS as search::strategy::SearchStrategy>::IS_ENDGAME": True,
-            "const <SS as search::strategy::SearchStrategy>::DEPTH_TO_SHALLOW": constant(dump, "DEPTH_TO_NWS")}
+def parameters(repo, dump):
+    node = impl_constant(repo, dump, "node_type", "impl NodeType for PV {", "PV_NODE", "bool")
+    checked(node == "true", "unexpected specialization")
+    return {"const <NT as search::node_type::NodeType>::PV_NODE": True}
 
 
-def pvs_body(dump):
-    path = dump / f"reversi_core.search-pvs-search.{PASS}.after.mir"
+def pvs_body(dump, search):
+    path = dump / f"reversi_core.{search.replace('::', '-')}.{PASS}.after.mir"
     text = path.read_text(encoding="utf-8")
-    checked(text.startswith(f"// MIR for `search::pvs::search` after {PASS}\n"), "wrong PVS MIR")
-    signature = ("fn search(_1: &mut SearchContext<'_>, _2: &Board, _3: u32, _4: Score, _5: Score, "
+    checked(text.startswith(f"// MIR for `{search}` after {PASS}\n"), "wrong PVS MIR")
+    signature = (f"fn {search}(_1: &mut SearchContext<'_>, _2: &Board, _3: u32, _4: Score, _5: Score, "
                  "_6: &mut SearchThread<'_>, _7: bool) -> Score {")
     checked(text.splitlines().count(signature) == 1, "unexpected PVS signature")
     units = set(re.findall(r"^\s+let (?:mut )?(_\d+): \(\);$", text, re.M))
@@ -59,8 +53,9 @@ def pvs_body(dump):
     return result
 
 
-def follow_pvs(body, params, n, cut, pv=False):
-    env = dict(_1="ctx", _2="board", _3=n, _4="alpha", _5="beta", _6="thread", _7=cut)
+def follow_zero_depth(body, params, cut, want):
+    """Check that a PV node at depth zero clears its PV and returns the call `want`."""
+    env = dict(_1="ctx", _2="board", _3=0, _4="alpha", _5="beta", _6="thread", _7=cut)
     calls = []
 
     def operand(expr):
@@ -74,17 +69,14 @@ def follow_pvs(body, params, n, cut, pv=False):
             key = m[1] or m[2]
             checked(key in env, f"undefined local {key}")
             return env[key]
-        if expr == "copy ((*_1).8: u32)":
-            calls.append(("count", "empties"))
-            return n
         if m := re.fullmatch(r"Not\((.+)\)", expr):
             arg = operand(m[1])
             checked(type(arg) is bool, "non-boolean Negation")
             return not arg
-        if m := re.fullmatch(r"(Le|Eq)\(([^,]+), (.+)\)", expr):
-            left, right = operand(m[2]), operand(m[3])
+        if m := re.fullmatch(r"Eq\(([^,]+), (.+)\)", expr):
+            left, right = operand(m[1]), operand(m[2])
             checked(type(left) is int and type(right) is int, "non-numeric depth comparison")
-            return left <= right if m[1] == "Le" else left == right
+            return left == right
         raise ValueError(f"unknown PVS operand: {expr}")
 
     pc, visited = 0, set()
@@ -98,11 +90,9 @@ def follow_pvs(body, params, n, cut, pv=False):
             env[m[1]] = operand(m[2])
         t = block.end
         if t == "return;":
-            want = ("evaluate", "ctx", "board") if pv else ("shallow_search", "ctx", "board", n, "alpha", "beta", "thread")
-            first = ("clear_pv", "ctx") if pv else ("count", "empties")
-            checked(calls == [first, want] and env.get("_0") == want,
-                    f"PVS({n}, {cut}) lost the shallow return or operands: {calls} -> {env.get('_0')}")
-            return env["_0"]
+            checked(calls == [("SearchContext::<'_>::clear_pv", "ctx"), want] and env.get("_0") == want,
+                    f"PVS(0, {cut}) lost the leaf return or operands: {calls} -> {env.get('_0')}")
+            return
         if m := re.fullmatch(r"goto -> bb(\d+);", t):
             pc = normal_target(body, m[1])
         elif m := re.fullmatch(r"switchInt\((.+)\) -> \[0: bb(\d+), otherwise: bb(\d+)\];", t):
@@ -110,10 +100,7 @@ def follow_pvs(body, params, n, cut, pv=False):
             checked(type(v) is bool, "non-boolean PVS branch")
             pc = normal_target(body, m[3] if v else m[2])
         elif m := split_call(t):
-            names = {"<SS as SearchStrategy>::shallow_search": "shallow_search",
-                     "SearchContext::<'_>::clear_pv": "clear_pv", "<SS as SearchStrategy>::evaluate": "evaluate"}
-            checked(m[2] in names, f"unexpected PVS call {m[2]} at bb{pc}")
-            call = (names[m[2]], *(operand(arg) for arg in m[3].split(", ")))
+            call = (m[2], *(operand(arg) for arg in m[3].split(", ")))
             calls.append(call)
             env[m[1]] = call
             pc = normal_target(body, m[4], m[5])
@@ -139,11 +126,7 @@ def forwarding_body(repo, dump, module, decl, method, args):
 
 
 def final_evaluation(repo, dump):
-    evaluate = forwarding_body(repo, dump, "search::strategy", "impl SearchStrategy for EndGameStrategy {",
-                               "evaluate", "(_1: &SearchContext<'_>, _2: &Board) -> Score {")
     final = forwarding_body(repo, dump, "board", "impl Board {", "full_board_score", "(_1: &Board) -> Score {")
-    checked(evaluate == {0: Block(["_3 = &(*_2);"], "_0 = Board::full_board_score(move _3) -> [return: bb1, unwind: bb2];", False),
-                         1: Block([], "return;", False), 2: Block([], "resume;", True)}, "unknown evaluate return")
     checked(final == {0: Block(["_3 = &(*_1);"], "_2 = Board::full_board_disc_diff(move _3) -> [return: bb1, unwind: bb3];", False),
                       1: Block([], "_0 = Score::from_disc_diff(move _2) -> [return: bb2, unwind: bb3];", False),
                       2: Block([], "return;", False), 3: Block([], "resume;", True)}, "unknown full_board_score return")

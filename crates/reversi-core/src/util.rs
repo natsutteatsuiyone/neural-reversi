@@ -19,18 +19,18 @@ pub fn mul_hi64(a: u64, b: u64) -> u64 {
 /// Win64's 4-register argument limit and callee-saved `XMM6..XMM15` spills.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 macro_rules! win_sysv64_fn {
-    ($(#[$meta:meta])* fn $($rest:tt)*) => {
+    ($(#[$meta:meta])* $vis:vis fn $($rest:tt)*) => {
         $(#[$meta])*
         #[allow(improper_ctypes_definitions)]
-        extern "sysv64" fn $($rest)*
+        $vis extern "sysv64" fn $($rest)*
     };
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
 macro_rules! win_sysv64_fn {
-    ($(#[$meta:meta])* fn $($rest:tt)*) => {
+    ($(#[$meta:meta])* $vis:vis fn $($rest:tt)*) => {
         $(#[$meta])*
-        fn $($rest)*
+        $vis fn $($rest)*
     };
 }
 

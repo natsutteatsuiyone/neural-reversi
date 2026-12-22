@@ -750,10 +750,10 @@ private def checkLmrCase (line : String) : Except String Unit := do
         (← parseNat "LMR natural number" ordinal), ← parseNat "LMR natural number" value)
     | ["reduce", depth, ordinal, total, flags, alpha, value, staticEval, result] =>
       let bits ← parseNat "LMR natural number" flags
-      unless bits < 32 do throw s!"invalid LMR flags: {line}"
+      unless bits < 16 do throw s!"invalid LMR flags: {line}"
       let node : LateMoveReduction.Node :=
         ⟨← parseNat "LMR natural number" depth, ← parseNat "LMR natural number" ordinal,
-          ← parseNat "LMR natural number" total, bits.testBit 4, bits.testBit 3, bits.testBit 0,
+          ← parseNat "LMR natural number" total, false, bits.testBit 3, bits.testBit 0,
           bits.testBit 1⟩
       let se : Option Int ← if staticEval == "-" then pure none
         else pure (some (← parseInt "LMR integer" staticEval))

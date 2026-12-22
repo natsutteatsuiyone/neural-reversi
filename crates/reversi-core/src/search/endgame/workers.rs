@@ -2,7 +2,7 @@
 //!
 //! Every thread of the pool searches the same root with the same window and
 //! shares results through the transposition table; the move loop in
-//! `search::pvs` spreads the threads over the tree with the in-flight table.
+//! [`pvs`] spreads the threads over the tree with the in-flight table.
 //! Each root search is one epoch: the first thread to complete it publishes
 //! its result and ends the epoch, which stops the others.
 
@@ -15,18 +15,17 @@ use crate::eval::{Eval, EvalMode};
 use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::Depth;
+use crate::search::SearchTask;
 use crate::search::context::SearchContext;
 use crate::search::counters::SearchCounters;
 use crate::search::node_type::Root;
 use crate::search::root_move::{RootMove, RootMoves};
-use crate::search::strategy::EndGameStrategy;
 use crate::search::threading::{
     HelperJob, RootEpoch, RootEpochState, SearchThread, Thread, ThreadPool,
 };
-use crate::search::{SearchTask, search};
 use crate::transposition_table::TranspositionTable;
 
-use super::{DEPTH_TO_NWS, MAX_NWS_EMPTIES};
+use super::{DEPTH_TO_NWS, MAX_NWS_EMPTIES, pvs};
 
 /// Fewest empties of a root the helpers join: the first depth above the
 /// null-window leaves.
@@ -202,8 +201,7 @@ fn search_root_with_leaf(
     if let Some(wl) = wide_leaf_depth {
         ctx.abdada.configure_depths(wl, defer.max(wl + 1));
     }
-    let score =
-        search::<Root, EndGameStrategy>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
+    let score = pvs::search::<Root>(ctx, board, ctx.n_empties, alpha, beta, thread, false);
     if wide_leaf_depth.is_some() {
         ctx.abdada.configure_depths(leaf, defer);
     }

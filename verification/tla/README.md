@@ -8,12 +8,12 @@ These models check hand-written protocol specifications under small bounds rathe
 
 | Suite | Model | Covered code (engine paths relative to `crates/reversi-core/src`) | Focus |
 | --- | --- | --- | --- |
-| [`abdada-root`](abdada-root/AbdadaRoot.tla) | `AbdadaRoot.tla` | `search/endgame/abdada.rs`, `search/threading/{root_epoch.rs,thread.rs}` | Root job publication, winner readback, cancellation and counter snapshots |
-| [`abdada-root-moves`](abdada-root-moves/AbdadaRootMoves.tla) | `AbdadaRootMoves.tla` | `search/endgame/abdada.rs`, `search/root_move.rs` | Multi-PV helper mask partition, winner selection and transfer by square |
+| [`abdada-root`](abdada-root/AbdadaRoot.tla) | `AbdadaRoot.tla` | `search/endgame/workers.rs`, `search/threading/{root_epoch.rs,thread.rs}` | Root job publication, winner readback, cancellation and counter snapshots |
+| [`abdada-root-moves`](abdada-root-moves/AbdadaRootMoves.tla) | `AbdadaRootMoves.tla` | `search/endgame/workers.rs`, `search/root_move.rs` | Multi-PV helper mask partition, winner selection and transfer by square |
 | [`abdada-claims`](abdada-claims/AbdadaClaims.tla) | `AbdadaClaims.tla` | `search/threading/in_flight.rs` | Separate bucket loads, failed CAS, untracked fallback and counted guard release |
-| [`abdada-moves`](abdada-moves/AbdadaMoves.tla) | `AbdadaMoves.tla` | `search/pvs/abdada.rs` | Deferred eldest and siblings, PV re-search, move coverage and fail-soft bounds |
-| [`abdada-pre-leaf`](abdada-pre-leaf/AbdadaPreLeaf.tla) | `AbdadaPreLeaf.tla` | `search/pvs/pre_leaf.rs` | Pre-leaf TT move, two-move shortcut, in-place selection and indexed deferred replay |
-| [`abdada-prefill`](abdada-prefill/AbdadaPrefill.tla) | `AbdadaPrefill.tla` | `search/pvs/{abdada.rs,ancestors.rs}` | Speculative sibling unwind, publication of TT bounds and replay at the current alpha |
+| [`abdada-moves`](abdada-moves/AbdadaMoves.tla) | `AbdadaMoves.tla` | `search/endgame/pvs/abdada.rs` | Deferred eldest and siblings, PV re-search, move coverage and fail-soft bounds |
+| [`abdada-pre-leaf`](abdada-pre-leaf/AbdadaPreLeaf.tla) | `AbdadaPreLeaf.tla` | `search/endgame/pvs/pre_leaf.rs` | Pre-leaf TT move, two-move shortcut, in-place selection and indexed deferred replay |
+| [`abdada-prefill`](abdada-prefill/AbdadaPrefill.tla) | `AbdadaPrefill.tla` | `search/endgame/pvs/{abdada.rs,ancestors.rs}` | Speculative sibling unwind, publication of TT bounds and replay at the current alpha |
 | [`engine-games`](engine-games/README.md) | `EngineGames.tla` | `engine.rs`, `engine/{games,turn}.rs`, `search.rs` | Same-game queries in `begin` and progress callbacks, cross-game queries during reset, exclusive turns, and table stability through a concurrent resize |
 | [`ggs-admission`](ggs-admission/README.md) | `GgsAdmission.tla` | `crates/cli/src/ggs/session.rs` | Offer reservations, capacity at admission, reconnect recovery, and child end notifications during resync |
 | [`ggs-play`](ggs-play/README.md) | `GgsPlay.tla` | `crates/cli/src/ggs/session.rs` | Turn ownership, search retirement, duplicate snapshots, and delayed completions after game ID reuse |

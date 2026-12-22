@@ -3,7 +3,7 @@ import re
 from cache_owner_mir import Body
 from mir_common import CALL, checked
 
-END = "search-endgame-"
+END = "search-endgame-nws-"
 
 
 def targets(fn):

@@ -1,30 +1,28 @@
 //! Game tree search.
 //!
 //! `Search` keeps per-game state across searches and dispatches each root
-//! to the midgame or endgame driver. Both use the alpha-beta core in `pvs`.
+//! to the midgame or endgame driver. Each driver has its own alpha-beta search
+//! in its `pvs` module.
 
 mod aspiration;
 pub(crate) mod context;
 mod correction_history;
 pub mod counters;
 mod endgame;
-pub(crate) mod midgame;
+mod midgame;
 pub(crate) mod node_type;
 pub mod options;
 pub mod progress;
-mod pvs;
 pub mod result;
 mod root_move;
 pub(crate) mod side_to_move;
 mod stack;
 mod stop;
-pub(crate) mod strategy;
 pub(crate) mod threading;
 pub mod time_control;
 
 pub use options::{SearchConstraint, SearchRunOptions};
 pub use progress::{SearchProgress, SearchProgressCallback};
-pub(crate) use pvs::{LMR_MIN_DEPTH, search};
 pub use stop::StopToken;
 
 use std::sync::{Arc, Mutex};
@@ -44,8 +42,7 @@ use crate::transposition_table::{Bound, TranspositionTable};
 pub type Depth = u32;
 
 /// Minimum number of empties at which endgame ProbCut can run.
-pub const ENDGAME_MIN_PROBCUT_DEPTH: Depth =
-    <strategy::EndGameStrategy as strategy::SearchStrategy>::MIN_PROBCUT_DEPTH;
+pub const ENDGAME_MIN_PROBCUT_DEPTH: Depth = endgame::probcut::MIN_PROBCUT_DEPTH;
 
 /// Lowest endgame selectivity that lets later searches skip the midgame
 /// even without a matching TT entry. Infinite searches, including pondering,

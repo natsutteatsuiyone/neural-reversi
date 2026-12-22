@@ -10,7 +10,7 @@ use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::correction_history::{CorrectionHistories, CorrectionHistory};
 use crate::search::counters::{SearchCounters, SearchStats};
-use crate::search::pvs::AbdadaState;
+use crate::search::endgame::pvs::AbdadaState;
 use crate::search::root_move::RootMoves;
 use crate::search::side_to_move::SideToMove;
 use crate::search::stack::SearchStack;
@@ -244,6 +244,15 @@ impl<'a> SearchContext<'a> {
     #[inline(always)]
     pub(in crate::search) fn mark_selective_event(&mut self) {
         self.selective_events = self.selective_events.wrapping_add(1);
+    }
+
+    /// Records a selective event if a reused endgame result with `selectivity`
+    /// is not exact.
+    #[inline(always)]
+    pub(in crate::search) fn mark_if_selective(&mut self, selectivity: Selectivity) {
+        if selectivity != Selectivity::None {
+            self.mark_selective_event();
+        }
     }
 
     /// Returns a snapshot of the search counters.

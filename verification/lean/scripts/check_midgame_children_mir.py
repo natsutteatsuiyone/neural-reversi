@@ -1,7 +1,7 @@
 import re
 from mir_common import blocks, checked, ordinary
 from extract_pvs_context_mir import Graph
-ONE = "search-midgame-evaluate_depth1"
+ONE = "search-midgame-shallow-evaluate_depth1"
 NEG = "<Score as Neg>::neg"
 CTX, BOARD, DEPTH, ALPHA, BETA, THREAD, CUT = (f"arg{i}" for i in range(1, 8))
 
@@ -46,7 +46,7 @@ def fields(g, argv, *idx):
 
 
 def inspect_masks(dump):
-    stem = "search-midgame-DEPTH1_MOVE_ORDER_MASKS"
+    stem = "search-midgame-shallow-DEPTH1_MOVE_ORDER_MASKS"
     cfg = normal_blocks((dump / f"reversi_core.{stem}.built.after.mir").read_text(encoding="utf-8"), {})
     checked(set(cfg) == set(range(11)), "depth-one mask initialization")
     values = {}
@@ -59,7 +59,7 @@ def inspect_masks(dump):
     returned = [values[reg] for reg in re.findall(r"_\d+", array[1])]
     g = Graph(dump, ONE, 4)
     mask = ("unSome", ("<std::slice::Iter<'_, Bitboard> as Iterator>::next", ("<&[Bitboard; 10] as IntoIterator>::into_iter",
-            "const search::midgame::DEPTH1_MOVE_ORDER_MASKS")))
+            "const search::midgame::shallow::DEPTH1_MOVE_ORDER_MASKS")))
     mask_moves = ("<LegalMoves as BitAnd<Bitboard>>::bitand", ("Board::legal_moves", BOARD), mask)
     square = ("unSome", ("<BitboardIterator as Iterator>::next", ("<BitboardIterator as IntoIterator>::into_iter",
               ("LegalMoves::iter", mask_moves))))
@@ -89,7 +89,8 @@ public import NeuralReversi.Bitboard.Model
 
 @[expose] public section
 
-/-! Depth-one visit tiers extracted from the rustc MIR of `search::midgame::DEPTH1_MOVE_ORDER_MASKS` by
+/-! Depth-one visit tiers extracted from the rustc MIR of
+`search::midgame::shallow::DEPTH1_MOVE_ORDER_MASKS` by
 `verification/lean/scripts/check_midgame_children_mir.py`. Regenerate with `check_endgame_mir.py --write`
 instead of editing. -/
 

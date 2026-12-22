@@ -4,16 +4,6 @@ use crate::score::Score;
 use crate::search::Depth;
 use std::io::{self, Write};
 
-trait SearchStrategy {
-    const IS_ENDGAME: bool;
-}
-
-struct Phase<const ENDGAME: bool>;
-
-impl<const ENDGAME: bool> SearchStrategy for Phase<ENDGAME> {
-    const IS_ENDGAME: bool = ENDGAME;
-}
-
 include!(concat!(env!("OUT_DIR"), "/lmr_source.rs"));
 
 pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
@@ -28,7 +18,7 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
     for depth in [3, 4, 5, 9, 16, 26, 60, 61, u32::MAX] {
         for ordinal in [1, 2, 3, 4, 9, 35, 61] {
             for total in [2, 3, 4, 62] {
-                for flags in 0..32 {
+                for flags in 0..16 {
                     let selectivity = if flags & 1 != 0 {
                         Selectivity::Level1
                     } else {
@@ -47,11 +37,10 @@ pub fn write_cases(out: &mut impl Write) -> io::Result<()> {
                         (-32_767, 1 << 30),
                     ] {
                         let score = Score::ZERO + alpha;
-                        let reduction = match flags >> 3 {
-                            0 => compute_lmr_reduction::<NonPV, Phase<false>>,
-                            1 => compute_lmr_reduction::<PV, Phase<false>>,
-                            2 => compute_lmr_reduction::<NonPV, Phase<true>>,
-                            _ => compute_lmr_reduction::<PV, Phase<true>>,
+                        let reduction = if flags & 8 != 0 {
+                            compute_lmr_reduction::<PV>
+                        } else {
+                            compute_lmr_reduction::<NonPV>
                         };
                         let eval_cases: &[Option<i32>] = if depth == 4 {
                             &[None, Some(alpha), Some(alpha + 512), Some(alpha + 513)]

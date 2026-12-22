@@ -7,7 +7,6 @@ use crate::score::{DiscScore, Score};
 use crate::search::Depth;
 
 struct Board;
-struct EndGameStrategy;
 
 struct SearchThread<'a> {
     aborted: AtomicBool,
@@ -28,7 +27,7 @@ struct SearchContext {
     trials: Vec<(Score, Score, Score, bool)>,
 }
 
-fn search<NT: NodeType, Strategy>(
+fn search<NT: NodeType>(
     ctx: &mut SearchContext,
     _: &Board,
     depth: Depth,
@@ -38,10 +37,6 @@ fn search<NT: NodeType, Strategy>(
     cut_node: bool,
 ) -> Score {
     assert!(NT::ROOT_NODE && !cut_node);
-    assert_eq!(
-        std::any::type_name::<Strategy>(),
-        std::any::type_name::<EndGameStrategy>()
-    );
     assert_eq!(depth, ctx.n_empties);
     assert!(alpha < beta);
     assert!(ctx.trials.len() < 11);
@@ -68,7 +63,7 @@ impl Workers<'_> {
         thread: &mut SearchThread<'_>,
     ) -> Score {
         let n_empties = ctx.n_empties;
-        search::<Root, EndGameStrategy>(ctx, board, n_empties, alpha, beta, thread, false)
+        search::<Root>(ctx, board, n_empties, alpha, beta, thread, false)
     }
 }
 

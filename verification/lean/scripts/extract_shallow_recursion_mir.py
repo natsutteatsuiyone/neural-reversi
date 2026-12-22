@@ -7,9 +7,9 @@ from extract_cache_owner import END, routing
 
 
 def body(dump, name, sig):
-    text=(dump/f"reversi_core.search-endgame-{name}.{PASS}.after.mir").read_text(encoding="utf-8")
+    text=(dump/f"reversi_core.search-endgame-nws-{name}.{PASS}.after.mir").read_text(encoding="utf-8")
     lines=text.splitlines()
-    checked(lines[0]==f"// MIR for `search::endgame::{name}` after {PASS}" and (f"fn {name}{sig}" in lines or f'extern "sysv64" fn {name}{sig}' in lines),
+    checked(lines[0]==f"// MIR for `search::endgame::nws::{name}` after {PASS}" and (f"fn {name}{sig}" in lines or f'extern "sysv64" fn {name}{sig}' in lines),
             f"unexpected recursive leaf {name}")
     raw=blocks(text)
     cfg={}
@@ -71,7 +71,7 @@ class Walker:
             return val(e[m[1]])
         if m:=re.fullmatch(r"const (\d+)_(?:i32|u32|usize|u64)(?: as u32 \(IntToInt\))?",s): return int(m[1])
         Known={"const true":True,"const ()":UNIT,"const score::DISC_SCORE_INF":INF,"const EMPTIES":EMPTIES,
-                   "const search::endgame::shallow_search::<EMPTIES>::{constant#0}":UNIT,
+                   "const search::endgame::nws::shallow_search::<EMPTIES>::{constant#0}":UNIT,
                    "&mut ((*_1).10: search::counters::SearchStats)":STATS,"Option::<DiscScore>::None":"none"}
         if s in Known:return Known[s]
         if m:=re.fullmatch(r"Option::<DiscScore>::Some\((.+)\)",s):return ("some",self.read(m[1]))

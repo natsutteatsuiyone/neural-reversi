@@ -65,7 +65,7 @@ mod search {
     pub type Depth = u32;
 
     #[allow(dead_code)]
-    #[path = "pvs/ancestors.rs"]
+    #[path = "endgame/pvs/ancestors.rs"]
     mod ancestors;
 
     use std::io::{self, Write};

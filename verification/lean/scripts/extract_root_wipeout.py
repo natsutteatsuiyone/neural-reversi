@@ -9,7 +9,7 @@ import threading
 from mir_common import checked, run_extractor_cli
 
 
-FILENAME = "reversi_core.search-pvs-search.SimplifyCfg-initial.after.mir"
+SEARCHES = ("search::midgame::pvs::search", "search::endgame::pvs::search")
 _CONSTANTS_LOCK = threading.Lock()
 _CONSTANTS_CACHE = {}
 
@@ -48,9 +48,10 @@ fn main() {{ println!("{{}} {{}} {{}} {{}} {{}}", Root::ROOT_NODE, Root::PV_NODE
     return values.copy()
 
 
-def extract(mir, values):
+def extract(dump, search, values):
+    mir = dump / f"reversi_core.{search.replace('::', '-')}.SimplifyCfg-initial.after.mir"
     source = mir.read_text(encoding="utf-8")
-    checked(source.startswith("// MIR for `search::pvs::search` after SimplifyCfg-initial\n"), "wrong function")
+    checked(source.startswith(f"// MIR for `{search}` after SimplifyCfg-initial\n"), "wrong function")
     bodies = {int(m[1]): [line.strip() for line in m[2].splitlines()] for m in
               re.finditer(r"^    bb(\d+): \{\n((?:        [^\n]+\n)+)    \}", source, re.M)}
     checked(len(bodies) == len(re.findall(r"^    bb\d+: \{\s*$", source, re.M)), "malformed block")
@@ -165,8 +166,10 @@ def extract(mir, values):
     raise ValueError(f"cycle at bb{pc}")
 
 
-def render(mir, repo):
-    writes, result = extract(mir, constants(repo))
+def render(dump, repo):
+    exits = [extract(dump, search, constants(repo)) for search in SEARCHES]
+    checked(exits[0] == exits[1], f"midgame and endgame wipeout exits differ: {exits}")
+    writes, result = exits[0]
     payload = ", ".join(f"(square, {score}, {str(pv).lower()})" for score, pv in writes)
     return f"""module
 public import NeuralReversi.Bitboard.SquareModel
@@ -185,7 +188,7 @@ end NeuralReversi.PvsParallel
 def main():
     run_extractor_cli(
         __doc__,
-        lambda dump, repo: render(dump / FILENAME, repo),
+        render,
         filters="pvs::search",
         check_message=lambda p: f"MIR program differs from {p}",
     )

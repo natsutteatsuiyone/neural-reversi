@@ -127,7 +127,7 @@ theorem epochEncoding (word : BitVec 64) :
     decide
 
 /-- The only even disc score strictly inside a narrow PV aspiration window,
-    in units of 1/256 of a disc (pvs/abdada.rs::unique_even_disc_score). -/
+    in units of 1/256 of a disc (endgame/pvs/abdada.rs::unique_even_disc_score). -/
 def speculationGuess (alpha beta : Int) : Option Int :=
   let guess := (beta - 1) / 512 * 512
   if beta - alpha ≤ 512 ∧ alpha < guess then some guess else none

@@ -473,7 +473,6 @@ mod tests {
         use crate::search::context::SearchContext;
         use crate::search::node_type::NonPV;
         use crate::search::root_move::RootMoves;
-        use crate::search::strategy::EndGameStrategy;
         use crate::search::threading::SearchThread;
         use crate::square::Square;
         use crate::transposition_table::Bound;
@@ -487,7 +486,7 @@ mod tests {
         ) -> (Score, u64) {
             let roots = RootMoves::new(board);
             let mut ctx = SearchContext::new(board, Selectivity::None, roots, tt, eval);
-            let score = crate::search::search::<NonPV, EndGameStrategy>(
+            let score = crate::search::endgame::pvs::search::<NonPV>(
                 &mut ctx,
                 board,
                 board.empty_count(),

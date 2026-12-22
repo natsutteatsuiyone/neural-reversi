@@ -31,7 +31,7 @@ use crate::square::Square;
 
 /// Sorts the last four empty squares so that odd-parity quadrants are searched first.
 ///
-/// `odd_quadrants` must be [`odd_quadrants`](super::odd_quadrants) of the four
+/// `odd_quadrants` must be [`odd_quadrants`](super::empties::odd_quadrants) of the four
 /// squares in `empties`.
 #[inline(always)]
 pub(in crate::search) fn sort_last4(
@@ -884,7 +884,7 @@ mod tests {
         for (empties, expected) in cases {
             let empty_bits = empties.iter().fold(0u64, |bits, sq| bits | 1 << sq.index());
             let board = Board::from_bitboards(!empty_bits, 0u64);
-            let odd_quadrants = super::super::odd_quadrants(board.empty_squares());
+            let odd_quadrants = super::super::empties::odd_quadrants(board.empty_squares());
             assert_eq!(
                 sort_last4(Empties::new(&board), odd_quadrants),
                 expected,

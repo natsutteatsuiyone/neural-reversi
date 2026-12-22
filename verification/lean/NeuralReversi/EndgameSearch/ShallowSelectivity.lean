@@ -5,7 +5,7 @@ module
 /-! Selectivity of endgame TT entries at and below the null-window leaf depth.
 
 Models every non-test write of an endgame TT entry in reversi-core and the
-`mark_selective_event` calls that make `pvs::search` keep `ctx.selectivity`
+`mark_selective_event` calls that make `endgame::pvs::search` keep `ctx.selectivity`
 instead of `Selectivity::None`. An endgame entry is stored at
 `depth == empties` of its board, so a read in the subtree of a node at
 `depth` sees entries of depth at most `depth`. The history keeps every entry
@@ -17,9 +17,9 @@ namespace NeuralReversi.EndgameSearch.ShallowSelectivity
 def exact : Nat := 5
 /-- `endgame::DEPTH_TO_NWS`. -/
 def depthToNws : Nat := 12
-/-- `EndGameStrategy::MIN_PROBCUT_DEPTH`. -/
+/-- `endgame::probcut::MIN_PROBCUT_DEPTH`. -/
 def minProbcutDepth : Nat := depthToNws + 1
-/-- `EndGameStrategy::MIN_ETC_DEPTH`. -/
+/-- `endgame::pvs::MIN_ETC_DEPTH`. -/
 def minEtcDepth : Nat := depthToNws + 2
 /-- `ancestors::ANCESTOR_MIN_DEPTH`. -/
 def ancestorMinDepth : Nat := 16
@@ -37,11 +37,11 @@ abbrev History := List Entry
 /-- `Selectivity::is_enabled`. -/
 def enabled (sel : Nat) : Bool := sel != exact
 
-/-- `EndGameStrategy::result_selectivity`. -/
+/-- `endgame::probcut::result_selectivity`. -/
 def resultSel (pv : Bool) (depth sel : Nat) : Nat :=
   if !pv && decide (depth < minProbcutDepth) then exact else sel
 
-/-- Selectivity stored at the end of endgame `pvs::search`. -/
+/-- Selectivity stored at the end of `endgame::pvs::search`. -/
 def nodeStoreSel (pv : Bool) (depth sel : Nat) (events lowerExactCutoff : Bool) : Nat :=
   if enabled sel then
     if !events then exact
@@ -63,7 +63,7 @@ inductive Mark (h : History) (sel depth : Nat) : Prop
   `is_endgame` and `selectivity >= ctx.selectivity`. -/
   | ttHit (e : Entry) (mem : e ∈ h) (endgame : e.endgame = true) (inTree : e.depth ≤ depth)
       (eligible : sel ≤ e.sel) (selective : e.sel ≠ exact)
-  /-- A ProbCut cut (`pvs::search` or `search_pre_leaf`). -/
+  /-- A ProbCut cut (`endgame::pvs::search` or `search_pre_leaf`). -/
   | probcut (k : Nat) (inTree : k ≤ depth) (deep : minProbcutDepth ≤ k) (on : enabled sel = true)
   /-- An endgame enhanced transposition cutoff or its hints. -/
   | etc (k : Nat) (inTree : k ≤ depth) (deep : minEtcDepth ≤ k)
@@ -74,12 +74,12 @@ inductive Mark (h : History) (sel depth : Nat) : Prop
 inductive Write (h : History) : Entry → Prop
   /-- Midgame stores (`is_endgame == false`). -/
   | midgame (depth sel : Nat) (bounded : sel ≤ exact) : Write h ⟨depth, sel, false⟩
-  /-- The final store of endgame `pvs::search` (`pvs.rs`), PV, NonPV and root.
+  /-- The final store of `endgame::pvs::search`, PV, NonPV and root.
   `events` is `ctx.selective_events != events_before`. -/
   | node (pv : Bool) (depth sel : Nat) (events lowerExactCutoff : Bool) (bounded : sel ≤ exact)
       (marked : events = true → Mark h sel depth) :
       Write h ⟨depth, nodeStoreSel pv depth sel events lowerExactCutoff, true⟩
-  /-- ProbCut stores in `pvs::search` and `search_pre_leaf`. -/
+  /-- ProbCut stores in `endgame::pvs::search` and `search_pre_leaf`. -/
   | probcut (depth sel : Nat) (deep : minProbcutDepth ≤ depth) (bounded : sel ≤ exact) :
       Write h ⟨depth, sel, true⟩
   /-- Endgame ETC stores: a child's or the minimum child selectivity. -/

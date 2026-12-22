@@ -3,7 +3,7 @@
 //! Fuses child board/hash generation, TT prefetching, endgame-cache ETC,
 //! optional selective ProbCut, and leaf dispatch so each child board and hash
 //! is computed once instead of multiple times, while keeping the stack buffers
-//! out of `pvs::search`'s recursive frame.
+//! out of `search`'s recursive frame.
 
 use std::mem::MaybeUninit;
 
@@ -14,14 +14,15 @@ use crate::probcut::Selectivity;
 use crate::score::Score;
 use crate::search::context::SearchContext;
 use crate::search::endgame;
+use crate::search::endgame::nws::evaluate_shallow_leaf;
+use crate::search::endgame::probcut::{MIN_PROBCUT_DEPTH, try_probcut};
 use crate::search::node_type::NonPV;
-use crate::search::strategy::{EndGameStrategy, SearchStrategy};
 use crate::search::threading::{Claim, FreshClaim, SearchThread};
 use crate::square::Square;
 use crate::transposition_table::{Bound, TTEntryData, TTSlot, TranspositionTable};
 
 use super::abdada::{
-    DeferredMoves, EldestClaim, SELECTIVE_CUT_DEFER_MAX_DEPTH, claim_or_wait_single_leaf,
+    ChildClaim, DeferredMoves, SELECTIVE_CUT_DEFER_MAX_DEPTH, claim_or_wait_single_leaf,
     parent_tt_cutoff, wait_and_claim_eldest, wait_for_deferred_move,
 };
 use super::ancestors::ANCESTOR_MIN_DEPTH;
@@ -77,10 +78,9 @@ fn eval_pre_leaf_child(
     thread: &mut SearchThread<'_>,
 ) -> Result<Score, EarlyExit> {
     ctx.update_without_features();
-    let score =
-        -endgame::evaluate_shallow_leaf(ctx, next, hash, -(alpha + 1), precomputed_moves, thread);
+    let score = -evaluate_shallow_leaf(ctx, next, hash, -(alpha + 1), precomputed_moves, thread);
     ctx.undo();
-    check_child_exit::<EndGameStrategy>(ctx, thread)?;
+    check_child_exit(ctx, thread)?;
     Ok(score)
 }
 
@@ -88,13 +88,13 @@ fn eval_pre_leaf_child(
 fn resolve_pre_leaf_claim(
     ctx: &mut SearchContext,
     child: &ChildPosition,
-    claim: EldestClaim<'_>,
+    claim: ChildClaim<'_>,
     alpha: Score,
     thread: &mut SearchThread<'_>,
 ) -> Result<Score, EarlyExit> {
     match claim {
-        EldestClaim::Cutoff(score) => Ok(score),
-        EldestClaim::Claimed { claim: _claim, .. } => {
+        ChildClaim::Cutoff(score) => Ok(score),
+        ChildClaim::Claimed { claim: _claim, .. } => {
             eval_pre_leaf_child(ctx, &child.next, child.hash, None, alpha, thread)
         }
     }
@@ -201,9 +201,9 @@ pub(super) fn search_pre_leaf(
         }
     };
 
-    if ctx.selectivity.is_enabled() && frame.depth >= EndGameStrategy::MIN_PROBCUT_DEPTH {
+    if ctx.selectivity.is_enabled() && frame.depth >= MIN_PROBCUT_DEPTH {
         ctx.stats.increment_probcut_attempt();
-        if let Some(score) = endgame::try_probcut(
+        if let Some(score) = try_probcut(
             ctx,
             frame.board,
             frame.depth,
@@ -286,7 +286,7 @@ fn search_pre_leaf_children(
                 thread.as_thread(),
             )?
         } else {
-            EldestClaim::Claimed {
+            ChildClaim::Claimed {
                 claim: Claim::untracked(),
                 contended: false,
             }
@@ -317,7 +317,7 @@ fn search_pre_leaf_children(
                 thread.as_thread(),
             )?
         } else {
-            EldestClaim::Claimed {
+            ChildClaim::Claimed {
                 claim: Claim::untracked(),
                 contended: false,
             }
@@ -423,7 +423,7 @@ fn search_pre_leaf_scored(
                 alpha,
                 thread.as_thread(),
             )? {
-                EldestClaim::Cutoff(score) => {
+                ChildClaim::Cutoff(score) => {
                     if best
                         .record::<NonPV>(ctx, mv.sq, score, frame.beta, false)
                         .is_break()
@@ -432,7 +432,7 @@ fn search_pre_leaf_scored(
                     }
                     continue;
                 }
-                EldestClaim::Claimed { claim, .. } => claim,
+                ChildClaim::Claimed { claim, .. } => claim,
             }
         };
 
@@ -458,9 +458,7 @@ fn search_pre_leaf_scored(
             let score = if let Some(tt_data) = ctx.tt.lookup(&mv.next, entry.hash)
                 && tt_data.can_cut(-best.alpha, child_depth, ctx.selectivity, true)
             {
-                if tt_data.selectivity() != Selectivity::None {
-                    ctx.mark_selective_event();
-                }
+                ctx.mark_if_selective(tt_data.selectivity());
                 ctx.increment_nodes();
                 ctx.stats.increment_tt_hit();
                 -tt_data.score()
@@ -575,7 +573,7 @@ mod tests {
                 let mut children: [MaybeUninit<ChildPosition>; MAX_PRE_LEAF_MOVES] =
                     [const { MaybeUninit::uninit() }; MAX_PRE_LEAF_MOVES];
                 let cutoff = pool.main().with_caches(|thread| {
-                    super::super::search::<NonPV, EndGameStrategy>(
+                    super::super::search::<NonPV>(
                         &mut ctx, &board, depth, alpha, beta, thread, false,
                     );
                     prepare_pre_leaf_children(

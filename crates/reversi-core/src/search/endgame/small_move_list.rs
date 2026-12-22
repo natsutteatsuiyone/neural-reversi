@@ -1,4 +1,4 @@
-//! Move list for [`null_window_search`](super::null_window_search).
+//! Move list for [`null_window_search`](super::nws::null_window_search).
 
 use std::iter;
 use std::mem::MaybeUninit;

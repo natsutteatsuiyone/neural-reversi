@@ -38,7 +38,7 @@ MUTATIONS = {
 
 def check(dump, repo, *, baseline=None):
     cases = [
-        (f"reversi_core.search-endgame-{method}.{PASS}.after.mir", old, new, method)
+        (f"reversi_core.search-endgame-nws-{method}.{PASS}.after.mir", old, new, method)
         for method, checks in MUTATIONS.items()
         for old, new in checks
     ]
