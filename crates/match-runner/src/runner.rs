@@ -359,8 +359,8 @@ fn sync_automatic_pass(
     if let Some(entry) = game_state.move_history().last()
         && entry.action == HistoryAction::AutomaticPass
     {
-        black_engine.play(entry.side_to_move, "pass")?;
-        white_engine.play(entry.side_to_move, "pass")?;
+        black_engine.play_automatic_pass(entry.side_to_move)?;
+        white_engine.play_automatic_pass(entry.side_to_move)?;
     }
     Ok(())
 }

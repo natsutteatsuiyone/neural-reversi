@@ -186,6 +186,7 @@ pub struct GtpEngine {
     reader_thread: Option<JoinHandle<()>>,
     move_timeout: Option<Duration>,
     unsupported_time_commands: Vec<&'static str>,
+    skips_automatic_pass: bool,
     executable: String,
     /// Engine name
     name: String,
@@ -248,6 +249,7 @@ impl GtpEngine {
             reader_thread: Some(reader_thread),
             move_timeout,
             unsupported_time_commands: Vec::new(),
+            skips_automatic_pass: false,
             executable: executable.to_string(),
             name: String::new(),
             version: String::new(),
@@ -445,6 +447,47 @@ impl GtpEngine {
         let response = self.send_command(&format!("{GTP_CMD_PLAY} {color} {mv}"))?;
         Self::parse_success_response(&response)?;
         Ok(())
+    }
+
+    /// Synchronizes an automatic pass caused by the previous move.
+    ///
+    /// Explicit-pass engines (and builds that confirm automatic passes) accept
+    /// `play <color> pass`. Legacy auto-pass builds that already switched the
+    /// turn inside the previous move reject the pass with a known error; once
+    /// detected, subsequent automatic passes are skipped for that engine.
+    pub(crate) fn play_automatic_pass(&mut self, color: PlayerColor) -> Result<()> {
+        if self.skips_automatic_pass {
+            return Ok(());
+        }
+        let response = self.send_command(&format!("{GTP_CMD_PLAY} {color} pass"))?;
+        if Self::parse_success_response(&response).is_ok() {
+            return Ok(());
+        }
+        if Self::reports_automatic_pass(&response, color) {
+            self.skips_automatic_pass = true;
+            return Ok(());
+        }
+        Err(MatchRunnerError::Engine(format!(
+            "Expected success response, got: {response}"
+        )))
+    }
+
+    fn reports_automatic_pass(response: &str, color: PlayerColor) -> bool {
+        let Some(message) = response.strip_prefix(GTP_FAILURE_PREFIX) else {
+            return false;
+        };
+        let message = message.trim().to_ascii_lowercase();
+        if message == "pass not allowed when legal moves exist" {
+            return true;
+        }
+        let (expected_short, expected_long) = match color.opposite() {
+            PlayerColor::Black => ("b", "black"),
+            PlayerColor::White => ("w", "white"),
+        };
+        matches!(
+            message.strip_prefix("wrong color, expected "),
+            Some(expected) if expected == expected_short || expected == expected_long
+        )
     }
 
     /// Sends a `genmove` GTP command and returns the chosen move for `color`.
@@ -707,6 +750,34 @@ mod tests {
     fn test_parse_success_response_rejects_error() {
         let result = GtpEngine::parse_success_response("? unknown command\n");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn reports_automatic_pass_matches_legacy_auto_pass_errors_only() {
+        assert!(GtpEngine::reports_automatic_pass(
+            "? pass not allowed when legal moves exist\n",
+            PlayerColor::Black
+        ));
+        assert!(GtpEngine::reports_automatic_pass(
+            "? wrong color, expected w\n",
+            PlayerColor::Black
+        ));
+        assert!(GtpEngine::reports_automatic_pass(
+            "? wrong color, expected black\n",
+            PlayerColor::White
+        ));
+        assert!(!GtpEngine::reports_automatic_pass(
+            "? wrong color, expected b\n",
+            PlayerColor::Black
+        ));
+        assert!(!GtpEngine::reports_automatic_pass(
+            "? internal error\n",
+            PlayerColor::Black
+        ));
+        assert!(!GtpEngine::reports_automatic_pass(
+            "= \n",
+            PlayerColor::Black
+        ));
     }
 
     #[test]
