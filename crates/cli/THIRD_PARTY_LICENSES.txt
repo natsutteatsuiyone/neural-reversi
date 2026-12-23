@@ -2909,9 +2909,9 @@ GNU General Public License v3.0 or later
 ================================================================
 
 Applies to:
-  * cli 6.4.0
-  * eval-weights 6.4.0
-  * reversi-core 6.4.0
+  * cli 7.0.0
+  * eval-weights 7.0.0
+  * reversi-core 7.0.0
 ----------------------------------------------------------------
 
 GNU GENERAL PUBLIC LICENSE

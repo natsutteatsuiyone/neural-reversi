@@ -518,7 +518,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -855,7 +855,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "datagen"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "eval-weights"
-version = "6.4.0"
+version = "7.0.0"
 
 [[package]]
 name = "fancy-regex"
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "gui"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "base64 0.23.1",
  "directories",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "match-runner"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "clap",
  "colored",
@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "reversi-core"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "criterion",
  "eval-weights",
@@ -3813,7 +3813,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "search-test"
-version = "6.4.0"
+version = "7.0.0"
 dependencies = [
  "clap",
  "colored",

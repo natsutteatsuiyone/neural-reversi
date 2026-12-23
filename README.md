@@ -9,14 +9,14 @@ This is an experimental project to develop a highly accurate neural network eval
 
 ## Features
 
-- Neural network-based position evaluation (D4-GPPN)
+- Neural network-based position evaluation
 - High-performance multi-threaded search
-- Supports CLI and a native desktop GUI (NSH)
+- Command-line interface and native desktop GUI
 
-## Benchmarks (v6.4.0)
+## Benchmarks (v7.0.0)
 
-Full results, including other machines and the comparison with the previous
-version: [docs/6.4.0/benchmarks.md](docs/6.4.0/benchmarks.md).
+Full results, including the comparison with the previous
+version: [docs/7.0.0/benchmarks.md](docs/7.0.0/benchmarks.md).
 
 ### Environment
 
@@ -29,20 +29,20 @@ version: [docs/6.4.0/benchmarks.md](docs/6.4.0/benchmarks.md).
 
 | Test | Problems | Depth | Time | Nodes | NPS | Best Move | Score ±3 | MAE |
 |:--|:-:|:-:|--:|--:|--:|--:|--:|--:|
-| [Hard-30](docs/6.4.0/benchmarks/hard-30-depth15.md) | 289 | 15 | 2.435s | 672,296,566 | 276,051,805 | 79.6% | 87.9% | 1.56 |
+| [Hard-30](docs/7.0.0/benchmarks/hard-30-depth15.md) | 289 | 15 | 1.420s | 383,144,579 | 269,890,659 | 84.1% | 89.3% | 1.49 |
 
 ### Endgame Solving
 
 | Test | Problems | Depth | Time | Nodes | NPS |
 |:--|:-:|:-:|--:|--:|--:|
-| [FFO #40–59](docs/6.4.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 5.691s | 12,018,856,184 | 2,111,902,286 |
-| [FFO #40–59 (CPB Enabled)](docs/6.4.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 5.123s | 12,064,947,514 | 2,354,899,823 |
-| [FFO #60–79](docs/6.4.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 156.469s | 272,542,786,419 | 1,741,824,318 |
-| [FFO #60–79 (CPB Enabled)](docs/6.4.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 141.210s | 272,996,892,253 | 1,933,263,445 |
-| [Hard-20](docs/6.4.0/benchmarks/hard-20.md) | 276 | 20 | 1.680s | 1,322,594,071 | 786,888,913 |
-| [Hard-25](docs/6.4.0/benchmarks/hard-25.md) | 311 | 25 | 22.182s | 40,800,149,211 | 1,839,310,249 |
-| [Hard-30](docs/6.4.0/benchmarks/hard-30.md) | 289 | 30 | 649.831s | 1,298,861,103,032 | 1,998,767,321 |
-| [Small-35](docs/6.4.0/benchmarks/small-35.md) | 30 | 35 | 7,462.711s | 12,916,969,525,788 | 1,730,868,130 |
+| [FFO #40–59](docs/7.0.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 4.940s | 12,030,106,215 | 2,435,120,199 |
+| [FFO #40–59 (CPB Enabled)](docs/7.0.0/benchmarks/fforum-40-59.md) | 20 | 20–34 | 4.473s | 12,129,902,893 | 2,711,802,623 |
+| [FFO #60–79](docs/7.0.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 126.559s | 273,650,752,577 | 2,162,236,510 |
+| [FFO #60–79 (CPB Enabled)](docs/7.0.0/benchmarks/fforum-60-79.md) | 20 | 24–36 | 112.732s | 272,903,356,990 | 2,420,812,318 |
+| [Hard-20](docs/7.0.0/benchmarks/hard-20.md) | 276 | 20 | 1.043s | 1,520,134,522 | 1,456,291,155 |
+| [Hard-25](docs/7.0.0/benchmarks/hard-25.md) | 311 | 25 | 16.990s | 36,794,724,155 | 2,165,666,849 |
+| [Hard-30](docs/7.0.0/benchmarks/hard-30.md) | 289 | 30 | 540.426s | 1,226,519,100,168 | 2,269,540,506 |
+| [Small-35](docs/7.0.0/benchmarks/small-35.md) | 30 | 35 | 5,511.753s | 12,507,404,327,572 | 2,269,224,149 |
 
 ## Getting Started
 
@@ -61,9 +61,9 @@ version: [docs/6.4.0/benchmarks.md](docs/6.4.0/benchmarks.md).
    ```
 
 2. Download the neural network weight files from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases)
-   and place them in the project root directory. The build embeds the exact
-   file names written in the source, which are not always in the latest release:
-   - `eval-*.nrw` and `eval_sm-*.nrw`, named in `crates/eval-weights/src/lib.rs`
+   and place them in the project root directory. The build embeds the
+   files named in `crates/eval-weights/src/lib.rs` (`eval-*.nrw` and
+   `eval_sm-*.nrw`), which are not always in the latest release.
 
 3. Run the interface you want to use:
    ```bash
@@ -97,13 +97,13 @@ allows `madvise` requests.
 
 ## Neural Network
 
-### Architecture
+### Neural Pattern Evaluation with D₄ Group Pooling
 
-Neural Reversi evaluates positions using a D₄ Group-Pooled Pattern Network. The network extracts pattern features using shared weights across all eight symmetries of the dihedral group D₄. It then applies SCReLU and averages the resulting feature vectors to obtain a D₄-invariant representation.
+The first hidden layer computes a feature vector from board patterns for each of the eight symmetries of the dihedral group D₄, using the same weights across all orientations. The network then applies SCReLU and averages the eight resulting vectors, yielding a D₄-invariant representation that is fed into ply-specific layers to produce the evaluation score.
 
 ![Neural network architecture](docs/7.0.0/nn_architecture_7.0.0.svg)
 
-### Features
+### Input Patterns
 
 ![Board patterns](docs/7.0.0/patterns_7.0.0.svg)
 
@@ -124,13 +124,13 @@ Distribution builds are driven by [cargo-make](https://github.com/sagiegurari/ca
    ```
 
 2. Download the neural network weight files from the [weights releases](https://github.com/natsutteatsuiyone/neural-reversi-weights/releases)
-   and place them in the project root directory. The build embeds the exact
-   file names written in the source, which are not always in the latest release:
-   - `eval-*.nrw` and `eval_sm-*.nrw`, named in `crates/eval-weights/src/lib.rs`
+   and place them in the project root directory. The build embeds the
+   files named in `crates/eval-weights/src/lib.rs` (`eval-*.nrw` and
+   `eval_sm-*.nrw`), which are not always in the latest release.
 
 ### Distribution builds
 
-Use one task for every binary, platform, and CPU tier:
+A single task covers every binary, platform, and CPU tier:
 
 ```text
 cargo make build-dist <cli|gui|all> <windows|linux|macos|all> <portable|native|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1>
@@ -168,23 +168,19 @@ cargo test -p gui --all-targets
 cargo run -p gui --release
 ```
 
-Tests cover the Rust application model and engine rather than a browser/WebDriver layer. Running the window requires a graphical desktop and a compatible GPU driver. See the [GUI README](crates/gui/README.md) for features, saved settings, and platform requirements.
+Tests cover the Rust application model and engine, not the rendered window. Running the window requires a graphical desktop and a compatible GPU driver. See the [GUI README](crates/gui/README.md) for features, saved settings, and platform requirements.
 
 ## Verification
 
-`verification/` holds two formal verification suites for `crates/reversi-core`. Both check hand-written models rather than the compiled Rust binary. Correspondence to `crates/reversi-core` rests on the Rust differential checks, mutant checks, engine unit tests, and source review.
+`verification/` holds hand-written formal models of the engine and the GGS client. They check the design, not the compiled Rust binary.
 
-- **[Lean 4 proofs](verification/lean/README.md)** (`verification/lean/`): Proves properties of core engine models, including board and flip logic, stability, evaluation, the transposition table, search, and threading. The runner audits every module and axiom, enforces proof-policy checks, and runs weight-free differential tests against `crates/reversi-core`. Requires [elan](https://github.com/leanprover/elan), Python 3.10 or later, and the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
-- **[TLA+ concurrency models](verification/tla/README.md)** run TLC on Simplified ABDADA root jobs, in-flight claims, deferred moves, thread-pool handoff and shutdown, stop-token generations and the lock-free transposition table. Each suite checks that its mutants violate the expected properties. The [Quint witness replays](verification/tla/lean-witnesses/README.md) check TT payload reads and writer publication boundaries against Lean. Requires Java 11 or later and Python 3.10 or later.
-
-Run either suite from the repository root with `cargo-make`, or run [`verification/lean/check.py`](verification/lean/check.py) and [`verification/tla/check.py`](verification/tla/check.py) directly:
+- **[Lean 4](verification/lean/README.md)**: Proofs about the core engine, such as board logic, evaluation, and search.
+- **[TLA+](verification/tla/README.md)**: Model checking of concurrent behavior, such as parallel search, the thread pool, and the transposition table.
 
 ```bash
-cargo make verify-lean   # Run Lean proofs, audits, policy regressions, and Rust differential checks
-cargo make verify-tla    # Run default, deep, and mutant TLC checks across all TLA+ models
+cargo make verify-lean
+cargo make verify-tla
 ```
-
-GitHub Actions runs [`.github/workflows/verify-lean.yml`](.github/workflows/verify-lean.yml) and [`.github/workflows/verify-tla.yml`](.github/workflows/verify-tla.yml) on pushes and pull requests to `main` when `verification/` or covered `crates/reversi-core` files change.
 
 ## License
 
