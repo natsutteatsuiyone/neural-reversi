@@ -1,6 +1,7 @@
 /target
 /dist
 .vscode
+.DS_Store
 .profiles/
 .nsh/
 .audit/
