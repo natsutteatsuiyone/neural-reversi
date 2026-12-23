@@ -279,11 +279,12 @@ theorem xor_low (w high a b : Nat) (ha : a < 2 ^ w) (hb : b < 2 ^ w) :
     simp [h, clear]
 
 /-- Rows of one orbit group as the packer fills them: in the block of the orbit whose minimum
-    is `m`, row `r` holds pattern `first + r % per` in orientation `r / per`. -/
-def GroupRows (n : Nat) (poss : List (List Nat)) (first per base : Nat)
+    is `m`, slot `r` holds pattern `first + r % per` in orientation `r / per` and is stored in
+    row `perm[r]`. -/
+def GroupRows (n : Nat) (poss : List (List Nat)) (perm : List Nat) (first per base : Nat)
     (table : Nat → Nat × Nat) : Prop :=
   ∀ m, m < 3 ^ n → isMin n poss m = true → ∀ r, r < poss.length * per →
-    table (base + poss.length * per * rank n poss m + r) =
+    table (base + poss.length * per * rank n poss m + perm.getD r 0) =
       (first + r % per, act n poss (r / per) m)
 
 /-- Orbit order and patterns per orientation of the block shapes the table uses. -/
@@ -294,13 +295,27 @@ instance (order per : Nat) : Decidable (Shape order per) := by
   unfold Shape
   infer_instance
 
+/-- The slot order `perm` uses every row of a block once, and XOR-ing a canonical orientation
+    into a stored slot gives the stored slot of the composed orientation. -/
+def SlotOrder (order per : Nat) (perm : List Nat) : Prop :=
+  perm.Perm (List.range (order * per)) ∧
+  ∀ k, k < order → ∀ slot, slot < order * per →
+    perm.getD slot 0 < order * per ∧
+    (64 * per * k) ^^^ (64 * perm.getD slot 0) =
+      64 * perm.getD (per * (k ^^^ (slot / per)) + slot % per) 0
+
+instance (order per : Nat) (perm : List Nat) : Decidable (SlotOrder order per perm) := by
+  unfold SlotOrder
+  infer_instance
+
 /-- XOR-ing the view slot into the canonical block offset stays inside the block and reads the
     source row of the requested orientation. -/
-theorem group_lookup {n : Nat} {poss : List (List Nat)} {first per base : Nat}
+theorem group_lookup {n : Nat} {poss : List (List Nat)} {perm : List Nat} {first per base : Nat}
     (table : Nat → Nat × Nat) (g : PosGroup n poss) (shape : Shape poss.length per)
-    (aligned : base % (poss.length * per) = 0) (rows : GroupRows n poss first per base table)
+    (order : SlotOrder poss.length per perm) (aligned : base % (poss.length * per) = 0)
+    (rows : GroupRows n poss perm first per base table)
     (val slot : Nat) (hv : val < 3 ^ n) (hs : slot < poss.length * per) :
-    ∃ row, (64 * base + canon n poss val * (64 * per)) ^^^ (64 * slot) = 64 * row ∧
+    ∃ row, (64 * base + canon n poss val * (64 * per)) ^^^ (64 * perm.getD slot 0) = 64 * row ∧
       row < base + poss.length * per * rank n poss (3 ^ n) ∧
       table row = (first + slot % per, act n poss (slot / per) val) := by
   have nonempty : 0 < poss.length := by
@@ -321,38 +336,34 @@ theorem group_lookup {n : Nat} {poss : List (List Nat)} {first per base : Nat}
     have scaled := Nat.mul_le_mul_left per (Nat.succ_le_of_lt closed)
     rw [Nat.mul_add_one, Nat.mul_comm per poss.length] at scaled
     omega
-  refine ⟨base + poss.length * per * rank n poss m + (per * (k ^^^ (slot / per)) + slot % per),
-    ?_, ?_, ?_⟩
+  have stored := (order.2 k hk _ inner).1
+  obtain ⟨low, flip⟩ := order.2 k hk slot hs
+  refine ⟨base + poss.length * per * rank n poss m +
+    perm.getD (per * (k ^^^ (slot / per)) + slot % per) 0, ?_, ?_, ?_⟩
   · rw [hcanon]
     unfold Shape at shape
+    generalize perm.getD (per * (k ^^^ (slot / per)) + slot % per) 0 = target at flip stored ⊢
+    generalize perm.getD slot 0 = source at flip low ⊢
     rcases shape with ⟨len, rfl⟩ | ⟨len, rfl⟩ | ⟨len, rfl⟩ | ⟨len, rfl⟩
-    · rw [len] at hk hs aligned ⊢
-      have xs : ∀ k, k < 2 → ∀ slot, slot < 2 * 4 →
-          (256 * k) ^^^ (64 * slot) = 64 * (4 * (k ^^^ (slot / 4)) + slot % 4) := by decide
+    · rw [len] at hk low aligned ⊢
       have e : 64 * base + (2 * rank n poss m + k) * (64 * 4) =
-          2 ^ 9 * (base / 8 + rank n poss m) + 256 * k := by omega
-      rw [e, xor_low 9 _ _ _ (by omega) (by omega), xs k hk slot hs]
+          2 ^ 9 * (base / 8 + rank n poss m) + 64 * 4 * k := by omega
+      rw [e, xor_low 9 _ _ _ (by omega) (by omega), flip]
       omega
-    · rw [len] at hk hs aligned ⊢
-      have xs : ∀ k, k < 1 → ∀ slot, slot < 1 * 8 →
-          (512 * k) ^^^ (64 * slot) = 64 * (8 * (k ^^^ (slot / 8)) + slot % 8) := by decide
+    · rw [len] at hk low aligned ⊢
       have e : 64 * base + (1 * rank n poss m + k) * (64 * 8) =
-          2 ^ 9 * (base / 8 + rank n poss m) + 512 * k := by omega
-      rw [e, xor_low 9 _ _ _ (by omega) (by omega), xs k hk slot hs]
+          2 ^ 9 * (base / 8 + rank n poss m) + 64 * 8 * k := by omega
+      rw [e, xor_low 9 _ _ _ (by omega) (by omega), flip]
       omega
-    · rw [len] at hk hs aligned ⊢
-      have xs : ∀ k, k < 2 → ∀ slot, slot < 2 * 2 →
-          (128 * k) ^^^ (64 * slot) = 64 * (2 * (k ^^^ (slot / 2)) + slot % 2) := by decide
+    · rw [len] at hk low aligned ⊢
       have e : 64 * base + (2 * rank n poss m + k) * (64 * 2) =
-          2 ^ 8 * (base / 4 + rank n poss m) + 128 * k := by omega
-      rw [e, xor_low 8 _ _ _ (by omega) (by omega), xs k hk slot hs]
+          2 ^ 8 * (base / 4 + rank n poss m) + 64 * 2 * k := by omega
+      rw [e, xor_low 8 _ _ _ (by omega) (by omega), flip]
       omega
-    · rw [len] at hk hs aligned ⊢
-      have xs : ∀ k, k < 4 → ∀ slot, slot < 4 * 2 →
-          (128 * k) ^^^ (64 * slot) = 64 * (2 * (k ^^^ (slot / 2)) + slot % 2) := by decide
+    · rw [len] at hk low aligned ⊢
       have e : 64 * base + (4 * rank n poss m + k) * (64 * 2) =
-          2 ^ 9 * (base / 8 + rank n poss m) + 128 * k := by omega
-      rw [e, xor_low 9 _ _ _ (by omega) (by omega), xs k hk slot hs]
+          2 ^ 9 * (base / 8 + rank n poss m) + 64 * 2 * k := by omega
+      rw [e, xor_low 9 _ _ _ (by omega) (by omega), flip]
       omega
   · have scaled := Nat.mul_le_mul_left (poss.length * per) (Nat.succ_le_of_lt rankLt)
     rw [Nat.mul_add_one] at scaled

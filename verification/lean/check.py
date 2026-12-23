@@ -414,8 +414,8 @@ def check_generated_pattern_table() -> int:
                 if len(table) != 4 * 65536 * 32 * 2:
                     print(f"FAIL: invalid pattern table length for {arch}/{features}/{order}")
                     return 1
-                # Chunk zero, mask 1, lane 24 (diagonal A1-H8). The A1 bit is its leading ternary digit.
-                if int.from_bytes(table[112:114], order) != 3 ** 7:
+                # Chunk zero, mask 1, lane 28 (diagonal A1-H8). The A1 bit is its leading ternary digit.
+                if int.from_bytes(table[120:122], order) != 3 ** 7:
                     print(f"FAIL: wrong A1 diagonal contribution for {arch}/{features}/{order}")
                     return 1
                 if not little:

@@ -182,7 +182,7 @@ def load (fields : List Field) (data : List Nat) : Except ReadError (List (List 
     | .error e => .error e
     | .ok (values, offset) => if offset ≠ data.length then .error .invalid else .ok values
 
-def inputRows : Nat := 927288
+def inputRows : Nat := 1207224
 
 /-- `Network::from_bytes`: the shared table, six phase tables, then sixty layer stacks. -/
 def mainFields : List Field :=
@@ -736,7 +736,7 @@ theorem loadContract_proven : LoadContract := by
 
 def LayoutContract : Prop :=
   mainFields.length = 374 ∧ smallFields.length = 42 ∧
-  (mainFields.map Field.count).sum = 207848156 ∧ (smallFields.map Field.count).sum = 14836964
+  (mainFields.map Field.count).sum = 270553820 ∧ (smallFields.map Field.count).sum = 19315940
 
 theorem layoutContract_proven : LayoutContract := by
   unfold LayoutContract

@@ -7,63 +7,76 @@ public import NeuralReversi.Eval.FeatureTransformer.Orbits
 namespace NeuralReversi.Eval.FeatureTransformer
 
 def rev10Pos : List Nat := [7, 6, 5, 4, 3, 2, 1, 0, 9, 8]
+def flipH10Pos : List Nat := [3, 2, 1, 0, 7, 6, 5, 4, 9, 8]
 def transposePos : List Nat := [0, 3, 6, 1, 4, 7, 2, 5, 8]
+def rev9Pos : List Nat := [6, 5, 4, 3, 2, 1, 0, 8, 7]
 def rev8Pos : List Nat := [7, 6, 5, 4, 3, 2, 1, 0]
 def flipHPos : List Nat := [3, 2, 1, 0, 7, 6, 5, 4]
 def flipVPos : List Nat := [4, 5, 6, 7, 0, 1, 2, 3]
-def rev7Pos : List Nat := [6, 5, 4, 3, 2, 1, 0]
 
 def rev10Pairs : Nat := (3 ^ 10 + 3 ^ 5) / 2
+def flipH10Pairs : Nat := (3 ^ 10 + 3 ^ 5) / 2
 def transposePairs : Nat := (3 ^ 9 + 3 ^ 6) / 2
+def rev9Pairs : Nat := (3 ^ 9 + 3 ^ 5) / 2
 def rev8Pairs : Nat := (3 ^ 8 + 3 ^ 4) / 2
 def kleinOrbits : Nat := (3 ^ 8 + 3 * 3 ^ 4) / 4
-def rev7Pairs : Nat := (3 ^ 7 + 3 ^ 4) / 2
+
+/-- `pair_layout::PERM_G025`. -/
+def permG025 : List Nat := [0, 5, 2, 7, 4, 1, 6, 3]
+
+/-- `pair_layout::PERM_G134`. -/
+def permG134 : List Nat := [0, 2, 3, 1, 4, 6, 7, 5]
 
 /-- One D4 orbit group of `CompactD4PairTable`: `per` patterns starting at `first`, the digit
-    orders of its orientations, and its first 64-byte row (`pair_layout::G*_OFF`). -/
+    orders of its orientations, the stored row of each block slot, and its first 64-byte row
+    (`pair_layout::G*_OFF`). -/
 structure Group where
   first : Nat
   per : Nat
   digits : Nat
   poss : List (List Nat)
+  perm : List Nat
   rowBase : Nat
 deriving DecidableEq
 
-def g0 : Group := ⟨0, 4, 10, [List.range 10, rev10Pos], 0⟩
-def g1 : Group := ⟨4, 8, 10, [List.range 10], g0.rowBase + rev10Pairs * 8⟩
-def g2 : Group := ⟨12, 4, 9, [List.range 9, transposePos], g1.rowBase + 3 ^ 10 * 8⟩
-def g3 : Group := ⟨16, 4, 9, [List.range 9, transposePos], g2.rowBase + transposePairs * 8⟩
-def g4 : Group := ⟨20, 4, 8, [List.range 8, flipHPos], g3.rowBase + transposePairs * 8⟩
-def g5 : Group := ⟨24, 2, 8, [List.range 8, rev8Pos], g4.rowBase + rev8Pairs * 8⟩
-def g6 : Group :=
-  ⟨26, 2, 8, [List.range 8, flipHPos, flipVPos, rev8Pos], (g5.rowBase + rev8Pairs * 4 + 7) / 8 * 8⟩
-def g7 : Group := ⟨28, 4, 7, [List.range 7, rev7Pos], g6.rowBase + kleinOrbits * 8⟩
+def g0 : Group := ⟨0, 4, 10, [List.range 10, rev10Pos], permG025, 0⟩
+def g1 : Group := ⟨4, 8, 10, [List.range 10], permG134, g0.rowBase + rev10Pairs * 8⟩
+def g2 : Group := ⟨12, 4, 10, [List.range 10, flipH10Pos], permG025, g1.rowBase + 3 ^ 10 * 8⟩
+def g3 : Group :=
+  ⟨16, 4, 9, [List.range 9, transposePos], permG134, g2.rowBase + flipH10Pairs * 8⟩
+def g4 : Group :=
+  ⟨20, 4, 9, [List.range 9, transposePos], permG134, g3.rowBase + transposePairs * 8⟩
+def g5 : Group := ⟨24, 4, 9, [List.range 9, rev9Pos], permG025, g4.rowBase + transposePairs * 8⟩
+def g6 : Group := ⟨28, 2, 8, [List.range 8, rev8Pos], List.range 4, g5.rowBase + rev9Pairs * 8⟩
+def g7 : Group :=
+  ⟨30, 2, 8, [List.range 8, flipHPos, flipVPos, rev8Pos], List.range 8,
+    (g6.rowBase + rev8Pairs * 4 + 7) / 8 * 8⟩
 
-def totalRows : Nat := g7.rowBase + rev7Pairs * 8
+def totalRows : Nat := g7.rowBase + kleinOrbits * 8
 
 def groups : List Group := [g0, g1, g2, g3, g4, g5, g6, g7]
 
 def groupOf (p : Nat) : Group :=
   if p < 4 then g0 else if p < 12 then g1 else if p < 16 then g2 else if p < 20 then g3
-  else if p < 24 then g4 else if p < 26 then g5 else if p < 28 then g6 else g7
+  else if p < 24 then g4 else if p < 28 then g5 else if p < 30 then g6 else g7
 
-/-- `pair_layout::VIEW_SLOT_BYTES` in 64-byte rows. -/
+/-- Block slots of `pair_layout::VIEW_SLOT_BYTES` before `slots_perm` reorders them. -/
 def viewSlots : List (List Nat) :=
   [[0, 3, 5, 6, 1, 4, 2, 7], [1, 2, 4, 7, 0, 5, 3, 6], [2, 4, 7, 1, 6, 3, 0, 5], [3, 5, 6, 0, 7, 2, 1, 4],
    [0, 6, 3, 5, 2, 1, 4, 7], [1, 7, 2, 4, 3, 0, 5, 6], [2, 4, 1, 7, 0, 3, 6, 5], [3, 5, 0, 6, 1, 2, 7, 4],
    [4, 1, 7, 2, 5, 6, 0, 3], [5, 0, 6, 3, 4, 7, 1, 2], [6, 3, 5, 0, 7, 4, 2, 1], [7, 2, 4, 1, 6, 5, 3, 0],
-   [0, 5, 3, 6, 2, 1, 4, 7], [1, 7, 2, 4, 3, 0, 6, 5], [2, 4, 1, 7, 0, 3, 5, 6], [3, 6, 0, 5, 1, 2, 7, 4],
-   [0, 5, 3, 6, 2, 1, 4, 7], [1, 7, 2, 4, 3, 0, 6, 5], [2, 4, 1, 7, 0, 3, 5, 6], [3, 6, 0, 5, 1, 2, 7, 4],
    [0, 3, 5, 6, 1, 4, 2, 7], [1, 2, 4, 7, 0, 5, 3, 6], [2, 4, 7, 1, 6, 3, 0, 5], [3, 5, 6, 0, 7, 2, 1, 4],
-   [0, 1, 2, 3, 3, 1, 0, 2], [1, 2, 3, 0, 2, 0, 3, 1], [0, 5, 6, 3, 4, 2, 1, 7], [1, 2, 7, 4, 3, 5, 0, 6],
-   [0, 3, 5, 6, 7, 2, 1, 4], [1, 2, 4, 7, 6, 3, 0, 5], [2, 4, 7, 1, 5, 0, 6, 3], [3, 5, 6, 0, 4, 1, 7, 2]]
+   [0, 5, 3, 6, 2, 1, 4, 7], [1, 7, 2, 4, 3, 0, 6, 5], [2, 4, 1, 7, 0, 3, 5, 6], [3, 6, 0, 5, 1, 2, 7, 4],
+   [0, 5, 3, 6, 2, 1, 4, 7], [1, 7, 2, 4, 3, 0, 6, 5], [2, 4, 1, 7, 0, 3, 5, 6], [3, 6, 0, 5, 1, 2, 7, 4],
+   [0, 3, 5, 6, 7, 2, 1, 4], [1, 2, 4, 7, 6, 3, 0, 5], [2, 4, 7, 1, 5, 0, 6, 3], [3, 5, 6, 0, 4, 1, 7, 2],
+   [0, 1, 2, 3, 3, 1, 0, 2], [1, 2, 3, 0, 2, 0, 3, 1], [0, 5, 6, 3, 4, 2, 1, 7], [1, 2, 7, 4, 3, 5, 0, 6]]
 
 def slotOf (p v : Nat) : Nat := (viewSlots.getD p []).getD v 0
 
 def GroupShapeContract : Prop :=
   (∀ p, groupOf p ∈ groups) ∧
   (∀ g ∈ groups, PosGroup g.digits g.poss ∧ Shape g.poss.length g.per ∧
-    g.rowBase % (g.poss.length * g.per) = 0) ∧
+    SlotOrder g.poss.length g.per g.perm ∧ g.rowBase % (g.poss.length * g.per) = 0) ∧
   ∀ p, p < 32 → ∀ v, v < 8 → slotOf p v < (groupOf p).poss.length * (groupOf p).per
 
 theorem groupShapeContract_proven : GroupShapeContract := by
@@ -75,10 +88,10 @@ theorem groupShapeContract_proven : GroupShapeContract := by
 
 /-- Group offsets are contiguous, byte offsets fit `u32` and canon entries fit `u16`. -/
 def LayoutContract : Prop :=
-  g1.rowBase = 237168 ∧ g2.rowBase = 709560 ∧ g3.rowBase = 791208 ∧ g4.rowBase = 872856 ∧
-  g5.rowBase = 899424 ∧ g5.rowBase + rev8Pairs * 4 ≤ g6.rowBase ∧ g6.rowBase = 912712 ∧
-  g7.rowBase = 926320 ∧ totalRows = 935392 ∧ totalRows * 64 < 2 ^ 32 ∧
-  2 * rev10Pairs ≤ 2 ^ 16 ∧ 4 * kleinOrbits ≤ 2 ^ 16
+  g1.rowBase = 237168 ∧ g2.rowBase = 709560 ∧ g3.rowBase = 946728 ∧ g4.rowBase = 1028376 ∧
+  g5.rowBase = 1110024 ∧ g6.rowBase = 1189728 ∧ g6.rowBase + rev8Pairs * 4 ≤ g7.rowBase ∧
+  g7.rowBase = 1203016 ∧ totalRows = 1216624 ∧ totalRows * 64 < 2 ^ 32 ∧
+  2 * rev10Pairs ≤ 2 ^ 16 ∧ 2 * flipH10Pairs ≤ 2 ^ 16 ∧ 4 * kleinOrbits ≤ 2 ^ 16
 
 theorem layoutContract_proven : LayoutContract := by
   unfold LayoutContract
@@ -152,9 +165,9 @@ private theorem orbit_count {n : Nat} {poss : List (List Nat)} (g : PosGroup n p
     groups. -/
 def OrbitCountContract : Prop :=
   rank 10 g0.poss (3 ^ 10) = rev10Pairs ∧ rank 10 g1.poss (3 ^ 10) = 3 ^ 10 ∧
-  rank 9 g2.poss (3 ^ 9) = transposePairs ∧ rank 8 g4.poss (3 ^ 8) = rev8Pairs ∧
-  rank 8 g5.poss (3 ^ 8) = rev8Pairs ∧ rank 8 g6.poss (3 ^ 8) = kleinOrbits ∧
-  rank 7 g7.poss (3 ^ 7) = rev7Pairs
+  rank 10 g2.poss (3 ^ 10) = flipH10Pairs ∧ rank 9 g3.poss (3 ^ 9) = transposePairs ∧
+  rank 9 g5.poss (3 ^ 9) = rev9Pairs ∧ rank 8 g6.poss (3 ^ 8) = rev8Pairs ∧
+  rank 8 g7.poss (3 ^ 8) = kleinOrbits
 
 theorem orbitCountContract_proven : OrbitCountContract := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
@@ -176,24 +189,24 @@ theorem canon_identity (n val : Nat) (hv : val < 3 ^ n) : canon n [List.range n]
 
 theorem groupRows_fit (g : Group) (member : g ∈ groups) :
     g.rowBase + g.poss.length * g.per * rank g.digits g.poss (3 ^ g.digits) ≤ totalRows := by
-  obtain ⟨c0, c1, c2, c4, c5, c6, c7⟩ := orbitCountContract_proven
+  obtain ⟨c0, c1, c2, c3, c5, c6, c7⟩ := orbitCountContract_proven
   simp only [groups, List.mem_cons, List.not_mem_nil, or_false] at member
   rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · rw [show rank g0.digits g0.poss (3 ^ g0.digits) = rev10Pairs from c0]
     decide
   · rw [show rank g1.digits g1.poss (3 ^ g1.digits) = 3 ^ 10 from c1]
     decide
-  · rw [show rank g2.digits g2.poss (3 ^ g2.digits) = transposePairs from c2]
+  · rw [show rank g2.digits g2.poss (3 ^ g2.digits) = flipH10Pairs from c2]
     decide
-  · rw [show rank g3.digits g3.poss (3 ^ g3.digits) = transposePairs from c2]
+  · rw [show rank g3.digits g3.poss (3 ^ g3.digits) = transposePairs from c3]
     decide
-  · rw [show rank g4.digits g4.poss (3 ^ g4.digits) = rev8Pairs from c4]
+  · rw [show rank g4.digits g4.poss (3 ^ g4.digits) = transposePairs from c3]
     decide
-  · rw [show rank g5.digits g5.poss (3 ^ g5.digits) = rev8Pairs from c5]
+  · rw [show rank g5.digits g5.poss (3 ^ g5.digits) = rev9Pairs from c5]
     decide
-  · rw [show rank g6.digits g6.poss (3 ^ g6.digits) = kleinOrbits from c6]
+  · rw [show rank g6.digits g6.poss (3 ^ g6.digits) = rev8Pairs from c6]
     decide
-  · rw [show rank g7.digits g7.poss (3 ^ g7.digits) = rev7Pairs from c7]
+  · rw [show rank g7.digits g7.poss (3 ^ g7.digits) = kleinOrbits from c7]
     decide
 
 end NeuralReversi.Eval.FeatureTransformer

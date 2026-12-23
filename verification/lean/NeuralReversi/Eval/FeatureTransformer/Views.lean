@@ -28,7 +28,7 @@ def patternAt (p : Nat) : List Nat := PatternUpdate.patterns.toList.getD p []
 def patternOffset (p : Nat) : Nat := ((List.range p).map fun i => 3 ^ (patternAt i).length).sum
 
 def PatternOffsetContract : Prop :=
-  patternOffset 32 = 927288 ∧ ∀ p, p < 32 → ∀ q ∈ patternAt p, q < 64
+  patternOffset 32 = 1207224 ∧ ∀ p, p < 32 → ∀ q ∈ patternAt p, q < 64
 
 theorem patternOffsetContract_proven : PatternOffsetContract := by
   unfold PatternOffsetContract
@@ -53,33 +53,33 @@ def smallSlots (p : Nat) : List ((Nat × List Nat) × (Nat × List Nat)) :=
      ((8, List.range 10), (11, List.range 10)),
      ((9, List.range 10), (10, List.range 10))]
   else if p < 16 then
-    [((12, List.range 9), (15, List.range 9)),
-     ((13, List.range 9), (14, List.range 9)),
-     ((12, transposePos), (15, transposePos)),
-     ((13, transposePos), (14, transposePos))]
+    [((12, List.range 10), (13, flipH10Pos)),
+     ((13, List.range 10), (12, flipH10Pos)),
+     ((14, List.range 10), (15, flipH10Pos)),
+     ((15, List.range 10), (14, flipH10Pos))]
   else if p < 20 then
     [((16, List.range 9), (19, List.range 9)),
      ((17, List.range 9), (18, List.range 9)),
      ((16, transposePos), (19, transposePos)),
      ((17, transposePos), (18, transposePos))]
   else if p < 24 then
-    [((20, List.range 8), (21, flipHPos)),
-     ((21, List.range 8), (20, flipHPos)),
-     ((22, List.range 8), (23, flipHPos)),
-     ((23, List.range 8), (22, flipHPos))]
-  else if p < 26 then
-    [((24, List.range 8), (24, rev8Pos)),
-     ((25, List.range 8), (25, rev8Pos))]
+    [((20, List.range 9), (23, List.range 9)),
+     ((21, List.range 9), (22, List.range 9)),
+     ((20, transposePos), (23, transposePos)),
+     ((21, transposePos), (22, transposePos))]
   else if p < 28 then
-    [((26, List.range 8), (26, rev8Pos)),
-     ((26, flipVPos), (26, flipHPos)),
-     ((27, List.range 8), (27, rev8Pos)),
-     ((27, flipVPos), (27, flipHPos))]
+    [((24, List.range 9), (25, rev9Pos)),
+     ((25, List.range 9), (24, rev9Pos)),
+     ((26, List.range 9), (27, rev9Pos)),
+     ((27, List.range 9), (26, rev9Pos))]
+  else if p < 30 then
+    [((28, List.range 8), (28, rev8Pos)),
+     ((29, List.range 8), (29, rev8Pos))]
   else
-    [((28, List.range 7), (29, rev7Pos)),
-     ((29, List.range 7), (28, rev7Pos)),
-     ((30, List.range 7), (31, rev7Pos)),
-     ((31, List.range 7), (30, rev7Pos))]
+    [((30, List.range 8), (30, rev8Pos)),
+     ((30, flipVPos), (30, flipHPos)),
+     ((31, List.range 8), (31, rev8Pos)),
+     ((31, flipVPos), (31, flipHPos))]
 
 /-- `OrbitD4SmallTable::forward_scalar::MAP`: `(slot, swapped)` per view pair. -/
 def smallMap : List (List (Nat × Bool)) :=
@@ -95,26 +95,26 @@ def smallMap : List (List (Nat × Bool)) :=
    [(3, false), (0, false), (2, false), (1, false)],
    [(3, true), (0, true), (2, true), (1, true)],
    [(2, true), (1, true), (3, true), (0, true)],
-   [(0, false), (3, false), (1, true), (2, false)],
-   [(1, false), (2, true), (0, true), (3, true)],
-   [(1, true), (2, false), (0, false), (3, false)],
-   [(0, true), (3, true), (1, false), (2, true)],
-   [(0, false), (3, false), (1, true), (2, false)],
-   [(1, false), (2, true), (0, true), (3, true)],
-   [(1, true), (2, false), (0, false), (3, false)],
-   [(0, true), (3, true), (1, false), (2, true)],
    [(0, false), (3, false), (1, false), (2, false)],
    [(1, false), (2, false), (0, false), (3, false)],
    [(2, false), (1, true), (3, true), (0, false)],
    [(3, false), (0, true), (2, true), (1, false)],
-   [(0, false), (1, false), (1, true), (0, false)],
-   [(1, false), (0, true), (0, true), (1, true)],
-   [(0, false), (3, false), (1, false), (2, false)],
-   [(2, false), (1, true), (3, true), (0, false)],
+   [(0, false), (3, false), (1, true), (2, false)],
+   [(1, false), (2, true), (0, true), (3, true)],
+   [(1, true), (2, false), (0, false), (3, false)],
+   [(0, true), (3, true), (1, false), (2, true)],
+   [(0, false), (3, false), (1, true), (2, false)],
+   [(1, false), (2, true), (0, true), (3, true)],
+   [(1, true), (2, false), (0, false), (3, false)],
+   [(0, true), (3, true), (1, false), (2, true)],
    [(0, false), (3, false), (2, true), (1, false)],
    [(1, false), (2, false), (3, true), (0, false)],
    [(2, false), (1, true), (0, true), (3, true)],
-   [(3, false), (0, true), (1, true), (2, true)]]
+   [(3, false), (0, true), (1, true), (2, true)],
+   [(0, false), (1, false), (1, true), (0, false)],
+   [(1, false), (0, true), (0, true), (1, true)],
+   [(0, false), (3, false), (1, false), (2, false)],
+   [(2, false), (1, true), (3, true), (0, false)]]
 
 /-- Board symmetry accumulated by small-table accumulator `a`. -/
 def smallView (a : Nat) : Nat := [0, 2, 1, 3, 4, 5, 6, 7].getD a 0
@@ -158,9 +158,9 @@ theorem smallGeometryContract_proven : SmallGeometryContract := by
 
 /-- `small_layout`: slots per code of each group and the packed table size. -/
 def SmallLayoutContract : Prop :=
-  (∀ p, p < 32 → (smallSlots p).length = if 24 ≤ p ∧ p < 26 then 2 else 4) ∧
-  (3 ^ 10 * 4 + 3 ^ 10 * 4 + 3 ^ 9 * 4 + 3 ^ 9 * 4 + 3 ^ 8 * 4 + 3 ^ 8 * 2 + 3 ^ 8 * 4 +
-    3 ^ 7 * 4) * 32 = 22534848
+  (∀ p, p < 32 → (smallSlots p).length = if 28 ≤ p ∧ p < 30 then 2 else 4) ∧
+  (3 ^ 10 * 4 + 3 ^ 10 * 4 + 3 ^ 10 * 4 + 3 ^ 9 * 4 + 3 ^ 9 * 4 + 3 ^ 9 * 4 + 3 ^ 8 * 2 +
+    3 ^ 8 * 4) * 32 = 31492800
 
 theorem smallLayoutContract_proven : SmallLayoutContract := by
   unfold SmallLayoutContract
@@ -168,12 +168,13 @@ theorem smallLayoutContract_proven : SmallLayoutContract := by
 
 /-- `pack_orbit_weights`: every group fills its orbit blocks with `(pattern, code)` rows. -/
 def PackedRows (table : Nat → Nat × Nat) : Prop :=
-  ∀ g ∈ groups, GroupRows g.digits g.poss g.first g.per g.rowBase table
+  ∀ g ∈ groups, GroupRows g.digits g.poss g.perm g.first g.per g.rowBase table
 
 /-- `base_off[p] ^ VIEW_SLOT_BYTES[p][v]` for a pattern whose code is `val`. -/
 def rowByteOffset (p v val : Nat) : Nat :=
   (64 * (groupOf p).rowBase +
-    canon (groupOf p).digits (groupOf p).poss val * (64 * (groupOf p).per)) ^^^ (64 * slotOf p v)
+    canon (groupOf p).digits (groupOf p).poss val * (64 * (groupOf p).per)) ^^^
+      (64 * (groupOf p).perm.getD (slotOf p v) 0)
 
 /-- Every lookup of the forward pass lands on a whole row inside the table, and that row holds
     the weights of `target p v` for the remapped code. -/
@@ -185,8 +186,8 @@ def MainLookupContract : Prop :=
 theorem mainLookupContract_proven : MainLookupContract := by
   intro table packed p hp v hv val hval
   obtain ⟨member, shapes, slots⟩ := groupShapeContract_proven
-  obtain ⟨posGroup, shape, aligned⟩ := shapes _ (member p)
-  obtain ⟨row, offset, bound, content⟩ := group_lookup table posGroup shape aligned
+  obtain ⟨posGroup, shape, order, aligned⟩ := shapes _ (member p)
+  obtain ⟨row, offset, bound, content⟩ := group_lookup table posGroup shape order aligned
     (packed _ (member p)) val (slotOf p v) hval (slots p hp v hv)
   exact ⟨row, offset, Nat.lt_of_lt_of_le bound (groupRows_fit _ (member p)), content⟩
 
